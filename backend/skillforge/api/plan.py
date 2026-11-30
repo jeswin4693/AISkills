@@ -10,9 +10,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..builder.errors import BadRequest
 from ..builder.plans import plan_task
+from ..conductor.suite import Suite, SuiteError, build_suite, check_suite, describe, suite_zip
 from .builds import get_builder
 from .scope import user_id
 
@@ -77,6 +80,15 @@ def plan_router() -> APIRouter:
     return r
 
 
+def _suite_of(request: Request, pid: str) -> Suite:
+    """The suite for a plan that is approved and intact (otherwise the service refuses in words). Made again every time: nothing is stored, and the bytes are the same."""
+    plan, markdown, approval = get_builder(request.app).plans.suite_source(pid, user=user_id(request))
+    try:
+        return build_suite(plan, markdown, approval)
+    except SuiteError as exc:
+        raise BadRequest(str(exc)) from exc
+
+
 def plans_router() -> APIRouter:
     """Plans that are kept: made, listed, answered, approved, reopened and deleted. Nothing here asks a model except making the plan."""
     r = APIRouter()
@@ -114,6 +126,24 @@ def plans_router() -> APIRouter:
             return builder.plans.keep(made, user, source=source)
 
         return await run_in_threadpool(work)
+
+    @r.get("/plans/{pid}/suite")
+    def suite_preview(pid: str, request: Request) -> dict:
+        """The suite of an approved plan, to look at (slice AP, docs/suite.md): each file with its size and token estimate, the phases, and every check, those that ran and those that did not.
+        409 while the plan is not approved; 400 when its record changed after the approval. No model is asked, nothing is installed and nothing is stored."""
+        _off(request)
+        suite = _suite_of(request, pid)
+        return describe(suite, check_suite(suite))
+
+    @r.get("/plans/{pid}/suite.zip")
+    def suite_download(pid: str, request: Request) -> Response:
+        """The same suite as a zip. Not handed over when a check failed: the preview shows which."""
+        _off(request)
+        suite = _suite_of(request, pid)
+        failed = [c for c in check_suite(suite) if c.status == "failed"]
+        if failed:
+            raise BadRequest("The suite did not pass its checks, so it is not handed over: " + "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed))
+        return Response(suite_zip(suite), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{suite.name}.zip"'})
 
     @r.get("/plans")
     def list_plans(request: Request) -> list[dict]:

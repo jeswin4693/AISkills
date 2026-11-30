@@ -192,6 +192,20 @@ class PlanSessions:
                 raise BadRequest("Answer at least one question first: there is nothing to plan again from.")
             return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=earlier_pairs(plan, answers))
 
+    def suite_source(self, pid: str, user: str = LOCAL_USER_ID) -> tuple[TaskPlan, str, dict[str, Any]]:
+        """What a suite is made from (slice AP): the plan, its approved Markdown (with the answers and the approval) and the approval. Only an APPROVED plan whose record is
+        still INTACT: a plan that is not approved has nothing a person has agreed to, and a record that no longer makes its fingerprint cannot be trusted."""
+        with self.db.session() as s:
+            row = self._row(s, pid, user)
+            plan = _plan_of(row)
+            if row.status != "approved":
+                raise WrongState("Approve the plan first: a suite is made from a plan a person approved.")
+            answers = Answers.from_json(row.answers)
+            approval = _approval_view(row, answers)
+            if approval is None or not approval["intact"]:
+                raise BadRequest("This plan's record changed after it was approved (it no longer makes the fingerprint that was approved), so no suite is made from it. Make the plan again.")
+            return plan, render_approved(plan, answers, approval, _carried_now(row, answers)), approval
+
     def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:
         """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers). With `source`, the plan was made again
         from that earlier plan's answers: it starts with the answers and decisions the new reading asks word for word again, and says where it came from."""

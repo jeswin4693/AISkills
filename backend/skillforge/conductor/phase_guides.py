@@ -59,7 +59,7 @@ GUIDES: dict[str, Guide] = {
     ),
     "review": Guide(
         do=(
-            "Read the diff against `00-plan.md`: the scope, the files you may change, the assumptions you relied on.",
+            "Read the diff against `00-plan.md`: the scope, the files you may change, the assumptions you relied on. Read `test-results.md` too, and say what it lists as not run.",
             "For each rule in `rules.md`, say whether the diff keeps it, and name the line that shows it. A rule you cannot judge is marked for the person, never passed.",
             "List anything the diff does that the plan did not ask for.",
         ),
@@ -68,6 +68,7 @@ GUIDES: dict[str, Guide] = {
     ),
     "report": Guide(
         do=(
+            "Read every file the earlier phases wrote in the task folder (such as `01-requirements.md`, `02-design.md`, `02a-risk.md`, `02b-decision.md`, `03-tasks.md`, `test-results.md`, `review.md`, `05a-security.md`), so the report is true to them.",
             "Write what was done, what was not done, and what the person should check themselves.",
             "Say plainly what you could not run or verify.",
         ),
@@ -111,7 +112,7 @@ GUIDES: dict[str, Guide] = {
         do=(
             "Split the design into small tasks. Each ends in a test.",
             "Name for each task the requirement it serves (R1) and the file it touches.",
-            "Order them so every step leaves the tests passing.",
+            "Order them so every step leaves the tests passing. If `02a-risk.md` or `02b-decision.md` exist, read them too: the risks and the decision shape the order.",
         ),
         file="03-tasks.md",
         headings=("T1 (one heading per task: requirement, file, test)",),

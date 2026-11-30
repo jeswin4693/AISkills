@@ -1,6 +1,6 @@
 import type {
   AdminPeople, AuthStatus, BuildSession, BuildSummary, CallGraph, CasesView, FunctionSearch, DeleteReport, EraseReport, ScanPreview, ScanRun, ScanRunSummary, ScanStart, QualityReport, DiffResult, EvalPreview, EvalRun, EvalRunSummary, EvidenceDoc, FileText, Guide, Health, HookInfo, ImportResult, InstallRequest, InstallResult, KindInfo, PluginPreview, PluginRequest, PluginSaveResult, ProviderStatus,
-  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
+  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, SuiteView, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
@@ -184,6 +184,15 @@ export const api = {
     return { ok: true, view: body };
   },
   reopenPlan: (id: string) => post<PlanSessionView>(`/api/plans/${encodeURIComponent(id)}/reopen`, {}),
+  /** The suite of an APPROVED plan, to look at (slice AP). Made by code each time: nothing is stored, no model is asked, nothing is installed. */
+  planSuite: (id: string) => get<SuiteView>(`/api/plans/${encodeURIComponent(id)}/suite`),
+  /** The same suite as a zip. Fetched here, not followed as a link: a refusal (the plan was reopened in another window, or its record changed) is then an error the page can show, and
+   * never a tab that is replaced by the server's JSON. */
+  async planSuiteZip(id: string): Promise<Blob> {
+    const res = await send(`/api/plans/${encodeURIComponent(id)}/suite.zip`);
+    if (!res.ok) await json(res); // throws the server's own words
+    return res.blob();
+  },
   /** Make the plan again from the same request and the answers saved so far, as a NEW kept plan (the earlier one is not touched). Same options as making a plan, never a task. */
   replanPlan: (id: string, body: ReplanRequest) => post<PlanSessionView>(`/api/plans/${encodeURIComponent(id)}/replan`, body),
   deletePlan: async (id: string) => json<{ deleted: boolean }>(await send(`/api/plans/${encodeURIComponent(id)}`, { method: "DELETE" })),

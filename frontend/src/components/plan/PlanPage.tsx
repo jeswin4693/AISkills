@@ -11,6 +11,7 @@ import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { KeptPlans } from "./KeptPlans";
 import { PlanAnswers } from "./PlanAnswers";
+import { PlanSuite } from "./PlanSuite";
 import { PlanView } from "./PlanView";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
@@ -310,8 +311,9 @@ export function PlanPage() {
           {view && (
             <>
               <PlanView plan={view.plan} answersBelow origin={view.origin} onOpenEarlier={(id) => guarded(() => void open(id))} busy={busy} />
-              <Card className="p-5">
+              <Card className="space-y-6 p-5">
                 <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} />
+                {view.status === "approved" && view.approval && <PlanSuite key={`${view.id}:${view.approval.fingerprint}`} planId={view.id} />}
               </Card>
             </>
           )}

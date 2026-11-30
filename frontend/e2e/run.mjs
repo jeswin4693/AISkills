@@ -855,9 +855,59 @@ try {
     assert.ok(text.includes(`- ${ASSUMPTION}`), "the file holds the decision on the assumption");
     assert.ok(!text.includes(scratch), "the file must not hold the folder's path");
   });
+  // Slice AP: the approved plan above becomes a suite of skills. It is made by code, so the fake model is not involved; the plan is tier 2, so there are 7 phase skills.
+  const suiteBox = () => page.getByRole("region", { name: "The suite" });
+  await step("an approved plan is built into a suite: its skills, what was checked and what was not, and what each file costs, with nothing installed", async () => {
+    await suiteBox().getByRole("button", { name: "Build the suite" }).click();
+    await suiteBox().getByText(/^task-[0-9a-f]{8}\./).waitFor();
+    await suiteBox().getByText(/7 phase skills and an entry skill, about [\d,]+ tokens in all\./).waitFor();
+    await suiteBox().getByText(/^\d+ passed, 0 failed, \d+ warnings?, \d+ not run\./).waitFor();
+    const loaded = suiteBox().getByRole("listitem").filter({ hasText: "Claude Code loaded the plugin" });
+    await loaded.getByText("Not run", { exact: true }).waitFor(); // what was not run is listed, never shown as passed
+    const text = await suiteBox().innerText();
+    assert.ok(!/\bsafe\b/i.test(text), "a suite must never be called safe");
+    assert.ok(!text.includes(scratch), "the suite must not show the folder's path");
+    await shot(page, "34z-plan-suite");
+  });
+  await step("a file can be opened to read: the plan file holds the person's answer, and no skill does", async () => {
+    await suiteBox().getByRole("button", { name: /files\/00-plan\.md/ }).click();
+    const text = () => suiteBox().locator("pre").innerText();
+    const plan = await text();
+    assert.ok(plan.includes(ANSWER_TEXT) && plan.includes("**APPROVED**"), "the plan file is the approved plan with the answer as typed");
+    await suiteBox().getByRole("button", { name: /-design\/SKILL\.md/ }).click();
+    const design = await text();
+    assert.ok(design.includes("wait for the person to approve") && design.toLowerCase().includes("guidance"), "a skill says it is guidance and where it stops for approval");
+    assert.ok(!design.includes(ANSWER_TEXT) && !design.includes(BLOCKING_Q) && !design.includes("Prices are whole cents"), "not one word the person or the model wrote is in a skill");
+    await suiteBox().getByRole("button", { name: /task-[0-9a-f]{8}\/SKILL\.md/ }).click();
+    assert.ok((await text()).includes("nothing in this suite enforces"), "the entry skill says nothing here enforces a rule");
+  });
+  await step("the suite downloads as a zip", async () => {
+    const [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
+    assert.match(download.suggestedFilename(), /^task-[0-9a-f]{8}\.zip$/);
+    const bytes = fs.readFileSync(await download.path());
+    assert.equal(bytes.subarray(0, 2).toString("latin1"), "PK", "a zip starts with PK");
+    assert.ok(bytes.length > 3000, "a zip of the whole suite is more than a few bytes");
+  });
+  await step("a zip the server refuses (the plan was reopened in another window) is explained in place and the page stays where it is", async () => {
+    const before = page.url();
+    await page.route("**/suite.zip", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "Approve the plan first: a suite is made from a plan a person approved." }) }));
+    await suiteBox().getByRole("button", { name: "Download zip" }).click();
+    await suiteBox().getByText("The zip could not be downloaded").waitFor();
+    await suiteBox().getByText("Approve the plan first: a suite is made from a plan a person approved.").waitFor();
+    assert.equal(page.url(), before, "a refusal must never replace the tab with the server's JSON");
+    await page.unroute("**/suite.zip");
+  });
+  await step("the suite never makes the page scroll sideways at phone width", async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the suite makes the page scroll sideways by ${overflow}px`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
     await answers().getByRole("button", { name: "Reopen to change" }).click();
     await answers().getByText("Not approved yet", { exact: true }).waitFor();
+    assert.equal(await suiteBox().count(), 0, "a plan that is not approved has no suite: reopening takes it away");
     assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), ANSWER_TEXT, "reopening must keep the answers");
     await answers().getByText("History of this plan").click();
     for (const line of [/· Plan made$/, /· Answers saved$/, /· Approved$/, /· Approval withdrawn \(reopened\)$/]) await answers().getByText(line).waitFor();

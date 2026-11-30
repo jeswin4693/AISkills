@@ -1003,6 +1003,49 @@ export interface PlanAnswersRequest {
 /** What an approval answers: the plan, or why it was refused (409), with each thing that is missing when that is the reason. */
 export type PlanApproveResult = { ok: true; view: PlanSessionView } | { ok: false; detail: string; missing: string[] };
 
+// ---- the suite: skills made from an approved plan (slice AP) ----
+
+/** One file of a suite. `skill` is an instruction an agent reads; `data` is written by people or found in the repository and read as data; `script` is a fixed file of this app. */
+export interface SuiteFile {
+  path: string;
+  role: "skill" | "data" | "script" | "manifest";
+  size: number;
+  /** An estimate: about 4 characters a token. */
+  tokens: number;
+  text: string;
+}
+
+export interface SuitePhase {
+  id: string;
+  title: string;
+  /** The name of the phase's skill. */
+  skill: string;
+  reads: string;
+  writes: string;
+  gate: string;
+  /** A person approves what the phase wrote before the next phase starts. */
+  approval: boolean;
+  /** The file the phase writes in the task folder; "" when its result is the change itself. */
+  file: string;
+}
+
+/** A check as the library reports it. `status` is passed, warning, failed or not run: a check is passed only if it ran. */
+export interface SuiteCheck {
+  name: string;
+  status: string;
+  detail: string;
+}
+
+export interface SuiteView {
+  name: string;
+  files: SuiteFile[];
+  phases: SuitePhase[];
+  /** Files of the repository left out of the allowed list because their names are not plain text. */
+  left_out: number;
+  skills_tokens: number;
+  checks: SuiteCheck[];
+}
+
 // ---- the guide: how a project works, read from its README and docs (every quote checked by code) ----
 
 /**

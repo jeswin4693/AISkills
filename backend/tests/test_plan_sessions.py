@@ -214,6 +214,15 @@ def test_the_most_kept_plans_is_a_limit_checked_before_the_model_is_asked(make, 
     assert env.client.post("/api/plans", json={"task": TASK}).status_code == 201
 
 
+def test_every_kept_plan_is_listed_so_each_can_be_opened_and_deleted(make, monkeypatch):
+    # a person at the most kept plans is told to delete some: every plan they keep must be on the list they delete from, not only the newest few
+    monkeypatch.setattr(plan_sessions, "MAX_KEPT", 55)
+    env = make(answers_for(55))
+    ids = [keep(env)["id"] for _ in range(55)]
+    listed = env.client.get("/api/plans").json()
+    assert len(listed) == 55 and {p["id"] for p in listed} == set(ids)
+
+
 def test_the_old_plan_route_still_keeps_nothing(make):
     env = make(answers_for())
     assert env.client.post("/api/plan", json={"task": TASK}).status_code == 200
@@ -391,6 +400,27 @@ def test_two_approvals_racing_make_one_approval(make):
     second = approve(env, doc["id"], doc["rev"])
     assert (first.status_code, second.status_code) == (200, 409)
     assert [e["what"] for e in env.client.get(f"/api/plans/{doc['id']}").json()["events"]].count("approved") == 1
+
+
+def test_a_save_that_lands_between_approves_read_and_its_write_stops_the_approval(make, monkeypatch):
+    # The check above runs the two approvals one after the other, so the second never reaches the write. Here another window's save really lands AFTER approve has read
+    # the plan and BEFORE it writes: the write is guarded by the revision, so the approval must be refused and must not carry the answer the person never saw.
+    env = make(answers_for())
+    doc = ready(env)
+    sessions, real = env.builder.plans, plan_sessions.missing
+    saved = []
+
+    def other_window_saves_first(plan, answers):
+        monkeypatch.setattr(plan_sessions, "missing", real)  # once
+        saved.append(sessions.save_answers(doc["id"], doc["rev"], {**COMPLETE_Q, "0": "A DIFFERENT ANSWER"}, COMPLETE_A))
+        return real(plan, answers)
+
+    monkeypatch.setattr(plan_sessions, "missing", other_window_saves_first)
+    r = approve(env, doc["id"], doc["rev"])
+    assert saved and r.status_code == 409 and "another window" in r.json()["detail"]
+    now = env.client.get(f"/api/plans/{doc['id']}").json()
+    assert now["status"] == "open" and now["approval"] is None and now["questions"][0]["answer"] == "A DIFFERENT ANSWER"
+    assert [e["what"] for e in now["events"]].count("approved") == 0
 
 
 def test_the_approved_plan_says_the_size_was_not_measured_again(make):

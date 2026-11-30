@@ -143,8 +143,9 @@ class PlanSessions:
         with self.db.session() as s:
             return _view(self._row(s, pid, user))
 
-    def list(self, user: str = LOCAL_USER_ID, limit: int = 50) -> list[dict[str, Any]]:
-        query = select(PlanSession).where(PlanSession.user_id == user).order_by(PlanSession.created_at.desc(), PlanSession.id.desc()).limit(limit)
+    def list(self, user: str = LOCAL_USER_ID) -> list[dict[str, Any]]:
+        """Every plan this person keeps, newest first. Never fewer than are kept: a person at the most is told to delete some, so each must be on the list they delete from."""
+        query = select(PlanSession).where(PlanSession.user_id == user).order_by(PlanSession.created_at.desc(), PlanSession.id.desc()).limit(MAX_KEPT)
         with self.db.session() as s:
             return [_summary(r) for r in s.execute(query).scalars().all()]
 

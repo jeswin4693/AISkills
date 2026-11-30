@@ -4,7 +4,7 @@ The command line's `python -m skillforge plan` ([task-conductor.md](task-conduct
 the plan before any work: what the request contains (with the person's own words as proof), what it leaves out, how big the task is from the code graph, the phases and when it stops to ask, the rules that apply, and what reading it would cost.
 It is the same plan: the page calls `make_plan` unchanged and shows what the command prints, in the same order. Design: [superpowers/specs/2026-11-27-task-plan-page-design.md](superpowers/specs/2026-11-27-task-plan-page-design.md).
 
-Nothing is saved, nothing is run, and nothing in the repository is changed or created. It is off in the hosted version (it reads a folder on the server and would use the server's model).
+Nothing is run, and nothing in the repository is changed or created. Since slice AN every plan the page makes is **kept**, so its questions can be answered and it can be approved: see [plan-approval.md](plan-approval.md). It is off in the hosted version (it reads a folder on the server and would use the server's model).
 
 ## What you see
 
@@ -24,7 +24,7 @@ Nothing is saved, nothing is run, and nothing in the repository is changed or cr
 
 - **Facts only** (a checkbox): no model is asked. The plan then says plainly that the request was **not read** (never an empty "nothing stated"), and plans only what the code can measure: the code the request names, the size from proven links, the phases, the rules (listed, not filtered) and the token plan.
 - **Options:** the kind of task (otherwise worked out from the request), a tier to raise it to (a tier can only be raised here; lowering one is a deliberate act of the command line and is recorded there), a reading budget in tokens, and path patterns that make a task tier 3.
-- **Copy as Markdown** and **Download .md** give the same text the command prints (`render_markdown`), so a plan can be pasted into a ticket. The page keeps nothing: this is how a plan leaves it.
+- **Copy as Markdown** and **Download .md** give the same text the command prints (`render_markdown`), so a plan can be pasted into a ticket. Once a plan has answers or an approval, the Markdown holds them too (section 6, [plan-approval.md](plan-approval.md)).
 - A task written with **code names in backticks** (`` `parse_config` ``, `` `src/util.py` ``) is looked up in the graph; a plain word such as `build` is never taken for code.
 
 ## What is sent to a model
@@ -58,8 +58,7 @@ Code: `backend/skillforge/builder/plans.py`, `api/plan.py`; page: `frontend/src/
 
 ## Limits (said plainly)
 
-- **Answering the plan's questions and approving it is not built** (a builder-like session is the next step of the Task Conductor). The plan lists what is blocking; nothing records an answer.
-- **Nothing is saved**: reload the page and the plan is gone (copy or download it first).
+- **Answering and approving is built (slice AN, [plan-approval.md](plan-approval.md)), but an answer is recorded, not checked, and the plan is not measured again from the answers.** Making a new plan from the request plus the answers is a later step.
 - A plan made with a model is **as good as the model's reading**; code checks that every quote is in the person's words and every named target is real, not that the reading is right or complete.
 - **The size reflects only the code the request names.** If the work turns out to touch other code, that was not measured. Only proven links count.
 - Token numbers are **estimates**, and they cover context to read and files to create, not the model's own reasoning or replies. Real use is not recorded anywhere yet.

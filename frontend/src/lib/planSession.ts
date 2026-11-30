@@ -82,6 +82,14 @@ export function answersRequest(view: PlanSessionView, drafts: Drafts): PlanAnswe
   return { rev: view.rev, questions, assumptions };
 }
 
+/**
+ * Whether a refusal means the plan has moved on without this window (it was saved, approved or reopened in another one): the server's 409 "changed in another window",
+ * with nothing listed as missing. A refusal to approve for what is missing is also a 409, but then the window is up to date and reloading would only throw typing away.
+ */
+export function movedOn(status: number | undefined, missing: string[]): boolean {
+  return status === 409 && missing.length === 0;
+}
+
 export function approvalSentence(a: PlanApproval): string {
   const base = `Approved on ${formatWhen(a.approved_at)}. Tier ${a.tier}. Fingerprint ${shortHash(a.fingerprint)}… (it names this record in this app: it is not a signature).`;
   return a.intact ? base : `${base} Warning: the kept record does not match this fingerprint, so the plan or its answers were changed after the approval.`;

@@ -6,28 +6,54 @@ import { Alert, Button, Card, PageHeader, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { buildPlanRequest, EMPTY_FORM, formProblem, KINDS, MAX_BUDGET, sentSummary, taskProblem, type PlanForm } from "@/lib/plan";
 import { loadRemembered } from "@/lib/repository";
-import type { TaskPlan } from "@/lib/types";
+import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
+import { KeptPlans } from "./KeptPlans";
+import { PlanAnswers } from "./PlanAnswers";
 import { PlanView } from "./PlanView";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
 
 /**
  * A request planned before any work: what it contains and does not say, its size from the code graph, the process, the rules and a token plan. It is the
- * command line's `plan`, unchanged, behind one request. Nothing is saved and nothing in the repository is changed or run.
+ * command line's `plan`, unchanged, behind one request. Nothing in the repository is changed or run. Every plan made here is KEPT (slice AN), so its questions
+ * can be answered, its assumptions decided and the whole approved, and so the person can come back to it.
  */
 export function PlanPage() {
   const provider = useAsync(api.provider, "provider-plan");
+  const kept = useAsync(api.keptPlans, "kept-plans");
   const [form, setForm] = useState<PlanForm>(EMPTY_FORM);
-  const [plan, setPlan] = useState<TaskPlan | null>(null);
+  const [view, setView] = useState<PlanSessionView | null>(null); // the plan that is open: the server's state of it
   const [planning, setPlanning] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null); // the kept plan being opened or deleted
   const [error, setError] = useState<string | null>(null);
+  const [listError, setListError] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false); // the open plan has typing that is not saved
+  const [pending, setPending] = useState<(() => void) | null>(null); // what the person asked for while there was unsaved typing
   const seq = useRef(0); // an answer that comes back after a newer request was made is ignored
+  const openRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // after mount, so the first render matches the server's: the folder the Repository page last read is offered, and can be changed
     setForm((f) => ({ ...f, repo: loadRemembered().path }));
   }, []);
+
+  // A plan that has just been made or opened is brought into view: the list of kept plans is above it.
+  const openId = view?.id ?? null;
+  useEffect(() => {
+    if (openId) openRef.current?.scrollIntoView({ block: "start" });
+  }, [openId]);
+
+  // Reloading the page or closing the tab would also throw unsaved answers away: the browser is asked to say so first (it words the question itself).
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   const set = <K extends keyof PlanForm>(key: K, value: PlanForm[K]) => setForm((f) => ({ ...f, [key]: value }));
   const taskText = taskProblem(form.task); // shown under the task box
@@ -35,15 +61,21 @@ export function PlanPage() {
   const problem = taskText ?? otherText;
   const modelReady = provider.data?.configured === true;
   const blockedByModel = !form.noAi && !modelReady; // a plan that asks a model needs one; "facts only" never does
+  const busy = planning || busyId !== null; // one thing at a time: planning, opening and deleting never overlap
 
-  async function run(e: FormEvent) {
-    e.preventDefault();
+  /** Typing the person has not saved is never thrown away silently: they are asked first. */
+  const guarded = (action: () => void) => (dirty ? setPending(() => action) : action());
+
+  async function make() {
     const mine = ++seq.current;
     setPlanning(true);
     setError(null);
     try {
-      const answer = await api.planTask(buildPlanRequest(form));
-      if (mine === seq.current) setPlan(answer);
+      const answer = await api.keepPlan(buildPlanRequest(form));
+      if (mine === seq.current) {
+        setView(answer);
+        kept.reload();
+      }
     } catch (err) {
       if (mine === seq.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -51,11 +83,48 @@ export function PlanPage() {
     }
   }
 
+  function run(e: FormEvent) {
+    e.preventDefault();
+    guarded(() => void make());
+  }
+
+  async function open(id: string) {
+    setBusyId(id);
+    setListError(null);
+    try {
+      setView(await api.keptPlan(id));
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function remove(id: string) {
+    setBusyId(id);
+    setListError(null);
+    try {
+      await api.deletePlan(id);
+      if (id === openId) setView(null); // the open plan is gone: so is its unsaved typing (the answers box tells us on its way out)
+      kept.reload();
+    } catch (err) {
+      setListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  // The answers box reports every state of the plan the server gave back: a save, an approval, a reopen. The list shows how far each plan has got, so it is read again.
+  const onView = (v: PlanSessionView) => {
+    setView(v);
+    kept.reload();
+  };
+
   return (
     <>
       <PageHeader
         title="Task Plan"
-        subtitle="Plan a task before doing it. It says what your request contains (with your own words as proof) and what it leaves out, how big the task is from the code graph, which phases it needs and when it stops to ask, which rules apply, and what reading it would cost. Nothing is run, and nothing in the repository is changed."
+        subtitle="Plan a task before doing it. It says what your request contains (with your own words as proof) and what it leaves out, how big the task is from the code graph, which phases it needs and when it stops to ask, which rules apply, and what reading it would cost. Then answer its questions and approve it. Nothing is run, and nothing in the repository is changed."
       />
       <div className="space-y-6">
         <Card className="p-5">
@@ -157,7 +226,7 @@ export function PlanPage() {
             {otherText && <p className="text-sm text-warn">{otherText}</p>}
 
             <div className="flex flex-wrap items-center gap-3">
-              <Button type="submit" variant="primary" busy={planning} disabled={!form.task.trim() || !!problem || blockedByModel}>
+              <Button type="submit" variant="primary" busy={planning} disabled={!form.task.trim() || !!problem || blockedByModel || busy}>
                 Plan it
               </Button>
               <p className="text-sm text-muted" aria-live="polite">
@@ -177,7 +246,59 @@ export function PlanPage() {
             {error}
           </Alert>
         )}
-        {plan && <PlanView plan={plan} />}
+
+        {pending && (
+          <Alert tone="warn" title="Your answers to the open plan are not saved">
+            <p>Carrying on leaves them out. Saving them first keeps them with the plan.</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const next = pending;
+                  setPending(null);
+                  next(); // the typing is given up only when the answers box is really replaced (it then says so itself); if the request fails it is still there and still guarded
+                }}
+              >
+                Leave them out and carry on
+              </Button>
+              <Button onClick={() => setPending(null)}>Stay and save them</Button>
+            </div>
+          </Alert>
+        )}
+
+        {listError && (
+          <Alert tone="bad" title="That did not work" onDismiss={() => setListError(null)}>
+            {listError}
+          </Alert>
+        )}
+        {kept.error ? (
+          <Alert tone="bad" title="The kept plans could not be read">
+            {kept.error.message}
+          </Alert>
+        ) : kept.data ? (
+          <KeptPlans
+            plans={kept.data}
+            openId={openId}
+            busyId={planning ? "planning" : busyId}
+            onOpen={(id) => guarded(() => void open(id))}
+            onDelete={(id) => void remove(id)}
+          />
+        ) : (
+          <p role="status" className="flex items-center gap-2 text-sm text-muted">
+            <Spinner /> Reading your kept plans…
+          </p>
+        )}
+
+        <div ref={openRef} className="space-y-6 scroll-mt-4">
+          {view && (
+            <>
+              <PlanView plan={view.plan} answersBelow />
+              <Card className="p-5">
+                <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} />
+              </Card>
+            </>
+          )}
+        </div>
       </div>
     </>
   );

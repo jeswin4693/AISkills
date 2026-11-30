@@ -6,6 +6,8 @@ import { summaryLine } from "@/lib/planSession";
 import type { PlanSummary } from "@/lib/types";
 import { Badge, Button, Card } from "../ui";
 
+const SHOWN = 5;
+
 /** The plans that are kept on this computer: open one to carry on answering it, or delete it. Deleting asks once more, on the row. */
 export function KeptPlans({
   plans, openId, busyId, onOpen, onDelete,
@@ -17,6 +19,8 @@ export function KeptPlans({
   onDelete: (id: string) => void;
 }) {
   const [asking, setAsking] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+  const shown = all ? plans : plans.slice(0, SHOWN); // newest first: a long list does not push the open plan far down the page
   return (
     <Card className="space-y-3 p-5">
       <h2 className="text-base font-semibold">Kept plans</h2>
@@ -25,7 +29,7 @@ export function KeptPlans({
         <p className="text-sm text-muted">None yet. The plan you make below will appear here.</p>
       ) : (
         <ul aria-label="Kept plans" className="divide-y divide-border">
-          {plans.map((p) => (
+          {shown.map((p) => (
             <li key={p.id} className="space-y-1 py-3 text-sm first:pt-0 last:pb-0">
               <p className="flex flex-wrap items-center gap-2">
                 <Badge tone={p.status === "approved" ? "ok" : "warn"}>{p.status === "approved" ? "Approved" : "Not approved"}</Badge>
@@ -69,6 +73,11 @@ export function KeptPlans({
             </li>
           ))}
         </ul>
+      )}
+      {plans.length > SHOWN && (
+        <Button variant="ghost" onClick={() => setAll((v) => !v)}>
+          {all ? `Show only the newest ${SHOWN}` : `Show all ${plans.length} kept plans`}
+        </Button>
       )}
     </Card>
   );

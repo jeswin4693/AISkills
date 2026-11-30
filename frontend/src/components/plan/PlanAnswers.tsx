@@ -1,26 +1,37 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { api } from "@/lib/api";
-import { answerProblem, answersRequest, draftProblem, draftsOf, eventLine, isDirty, statusSentence, stopsOf, type Drafts } from "@/lib/planSession";
+import { api, ApiError } from "@/lib/api";
+import { answerProblem, answersRequest, draftProblem, draftsOf, eventLine, isDirty, movedOn, statusSentence, stopsOf, type Drafts } from "@/lib/planSession";
 import type { PlanDecision, PlanSessionView } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm disabled:opacity-70";
 
-type Busy = "save" | "approve" | "reopen" | null;
+type Busy = "save" | "approve" | "reopen" | "reload" | null;
 
 /**
  * The person's side of a kept plan: an answer to each question in their own words, a decision on each assumption, and the approval. The SERVER decides whether
  * the plan can be approved (every blocking question answered, every assumption decided); this shows what is missing as the person types, and every request names
  * the state of the plan the person was looking at, so an approval is always of what was on the screen.
+ *
+ * While anything is being sent (here, or `frozen` by the page: a new plan is being made, another opened or deleted) the boxes cannot be typed in: the answer to a save
+ * starts the boxes again from the server's state, so typing done meanwhile would be wiped without a word.
  */
-export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; onView: (v: PlanSessionView) => void; onDirty: (dirty: boolean) => void }) {
+export function PlanAnswers({
+  view, onView, onDirty, frozen = false,
+}: {
+  view: PlanSessionView;
+  onView: (v: PlanSessionView) => void;
+  onDirty: (dirty: boolean) => void;
+  frozen?: boolean;
+}) {
   const base = useId();
   const [drafts, setDrafts] = useState<Drafts>(() => draftsOf(view));
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState<string[]>([]);
+  const [stale, setStale] = useState(false); // the plan moved on in another window: only a reload gets this window back in step
   const locked = view.status === "approved";
 
   // The boxes start again from the server's state whenever it moves: after a save, an approval or a reopen, or when another plan is opened.
@@ -28,6 +39,7 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
     setDrafts(draftsOf(view));
     setError(null);
     setMissing([]);
+    setStale(false);
   }, [view.id, view.rev, view.status]); // eslint-disable-line react-hooks/exhaustive-deps -- `view` as a whole changes on every poll; these three are what mark a new state
 
   const dirty = isDirty(view, drafts);
@@ -37,6 +49,7 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
   const problem = draftProblem(view, drafts);
   const stops = stopsOf(view, drafts);
   const working = busy !== null;
+  const readOnly = locked || working || frozen; // nothing can be typed or decided while a request is in flight
 
   const setAnswer = (index: number, text: string) => setDrafts((d) => ({ ...d, questions: { ...d.questions, [index]: text } }));
   const setDecision = (index: number, decision: PlanDecision) => setDrafts((d) => ({ ...d, assumptions: { ...d.assumptions, [index]: decision } }));
@@ -45,10 +58,12 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
     setBusy(kind);
     setError(null);
     setMissing([]);
+    setStale(false);
     try {
       await work();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setStale(err instanceof ApiError && movedOn(err.status, []));
     } finally {
       setBusy(null);
     }
@@ -68,10 +83,19 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
       else {
         setError(result.detail);
         setMissing(result.missing);
+        setStale(movedOn(409, result.missing));
       }
     });
 
   const reopen = () => run("reopen", async () => onView(await api.reopenPlan(view.id)));
+
+  // The plan as the server holds it now. What was typed since the last save is given up, and the button says so.
+  const reload = () =>
+    run("reload", async () => {
+      const fresh = await api.keptPlan(view.id);
+      onView(fresh);
+      setDrafts(draftsOf(fresh)); // even when the state number is the same, the boxes start again from the server
+    });
 
   const nothingToAnswer = view.questions.length === 0 && view.assumptions.length === 0;
 
@@ -109,7 +133,7 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
                     id={id}
                     value={text}
                     onChange={(e) => setAnswer(q.index, e.target.value)}
-                    readOnly={locked}
+                    readOnly={readOnly}
                     rows={2}
                     aria-invalid={bad ? true : undefined}
                     aria-describedby={bad ? `${id}-problem` : undefined}
@@ -137,7 +161,7 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
               const name = `${base}-a${a.index}`;
               return (
                 <li key={a.index} className="text-sm">
-                  <fieldset disabled={locked} className="space-y-1.5">
+                  <fieldset disabled={readOnly} className="space-y-1.5">
                     <legend className="font-medium">{a.text}</legend>
                     <p className="text-muted">{a.why}</p>
                     <div className="flex flex-wrap gap-x-5 gap-y-1">
@@ -169,20 +193,27 @@ export function PlanAnswers({ view, onView, onDirty }: { view: PlanSessionView; 
               ))}
             </ul>
           )}
+          {stale && (
+            <div className="mt-2">
+              <Button onClick={() => void reload()} busy={busy === "reload"} disabled={working || frozen}>
+                Reload this plan (what you typed since the last save is left out)
+              </Button>
+            </div>
+          )}
         </Alert>
       )}
 
       <div className="flex flex-wrap items-center gap-3">
         {locked ? (
-          <Button onClick={() => void reopen()} busy={busy === "reopen"} disabled={working}>
+          <Button onClick={() => void reopen()} busy={busy === "reopen"} disabled={working || frozen}>
             Reopen to change
           </Button>
         ) : (
           <>
-            <Button onClick={() => void save()} busy={busy === "save"} disabled={!dirty || !!problem || working}>
+            <Button onClick={() => void save()} busy={busy === "save"} disabled={!dirty || !!problem || working || frozen}>
               Save answers
             </Button>
-            <Button variant="primary" onClick={() => void approve()} busy={busy === "approve"} disabled={stops.length > 0 || !!problem || working}>
+            <Button variant="primary" onClick={() => void approve()} busy={busy === "approve"} disabled={stops.length > 0 || !!problem || working || frozen}>
               Approve this plan
             </Button>
           </>

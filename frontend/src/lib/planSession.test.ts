@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  answerProblem, answersRequest, approvalSentence, blockedSentence, draftProblem, draftsOf, eventLine, isDirty, MAX_ANSWER, statusSentence, stopsOf, summaryLine,
+  answerProblem, answersRequest, approvalSentence, blockedSentence, draftProblem, draftsOf, eventLine, isDirty, MAX_ANSWER, movedOn, statusSentence, stopsOf, summaryLine,
   type Drafts,
 } from "./planSession";
 import type { PlanApproval, PlanSessionView, PlanSummary, TaskPlan } from "./types";
@@ -201,5 +201,19 @@ describe("summaryLine", () => {
 
   it("says a plan an older version made cannot be shown", () => {
     expect(summaryLine(s({ readable: false, tier: undefined, questions: undefined, assumptions: undefined }))).toBe("Made by an older version: it cannot be shown. Delete it.");
+  });
+});
+
+describe("a plan that moved on without this window", () => {
+  it("is a conflict (409) with nothing listed as missing: the page then offers to reload it", () => {
+    expect(movedOn(409, [])).toBe(true);
+  });
+
+  it("is not a refusal to approve (409 with items missing), nor any other kind of error", () => {
+    expect(movedOn(409, ["Answer: What should the JSON look like?"])).toBe(false);
+    expect(movedOn(400, [])).toBe(false);
+    expect(movedOn(404, [])).toBe(false);
+    expect(movedOn(500, [])).toBe(false);
+    expect(movedOn(undefined, [])).toBe(false); // an error that is not from the server (the network)
   });
 });

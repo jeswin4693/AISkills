@@ -70,7 +70,7 @@ function Question({ gap }: { gap: PlanGap }) {
   );
 }
 
-/** Copy the plan as Markdown (the same text the command prints), or save it as a file. The page keeps nothing: this is how a plan leaves it. */
+/** Copy the plan as Markdown (the command's text, plus the answers and the approval once there are any), or save it as a file. This is how a plan leaves the page. */
 function Share({ markdown, repo }: { markdown: string; repo: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
@@ -101,7 +101,7 @@ function Share({ markdown, repo }: { markdown: string; repo: string }) {
 }
 
 /** A Task Plan in the order the command prints it. Everything here comes from the server's answer; nothing is added that the plan does not say. */
-export function PlanView({ plan }: { plan: TaskPlan }) {
+export function PlanView({ plan, answersBelow = false }: { plan: TaskPlan; answersBelow?: boolean }) {
   const r = plan.reading;
   const modelRead = plan.mode === "model";
   const groups = gapGroups(r.gaps);
@@ -115,7 +115,7 @@ export function PlanView({ plan }: { plan: TaskPlan }) {
           <Badge tone={modelRead ? "info" : "neutral"}>{modelRead ? "Read by a model" : "Facts only"}</Badge>
         </div>
         <p className="text-sm text-muted">{modelLine(plan)}</p>
-        <p className="text-sm font-medium">A plan only. Nothing was run, and nothing was changed or created.</p>
+        <p className="text-sm font-medium">A plan only. Nothing was run, and nothing in the repository was changed or created.</p>
         <blockquote className="border-l-2 border-border pl-3 text-sm break-words whitespace-pre-wrap">{plan.prompt}</blockquote>
         <Share markdown={plan.markdown} repo={plan.repo} />
       </div>
@@ -162,11 +162,22 @@ export function PlanView({ plan }: { plan: TaskPlan }) {
             {r.gaps.length === 0 ? (
               <p className="text-muted">None.</p>
             ) : (
-              <ul className="mt-1 space-y-2">
-                {[...groups.blocking, ...groups.other].map((g) => (
-                  <Question key={g.question} gap={g} />
-                ))}
-              </ul>
+              <>
+                {answersBelow && (
+                  <p className="text-muted">
+                    The boxes for your answers are in{" "}
+                    <a href="#answers" className="text-accent underline">
+                      section 6, at the end of the plan
+                    </a>
+                    .
+                  </p>
+                )}
+                <ul className="mt-1 space-y-2">
+                  {[...groups.blocking, ...groups.other].map((g) => (
+                    <Question key={g.question} gap={g} />
+                  ))}
+                </ul>
+              </>
             )}
           </div>
           {modelRead && (

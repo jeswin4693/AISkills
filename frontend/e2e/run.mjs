@@ -796,8 +796,8 @@ try {
     await page.getByText("Read by a model", { exact: true }).waitFor();
     await page.getByText(/route returns the tax as well/).waitFor();
     await page.getByText("“Make `route` in `api/routes.py` return the tax too.”").waitFor();
-    await page.getByText("What should route return when the tax is zero?").waitFor();
-    await page.getByText("Blocking", { exact: true }).waitFor();
+    await page.getByText("What should route return when the tax is zero?").first().waitFor(); // listed in the plan (section 2) and again with its answer box (section 6)
+    await page.getByText("Blocking", { exact: true }).first().waitFor();
     await page.getByText(/route → api\/routes\.py:\d+/).first().waitFor();
     await page.getByText(/^Tier \d: /).waitFor();
     await page.getByText(/None is enforced yet/).waitFor();
@@ -806,11 +806,76 @@ try {
     assert.ok(!(await page.locator("main").innerText()).includes(scratch), "the plan must not show the folder's path");
     await shot(page, "34r-task-plan");
   });
+
+  // Slice AN: the plan just made is KEPT. The fake model (mock_server.py, task_reading) asks one blocking question, one question that does not block, and makes one assumption.
+  const answers = () => page.getByRole("region", { name: "Your answers and approval" });
+  const approveButton = () => answers().getByRole("button", { name: "Approve this plan" });
+  const keptList = () => page.getByRole("list", { name: "Kept plans" });
+  const BLOCKING_Q = "What should route return when the tax is zero?";
+  const ASSUMPTION = "Prices are whole cents.";
+  const ANSWER_TEXT = "It returns 0 as a whole number of cents, never null.";
+  await step("the plan is kept and listed, and it cannot be approved while the blocking question has no answer and the assumption no decision", async () => {
+    await answers().getByRole("heading", { name: "6. Your answers and approval" }).waitFor();
+    await answers().getByText("Not approved yet", { exact: true }).waitFor();
+    await answers().getByText("Not ready to approve: 1 blocking question has no answer, and 1 assumption has no decision.").waitFor();
+    assert.ok(await approveButton().isDisabled(), "a plan with a blocking question unanswered must not be approvable");
+    await keptList().getByText(/ questions? answered \(0 of 1 blocking\) · 0 of 1 assumption decided/).waitFor(); // how far the plan has got, in the list
+    await page.getByRole("link", { name: "section 6, at the end of the plan" }).click(); // the questions point to where they are answered
+    assert.ok(await answers().getByLabel(BLOCKING_Q).isVisible(), "the link must lead to the answer boxes");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a kept plan must not show the folder's path");
+    await shot(page, "34u-plan-answers");
+  });
+  await step("an answer without a single word is refused in words, and nothing can be saved or approved", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill("???");
+    await answers().getByText(/^Question \d+: write the answer in words\.$/).waitFor();
+    assert.ok(await answers().getByRole("button", { name: "Save answers" }).isDisabled(), "a wordless answer must not be saveable");
+    assert.ok(await approveButton().isDisabled(), "a wordless answer must not count as an answer");
+  });
+  await step("answering the blocking question and deciding the assumption makes it ready; a question that does not block may stay open, and the page says so", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill(ANSWER_TEXT);
+    await answers().getByRole("group", { name: ASSUMPTION }).getByLabel("Approve (the work may rely on it)").check();
+    await answers().getByText(/^Ready to approve\. Nothing blocking is missing\. 1 question that does not block is left unanswered\.$/).waitFor();
+    await answers().getByText("You have changes that are not saved. Approving saves them first.").waitFor();
+  });
+  await step("approving saves what is on the screen first, records the approval with a fingerprint, and the answers can no longer be edited", async () => {
+    await approveButton().click();
+    await answers().getByText("Approved", { exact: true }).waitFor();
+    await answers().getByText(/^Approved on .+\. Tier \d\. Fingerprint [0-9a-f]{12}… \(it names this record in this app: it is not a signature\)\.$/).waitFor();
+    assert.ok(await answers().getByLabel(BLOCKING_Q).evaluate((el) => el.readOnly), "an approved plan must not be editable");
+    assert.ok(await answers().getByLabel("Approve (the work may rely on it)").isDisabled(), "an approved plan's decisions must not be editable");
+    assert.equal(await approveButton().count(), 0, "an approved plan has nothing left to approve");
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), ANSWER_TEXT, "what was approved is what was typed");
+    await shot(page, "34v-plan-approved");
+  });
+  await step("the Markdown now holds the answers word for word, the decision on each assumption and the approval", async () => {
+    const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download .md" }).click()]);
+    const text = fs.readFileSync(await download.path(), "utf8");
+    assert.ok(text.includes("## 6. Your answers and approval") && text.includes("**APPROVED**"), "the file says the plan is approved");
+    assert.ok(text.includes(ANSWER_TEXT), "the file holds the answer exactly as typed");
+    assert.ok(text.includes(`- ${ASSUMPTION}`), "the file holds the decision on the assumption");
+    assert.ok(!text.includes(scratch), "the file must not hold the folder's path");
+  });
+  await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
+    await answers().getByRole("button", { name: "Reopen to change" }).click();
+    await answers().getByText("Not approved yet", { exact: true }).waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), ANSWER_TEXT, "reopening must keep the answers");
+    await answers().getByText("History of this plan").click();
+    for (const line of [/· Plan made$/, /· Answers saved$/, /· Approved$/, /· Approval withdrawn \(reopened\)$/]) await answers().getByText(line).waitFor();
+  });
   await step("with no model nothing is sent, and the plan says the request was not read", async () => {
     await page.getByLabel("Don't use a model (plan from facts only)").check();
     await page.getByText("Nothing is sent to a model. Only what the code can measure is planned.").waitFor();
+    // the reply is held back for a moment so there is a window to look at: while a new plan is being made, typing into the open plan would be lost when it arrives
+    await page.route("**/api/plans", async (route) => {
+      if (route.request().method() === "POST") await new Promise((r) => setTimeout(r, 1200));
+      await route.continue();
+    });
     await page.getByRole("button", { name: "Plan it" }).click();
+    await page.getByText(/Reading the code/).waitFor(); // not anchored: the status line starts with a spinner and a space
+    assert.ok(await answers().getByLabel(BLOCKING_Q).evaluate((el) => el.readOnly), "the open plan's boxes must not take typing while a new plan is being made");
+    assert.ok(await answers().getByRole("button", { name: "Save answers" }).isDisabled() && (await approveButton().isDisabled()), "nothing of the open plan can be sent meanwhile");
     await page.getByText("Facts only", { exact: true }).waitFor();
+    await page.unroute("**/api/plans");
     await page.getByText(/Not read\. No model was used/).waitFor();
     await page.getByText(/route → api\/routes\.py:\d+/).first().waitFor(); // the code the request names is still found by the graph
     await shot(page, "34s-task-plan-facts-only");
@@ -836,6 +901,109 @@ try {
     assert.ok(overflow <= 1, `the plan makes the page scroll sideways by ${overflow}px`);
     await shot(page, "34t-task-plan-phone");
     await page.setViewportSize({ width: 1280, height: 900 });
+  });
+  const mineRow = () => keptList().getByRole("listitem").filter({ hasText: "1 of 1 assumption decided" }); // the plan answered above; the other kept plan is the facts-only one
+  const otherRow = () => keptList().getByRole("listitem").filter({ hasNotText: "1 of 1 assumption decided" });
+  await step("after a reload both plans are still kept, the list shows how far each has got, and a plan opens again with its answer", async () => {
+    await page.goto(UI + "/plan");
+    await keptList().getByRole("listitem").nth(1).waitFor();
+    assert.equal(await keptList().getByRole("listitem").count(), 2, "two plans were made, so two are kept");
+    await mineRow().getByText("Not approved", { exact: true }).waitFor(); // it was reopened
+    await mineRow().getByRole("button", { name: "Open" }).click();
+    await page.getByRole("heading", { name: "Task plan", level: 2 }).waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), ANSWER_TEXT, "the answer must survive a reload");
+    await mineRow().getByText("Open below").waitFor();
+  });
+  await step("typing that is not saved is never thrown away silently: the person is asked, and can stay", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill(`${ANSWER_TEXT} Extra words.`);
+    await page.getByLabel("What should be done?").fill(PLAN_TASK);
+    await page.getByLabel("Folder or GitHub link (optional)").fill(mapDir);
+    await page.getByRole("button", { name: "Plan it" }).click();
+    await page.getByText("Your answers to the open plan are not saved").waitFor();
+    await page.getByRole("button", { name: "Stay and save them" }).click();
+    assert.equal(await page.getByText("Your answers to the open plan are not saved").count(), 0, "staying closes the question");
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), `${ANSWER_TEXT} Extra words.`, "staying must keep the typing");
+    assert.equal(await keptList().getByRole("listitem").count(), 2, "nothing was planned while the question was open");
+    await page.route("**/api/plans/*/answers", async (route) => {
+      await new Promise((r) => setTimeout(r, 1200)); // a save in flight: typing now would be wiped when the answer comes back
+      await route.continue();
+    });
+    await answers().getByRole("button", { name: "Save answers" }).click();
+    assert.ok(await answers().getByLabel(BLOCKING_Q).evaluate((el) => el.readOnly), "the boxes must not take typing while a save is in flight");
+    await answers().getByText("You have changes that are not saved. Approving saves them first.").waitFor({ state: "detached" });
+    await page.unroute("**/api/plans/*/answers");
+    assert.equal(await answers().getByLabel(BLOCKING_Q).evaluate((el) => el.readOnly), false, "the boxes take typing again once the save is answered");
+  });
+  await step("or the person can leave the typing out: the other plan opens and the typing is gone, the saved answer is not", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill("A different answer that will be given up.");
+    await otherRow().getByRole("button", { name: "Open" }).click();
+    await page.getByText("Your answers to the open plan are not saved").waitFor();
+    await page.getByRole("button", { name: "Leave them out and carry on" }).click();
+    await otherRow().getByText("Open below").waitFor();
+    await mineRow().getByRole("button", { name: "Open" }).click();
+    await mineRow().getByText("Open below").waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), `${ANSWER_TEXT} Extra words.`, "only the saved answer is kept");
+  });
+  await step("the answers never make the page scroll sideways at phone width", async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the answers make the page scroll sideways by ${overflow}px`);
+    await answers().scrollIntoViewIfNeeded();
+    await shot(page, "34w-plan-answers-phone");
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+  await step("a plan changed in another window says so and offers a reload; the reload brings in the other window's answer", async () => {
+    const other = await context.newPage(); // a second window on the same plan
+    try {
+      await other.goto(UI + "/plan");
+      const theirs = other.getByRole("list", { name: "Kept plans" }).getByRole("listitem").filter({ hasText: "1 of 1 assumption decided" });
+      await theirs.getByRole("button", { name: "Open" }).click();
+      const box = other.getByRole("region", { name: "Your answers and approval" });
+      await box.getByLabel(BLOCKING_Q).fill("Answered in the other window.");
+      await box.getByRole("button", { name: "Save answers" }).click();
+      await box.getByText("You have changes that are not saved. Approving saves them first.").waitFor({ state: "detached" });
+    } finally {
+      await other.close();
+    }
+    await answers().getByLabel(BLOCKING_Q).fill("Typed in the first window, which is now out of date.");
+    await answers().getByRole("button", { name: "Save answers" }).click();
+    await answers().getByText(/changed in another window/).waitFor();
+    const reload = answers().getByRole("button", { name: /^Reload this plan/ });
+    await reload.waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), "Typed in the first window, which is now out of date.", "a refusal must not throw the typing away by itself");
+    await reload.click();
+    // the message goes at once, the plan comes back a moment later: wait for the box to show what the other window saved
+    await page.waitForFunction((want) => [...document.querySelectorAll("textarea")].some((t) => t.value === want), "Answered in the other window.", { timeout: 15000 });
+    await answers().getByText(/changed in another window/).waitFor({ state: "detached" });
+    await shot(page, "34x-plan-changed-elsewhere");
+  });
+  await step("reloading the browser page with unsaved answers makes the browser ask first", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill("Typed and not saved.");
+    let seen = null;
+    page.once("dialog", (d) => {
+      seen = d.type();
+      void d.accept();
+    });
+    await page.reload();
+    assert.equal(seen, "beforeunload", "unsaved answers must make the browser ask before the page is left");
+    await keptList().getByRole("listitem").nth(1).waitFor();
+    await mineRow().getByRole("button", { name: "Open" }).click();
+    await mineRow().getByText("Open below").waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), "Answered in the other window.", "what was not saved is gone, what was saved is not");
+  });
+  await step("deleting a kept plan asks a second time; deleting the open plan removes it from the page too", async () => {
+    await otherRow().getByRole("button", { name: "Delete" }).click();
+    await otherRow().getByText("Delete this plan and its answers?").waitFor();
+    await otherRow().getByRole("button", { name: "Keep it" }).click();
+    assert.equal(await keptList().getByRole("listitem").count(), 2, "Keep it must keep it");
+    await otherRow().getByRole("button", { name: "Delete" }).click();
+    await otherRow().getByRole("button", { name: "Yes, delete it" }).click();
+    await keptList().getByRole("listitem").nth(1).waitFor({ state: "detached" });
+    await keptList().getByRole("listitem").first().getByRole("button", { name: "Delete" }).click();
+    await keptList().getByRole("listitem").first().getByRole("button", { name: "Yes, delete it" }).click();
+    await page.getByText("None yet. The plan you make below will appear here.").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Task plan", level: 2 }).count(), 0, "a deleted plan must leave the page");
   });
   await step("back on the Repository page the map's repository is read again, which is where the guide's steps begin", async () => {
     await page.goto(UI + "/repository");

@@ -1,0 +1,33 @@
+# Slice AO: planning again from the answers: the record
+
+Spec: [the design](../specs/2026-11-30-replan-design.md). User-facing doc: [plan-approval.md](../../plan-approval.md). As for slices AL to AN there was no separate plan file: the design record was the spec, and the work was done inline in two parts (the backend, committed as a checkpoint, then the web side, the review and its fixes), recorded here.
+
+## The independent review (a fresh context, read-only)
+
+**No Critical.** Verified by the reviewer: one person never reaches another's plan; the model's own earlier questions are never a source of "the person's words" (quotes must sit inside one piece: the request or one answer); the earlier plan's row is never written by the route that makes the new plan; the list, the 200-plan limit and the hosted switch are right; migration 0012 and the model agree; an older stored plan reads as before and `plan --json` gains only `earlier: []`; the folder's path is not kept anywhere.
+
+| # | Finding | Grade | What was done |
+|---|---|---|---|
+| 1 | The tags that mark a block of the prompt were removed once, in a fixed order, so removing one could join the text around it into another (`<user_<user_words>words>` became `<user_words>`), and `<USER_WORDS>` and `</user_words >` were not removed at all. The doc said an answer could not close the block it sits in. | Important | **Fixed.** `as_data` removes the tags in any case and with spaces, again and again until none is left (and strips angle brackets from text nested deeper than anyone writes); the rule-picking prompt uses it too. 11 tests that failed first, including the nested forms and a count of the tags in each prompt. |
+| 2 | A plan made again from a plan made again was read only with the answers to the second plan's own questions: the first plan's answers (which the second plan did not ask again) were lost, so the first questions could come back. | Important | **Fixed.** The answers a plan was made from are kept in the chain, a question asked again under the same words is listed once with the newer answer, and "answer at least one question first" still means an answer to the plan's own questions. 3 tests at the reading level and 2 over HTTP. |
+| 3 | The design said a carried answer must be shown as carried, but each box was filled with no mark, the history said only "made again", and the approved record could show answers nobody typed on that plan; a plan whose every item was carried could be approved in one click. | Important | **Fixed.** Carried answers and decisions are marked on the page and in the record for as long as they are as they were carried; the history says how many; the page tells the person to read them first. **Found while checking it in the browser:** the mark stayed until Save, so it said "nobody typed this" next to words just typed: it now goes the moment the box differs (4 more unit tests). |
+| 4 | "The rules are measured again" was only partly true: the call that picks which of the repository's rules apply saw the request only. | Important (a wrong claim) | **Fixed.** It is shown the request and the answers. Test first. |
+| 5 | A named target the model gives could run from the end of the request into the start of an answer (quotes could not). | Minor | **Fixed.** A target must sit inside one piece, like a quote. |
+| 6 | A name found only in an answer is listed under "Code your request names". | Minor | Left open, documented. |
+| 7 | A question the model starts with `# ` can render as a heading inside a list item of the Markdown (the Task Plan's own questions are printed the same way: not new). | Minor | Left open, documented. |
+| 8 | A link to a different GitHub repository is downloaded before it is refused. | Minor | Left open, documented. The folder case is refused before anything is read. |
+| 9 | The button does not check that a model is set up; "Open the earlier plan" was not guarded while another request was in flight; an old error stayed on the page. | Minor | The last two **fixed**. The first is left open, documented: the server refuses before anything is sent. |
+| 10 | The button said "This one stays as it is" although typed answers are saved into it first. | Minor | **Fixed**, in words. |
+
+## Rulings I made
+
+- **No plan file.** The design record is the spec. *Cost if wrong:* none to the product.
+- **The folder and options are not kept; the page sends the form's again, and only the repository's name is checked.** Keeping them would keep a person's folder path, against a rule of the project. *Cost if wrong:* a plan can be made again against a different project that happens to have the same name; the doc says so.
+- **Carry-over is word for word after tidying spaces and capitals, nothing fuzzier.** A reworded question is asked again. *Cost if wrong:* a person answers something twice.
+- **Carried answers count as saved answers, so a plan whose every item was carried can be approved at once.** It is marked, said in the history and in the record, and the page tells the person to read it first, rather than being blocked. *Cost if wrong:* a person approves without reading.
+- **Minors 6, 7, 8 and part of 9 are left open**, written into the doc: none loses data, and each is small and local.
+
+## Checked
+
+- **Backend:** **4,225 passed, 4 skipped** (the symlink tests: this account cannot create symbolic links), 4,229 collected, 56 of them new (35 in the first build, 21 for the review's findings). **Web:** 575 unit tests (21 new), clean typecheck. **Browser:** the real-Edge suite is **137 of 137** (3 new steps; the runs found two mistakes of my own in steps, a locator that counted a sentence as a badge and an older step that now saw a sentence twice, and one real product problem, the mark that stayed until Save).
+- **Deliberate breaks: 23, all caught.** 13 on the backend (a quote across two pieces, the model's question as a source, an answer closing the prompt's blocks, no cap, names in answers not measured, a fuzzy carry-over, another repository accepted, the limit checked after the model, no saved answer needed, the earlier plan always "kept", nothing carried, a body with a request ignored, the request shown with the answers), 9 on the web rules (planning again with no answer, a wordless answer, the folder not needed, the form's problems not checked, a task sent, the grammar of "was/were", nothing-carried not said, a deleted earlier plan not said, the history not naming the event), and 1 in the browser (planning again without saving the typed answers first: the step that types an answer and plans again failed on exactly that). The first two web-break runs showed my script decoded the output wrongly on Windows and stopped; fixed before the real run.

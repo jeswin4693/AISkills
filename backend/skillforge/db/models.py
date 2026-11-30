@@ -190,7 +190,10 @@ class PlanSession(Base):
     rev: Mapped[int] = mapped_column(Integer, default=0)
     approved_at: Mapped[str | None] = mapped_column(String(32), nullable=True)
     approval: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"fingerprint", "tier", "rev", "approved_at"} while approved
-    events: Mapped[list] = mapped_column(JSON, default=list)  # [{"at", "what"}]: made, answers saved, approved, reopened
+    events: Mapped[list] = mapped_column(JSON, default=list)  # [{"at", "what"}]: made (or made again), answers saved, approved, reopened
+    # Slice AO: for a plan made again from an earlier plan's answers, {"from": the earlier plan's id, "answers_used", "carried_questions", "carried_assumptions"}; null otherwise.
+    # `from` is a plain id, not a foreign key: deleting the earlier plan leaves this one whole.
+    origin: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     user_id: Mapped[str] = mapped_column(String(32), default=LOCAL_USER_ID, server_default=LOCAL_USER_ID, index=True)
 
 

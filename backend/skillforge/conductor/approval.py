@@ -104,6 +104,29 @@ def _position(key: object, count: int, what: str) -> int:
     return int(text)
 
 
+# ---- making a plan again from the answers (slice AO) ---------------------------------------------------------
+
+
+def earlier_pairs(plan: TaskPlan, answers: Answers) -> list[tuple[str, str]]:
+    """(question, answer) for each question the person answered, in the plan's own order. A plan made again is read with these; a decision on an assumption is not an answer."""
+    return [(g.question, answers.questions[i]) for i, g in enumerate(plan.reading.gaps) if i in answers.questions]
+
+
+def _tidy(text: str) -> str:
+    """A question or an assumption as it is compared for carrying over: spaces tidied and capitals ignored. Nothing fuzzier: two that only look alike are two."""
+    return " ".join(text.split()).casefold()
+
+
+def carry(old: TaskPlan, old_answers: Answers, new: TaskPlan) -> tuple[Answers, int, int]:
+    """What a plan made again keeps from the earlier plan: the answer to each question it asks word for word again, and the decision on each assumption it makes word for
+    word again (after tidying spaces and capitals). Positions are those of the NEW plan. Returns the answers and how many questions and assumptions were carried."""
+    answered = {_tidy(g.question): old_answers.questions[i] for i, g in enumerate(old.reading.gaps) if i in old_answers.questions}
+    decided = {_tidy(x.text): old_answers.assumptions[i] for i, x in enumerate(old.reading.assumptions) if i in old_answers.assumptions}
+    questions = {i: answered[_tidy(g.question)] for i, g in enumerate(new.reading.gaps) if _tidy(g.question) in answered}
+    assumptions = {i: decided[_tidy(x.text)] for i, x in enumerate(new.reading.assumptions) if _tidy(x.text) in decided}
+    return Answers(questions, assumptions), len(questions), len(assumptions)
+
+
 # ---- what stops an approval ----------------------------------------------------------------------------------
 
 
@@ -183,12 +206,28 @@ def answers_markdown(plan: TaskPlan, answers: Answers, approval: Mapping[str, An
     if undecided:
         out += ["**Assumptions not decided yet (none is used):**", "", *[f"- {x.text}" for x in undecided], ""]
     out += [
-        "> The size of the change, the tier and the token plan above were measured **before** your answers. They were not measured again, "
-        "so an answer such as \"I mean `cli.py::build`\" has not changed them.", "",
+        "> The size of the change, the tier and the token plan above were measured **before** the answers on this page. They were not measured again, "
+        "so an answer such as \"I mean `cli.py::build`\" has not changed them. **Plan again with my answers** makes a new plan from the request and these answers, "
+        "and measures it.", "",
     ]
     return out
 
 
+def earlier_markdown(plan: TaskPlan) -> list[str]:
+    """The section for a plan that was made again: the answers it was made from, word for word, and what is and is not the person's own words in it."""
+    out = [
+        "## Answers this plan was made from", "",
+        "_This plan was made again from the answers to an earlier plan. The answers are the person's own words, as typed. The questions were written by a program._", "",
+    ]
+    for e in plan.earlier:
+        out += [f"- {e.question}", *_quoted(e.answer)]
+    return out
+
+
 def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None) -> str:
-    """The plan's own Markdown followed by the answers and the approval."""
-    return render_markdown(plan).rstrip("\n") + "\n\n" + "\n".join(answers_markdown(plan, answers, approval))
+    """The plan's own Markdown, then (for a plan made again) the answers it was made from, then the answers given on this page and the approval."""
+    parts = [render_markdown(plan).rstrip("\n")]
+    if plan.earlier:
+        parts.append("\n".join(earlier_markdown(plan)))
+    parts.append("\n".join(answers_markdown(plan, answers, approval)))
+    return "\n\n".join(parts)

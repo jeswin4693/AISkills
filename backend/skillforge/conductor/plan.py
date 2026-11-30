@@ -8,6 +8,7 @@ the task comes from the repository graph, and the numbers are computed by code.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from ..graph.build import build_graph
 from ..providers.base import LLMProvider
 from . import intake, process, rules, sizing, tokens
 from .mentions import find_mentions
-from .models import Mention, Reach, Reading, TaskPlan
+from .models import EarlierAnswer, Mention, Reach, Reading, TaskPlan
 
 MIN_WORDS = 10
 
@@ -61,29 +62,39 @@ def check_task(prompt: str) -> str:
 def make_plan(
     prompt: str, *, provider: LLMProvider | None = None, repo: str | Path | None = None, task_type: str | None = None,
     tier: int | None = None, allow_lower: bool = False, budget: int | None = None, sensitive: tuple[str, ...] = (),
-    now: datetime | None = None,
+    now: datetime | None = None, earlier: Sequence[tuple[str, str]] = (),
 ) -> TaskPlan:
+    """`earlier` is (question, answer) for each answer the person gave to an earlier plan's questions (slice AO). The plan is made from the request AND those answers: the
+    answers are read, their backticked names are measured, and a quote may come from one. The request alone is what must be long enough and what the plan shows as the request."""
     words = check_task(prompt)
     if tier is not None and not 0 <= tier <= 3:
         raise PlanError("The tier must be 0, 1, 2 or 3.")
     notes: list[str] = []
     calls = 0
+    pairs = list(earlier)
+    if len(pairs) > intake.MAX_EARLIER:
+        notes.append(f"{len(pairs)} answers were given; the plan was made from the first {intake.MAX_EARLIER}.")
+        pairs = pairs[: intake.MAX_EARLIER]
+    answers = [a for _, a in pairs]
+    heard = "\n".join([words, *answers])  # everything the person wrote: the names the graph looks up come from all of it
+    if pairs:
+        notes.append(f"This plan was made again from {len(pairs)} {'answer' if len(pairs) == 1 else 'answers'} to an earlier plan, listed with it.")
 
     g = None
     root: Path | None = None
     if repo is not None:
         root = Path(repo).resolve()
         g = build_graph(root, use_cache=True, with_history=False)  # NotADirectoryError says what is wrong
-    mentions = find_mentions(g, words) if g else []
+    mentions = find_mentions(g, heard) if g else []
 
     raw = None
     if provider is not None:
         facts = None
         if g is not None:
             facts = intake.facts_for_model(mentions, dict(Counter(f.lang for f in g.files.values())), len(g.files))
-        raw, used = intake.read_task(provider, words, facts)
+        raw, used = intake.read_task(provider, words, facts, pairs)
         calls += used
-        reading, vnotes, targets = intake.verify_reading(raw, words)
+        reading, vnotes, targets = intake.verify_reading(raw, words, answers)
         notes += vnotes
         if g is not None and targets:
             known = {m.text.lower() for m in mentions}
@@ -125,7 +136,7 @@ def make_plan(
                 notes.append(f'"{path}" already exists, so the work would change it, not create it.')
             else:
                 new_files.append((path, " ".join(nf.purpose.split()), nf.size))
-    token_plan, tnotes = tokens.plan_tokens(g, root, mentions, reach, rule_files, new_files, decision.tier, budget, prompt=words)
+    token_plan, tnotes = tokens.plan_tokens(g, root, mentions, reach, rule_files, new_files, decision.tier, budget, prompt=heard)
     notes += tnotes
 
     not_checked = [
@@ -152,6 +163,7 @@ def make_plan(
         repo=root.name if root else "", reading=reading, mentions=mentions, reach=reach, tier=decision,
         phases=process.phases_for(decision.tier), stop_triggers=process.stop_triggers_for(decision.tier), rules=applied,
         rules_found=len(all_rules), token_plan=token_plan, notes=notes, not_checked=not_checked, model_calls=calls,
+        earlier=[EarlierAnswer(question=question, answer=answer) for question, answer in pairs],
     )
 
 

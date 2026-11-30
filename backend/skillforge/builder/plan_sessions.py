@@ -13,13 +13,14 @@ from __future__ import annotations
 import re
 import threading
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import func, select, update
 
 from ..conductor import TaskPlan, process
-from ..conductor.approval import Answers, ApprovalError, blocked_message, fingerprint, missing, read_answers, render_approved, unanswered
+from ..conductor.approval import Answers, ApprovalError, blocked_message, carry, earlier_pairs, fingerprint, missing, read_answers, render_approved, unanswered
 from ..db import LOCAL_USER_ID, Database, PlanSession, now_text
 from .errors import ApprovalBlocked, BadRequest, SessionNotFound, WrongState
 from .limits import LimitReached
@@ -61,8 +62,21 @@ def _approval_view(row: PlanSession, answers: Answers) -> dict[str, Any] | None:
     }
 
 
-def _view(row: PlanSession) -> dict[str, Any]:
-    """The whole plan session as a page reads it. `plan` has the same fields as the answer of `POST /api/plan`, and its `markdown` holds the answers and the approval."""
+def _origin_view(row: PlanSession, kept: bool) -> dict[str, Any] | None:
+    """Where a plan made again came from: the earlier plan's id, how many answers it was made from, how many answers and decisions were carried over, and whether the earlier
+    plan is still kept (it can be deleted: this one stays whole). None for a plan made from the request alone."""
+    if not row.origin:
+        return None
+    o = row.origin
+    return {
+        "from": o["from"], "from_kept": kept, "answers_used": o.get("answers_used", 0),
+        "carried_questions": o.get("carried_questions", 0), "carried_assumptions": o.get("carried_assumptions", 0),
+    }
+
+
+def _view(row: PlanSession, kept: bool = False) -> dict[str, Any]:
+    """The whole plan session as a page reads it. `plan` has the same fields as the answer of `POST /api/plan`, and its `markdown` holds the answers and the approval.
+    `kept` says whether the plan this one was made again from is still kept."""
     plan = _plan_of(row)
     answers = Answers.from_json(row.answers)
     approval = _approval_view(row, answers)
@@ -78,15 +92,16 @@ def _view(row: PlanSession) -> dict[str, Any]:
             {"index": i, "text": x.text, "why": x.why, "decision": answers.assumptions.get(i)} for i, x in enumerate(plan.reading.assumptions)
         ],
         "missing": stops, "unanswered": unanswered(plan, answers), "can_approve": row.status == "open" and not stops,
-        "approval": approval, "events": row.events,
+        "approval": approval, "events": row.events, "origin": _origin_view(row, kept),
     }
 
 
-def _summary(row: PlanSession) -> dict[str, Any]:
+def _summary(row: PlanSession, kept_ids: frozenset[str] = frozenset()) -> dict[str, Any]:
     """What the list shows: enough to tell the plans apart and see where each stands, without the plan."""
     head = {
         "id": row.id, "status": row.status, "created_at": row.created_at, "updated_at": row.updated_at, "approved_at": row.approved_at,
         "task": _cut(row.task, TASK_SHOWN), "repo": row.repo_name, "mode": row.mode,
+        "origin": (lambda o: {"from": o["from"], "from_kept": o["from"] in kept_ids} if o else None)(row.origin),
     }
     try:
         plan = _plan_of(row)
@@ -104,9 +119,29 @@ def _summary(row: PlanSession) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class ReplanSource:
+    """What a plan made again starts from: the earlier plan's request (never changed), the name of its repository, the plan itself with its answers (for carrying over), and the
+    (question, answer) pairs the new reading is made from."""
+
+    id: str
+    task: str
+    repo_name: str
+    plan: TaskPlan
+    answers: Answers
+    pairs: list[tuple[str, str]]
+
+
 class PlanSessions:
     def __init__(self, db: Database) -> None:
         self.db = db
+
+    def _parent_kept(self, s, row: PlanSession) -> bool:
+        """Whether the plan a plan was made again from is still kept, and still this person's."""
+        if not row.origin:
+            return False
+        found = s.execute(select(func.count()).select_from(PlanSession).where(PlanSession.id == row.origin["from"], PlanSession.user_id == row.user_id)).scalar_one()
+        return found == 1
 
     def _row(self, s, pid: str, user: str) -> PlanSession:
         """A plan, if it is `user`'s. Someone else's is "no such plan", the very answer for one that never existed. `user` has no default here so a caller cannot forget it."""
@@ -125,29 +160,49 @@ class PlanSessions:
         with self.db.session() as s:
             self._room(s, user)
 
-    def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID) -> dict[str, Any]:
-        """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers)."""
+    def replan_source(self, pid: str, user: str = LOCAL_USER_ID) -> ReplanSource:
+        """What a plan made again from `pid` starts from. Somebody else's plan is "no such plan"; a plan with no saved answer has nothing to plan again from."""
+        with self.db.session() as s:
+            row = self._row(s, pid, user)
+            plan = _plan_of(row)
+            answers = Answers.from_json(row.answers)
+            pairs = earlier_pairs(plan, answers)
+            if not pairs:
+                raise BadRequest("Answer at least one question first: there is nothing to plan again from.")
+            return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=pairs)
+
+    def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:
+        """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers). With `source`, the plan was made again
+        from that earlier plan's answers: it starts with the answers and decisions the new reading asks word for word again, and says where it came from."""
         stored = {k: v for k, v in plan.items() if k != "markdown"}
-        TaskPlan.model_validate(stored)  # what is kept can be read again
+        made = TaskPlan.model_validate(stored)  # what is kept can be read again
         pid, stamp = uuid.uuid4().hex, now_text()
+        answers, origin, what = Answers({}, {}), None, "made"
+        if source is not None:
+            answers, carried_questions, carried_assumptions = carry(source.plan, source.answers, made)
+            origin = {"from": source.id, "answers_used": len(made.earlier), "carried_questions": carried_questions, "carried_assumptions": carried_assumptions}
+            what = "made again"
         with _KEEP, self.db.session() as s:
             self._room(s, user)
             row = PlanSession(
                 id=pid, created_at=stamp, updated_at=stamp, status="open", task=stored["prompt"], repo_name=stored.get("repo") or "", mode=stored["mode"],
-                plan=stored, answers=Answers({}, {}).as_json(), rev=0, approved_at=None, approval=None, events=[{"at": stamp, "what": "made"}], user_id=user,
+                plan=stored, answers=answers.as_json(), rev=0, approved_at=None, approval=None, events=[{"at": stamp, "what": what}], origin=origin, user_id=user,
             )
             s.add(row)
-            return _view(row)
+            return _view(row, source is not None)
 
     def get(self, pid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         with self.db.session() as s:
-            return _view(self._row(s, pid, user))
+            row = self._row(s, pid, user)
+            return _view(row, self._parent_kept(s, row))
 
     def list(self, user: str = LOCAL_USER_ID) -> list[dict[str, Any]]:
         """Every plan this person keeps, newest first. Never fewer than are kept: a person at the most is told to delete some, so each must be on the list they delete from."""
         query = select(PlanSession).where(PlanSession.user_id == user).order_by(PlanSession.created_at.desc(), PlanSession.id.desc()).limit(MAX_KEPT)
         with self.db.session() as s:
-            return [_summary(r) for r in s.execute(query).scalars().all()]
+            rows = s.execute(query).scalars().all()
+            kept = frozenset(r.id for r in rows)  # every plan the person keeps is in `rows` (at most MAX_KEPT): so "is the earlier plan still kept" needs no more queries
+            return [_summary(r, kept) for r in rows]
 
     def save_answers(self, pid: str, rev: int, questions: dict[str, Any], assumptions: dict[str, Any], user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """Replace the answers and decisions with these (a blank one is none). `rev` is the state the person was looking at; the same answers again change nothing."""
@@ -163,7 +218,7 @@ class PlanSessions:
             except ApprovalError as exc:
                 raise BadRequest(str(exc)) from exc
             if new.as_json() == row.answers:
-                return _view(row)
+                return _view(row, self._parent_kept(s, row))
             stamp = now_text()
             claimed = s.execute(
                 update(PlanSession).where(PlanSession.id == pid, PlanSession.rev == rev, PlanSession.status == "open")
@@ -172,7 +227,7 @@ class PlanSessions:
             if not claimed:
                 raise WrongState(CHANGED)
             s.refresh(row)
-            return _view(row)
+            return _view(row, self._parent_kept(s, row))
 
     def approve(self, pid: str, rev: int, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """Approve exactly the state `rev` names, if code's checklist is met: every blocking question answered and every assumption decided."""
@@ -196,7 +251,7 @@ class PlanSessions:
             if not claimed:  # another request approved or changed it between the read and the write
                 raise WrongState(CHANGED)
             s.refresh(row)
-            return _view(row)
+            return _view(row, self._parent_kept(s, row))
 
     def reopen(self, pid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """Withdraw an approval. The answers stay and the log says it happened; nothing is lost, and the plan can be changed and approved again."""
@@ -212,7 +267,7 @@ class PlanSessions:
             if not claimed:
                 raise WrongState(CHANGED)
             s.refresh(row)
-            return _view(row)
+            return _view(row, self._parent_kept(s, row))
 
     def delete(self, pid: str, user: str = LOCAL_USER_ID) -> None:
         with self.db.session() as s:

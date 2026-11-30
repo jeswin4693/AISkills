@@ -188,6 +188,13 @@ class TokenPlan(BaseModel):
     method: str
 
 
+class EarlierAnswer(BaseModel):
+    """A question an earlier plan asked and the person's answer to it, kept verbatim on a plan that was made again from the answers (slice AO)."""
+
+    question: str  # the model's or the graph's own earlier question: context only, never counted as the person's words
+    answer: str  # the person's own words
+
+
 class TaskPlan(BaseModel):
     created_at: str
     prompt: str
@@ -206,3 +213,4 @@ class TaskPlan(BaseModel):
     notes: list[str] = Field(default_factory=list)
     not_checked: list[str] = Field(default_factory=list)
     model_calls: int = 0
+    earlier: list[EarlierAnswer] = Field(default_factory=list)  # the answers this plan was made again from; empty for a plan made from the request alone

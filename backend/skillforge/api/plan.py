@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..builder.plans import plan_task
 from .builds import get_builder
@@ -22,14 +22,25 @@ HOSTED_OFF = (
 )
 
 
-class PlanBody(BaseModel):
-    task: str = Field(min_length=1, max_length=8000)  # the request, in the person's own words
+class PlanOptions(BaseModel):
+    """What a plan is made with besides the request: shared by making a plan and by making one again."""
+
     repo: str | None = Field(default=None, max_length=4096)  # a folder on this computer or a public GitHub link; none or blank: no repository
     no_ai: bool = False  # send nothing to a model: only what the code can measure is planned
     kind: Literal["feature", "bugfix", "refactor", "migration", "docs", "investigation", "other"] | None = None  # replaces the model's guess
     tier: int | None = Field(default=None, ge=0, le=3)  # a tier can only be raised here: lowering one is a deliberate act of the command line
     budget: int | None = Field(default=None, ge=1, le=10_000_000)  # tokens the reading may cost
     sensitive: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=10)  # path patterns that make a task tier 3
+
+
+class PlanBody(PlanOptions):
+    task: str = Field(min_length=1, max_length=8000)  # the request, in the person's own words
+
+
+class ReplanBody(PlanOptions):
+    """Making a plan again: the options only. The request is the earlier plan's own, word for word, so a body that carries a `task` is refused, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class AnswersBody(BaseModel):
@@ -83,6 +94,24 @@ def plans_router() -> APIRouter:
                 provider_factory=builder.provider_factory,
             )
             return builder.plans.keep(made, user)
+
+        return await run_in_threadpool(work)
+
+    @r.post("/plans/{pid}/replan", status_code=201)
+    async def replan(pid: str, body: ReplanBody, request: Request) -> dict:
+        """Make the plan again from the same request and the answers saved so far, and keep it as a new plan (slice AO, docs/plan-approval.md). The earlier plan, its answers and its
+        approval are not touched. Refused before a model is asked: no such plan, no saved answer, the most plans kept, a repository that is not the one the plan was made for."""
+        _off(request)
+        builder, user = get_builder(request.app), user_id(request)
+
+        def work() -> dict:
+            source = builder.plans.replan_source(pid, user=user)
+            builder.plans.check_room(user)
+            made = plan_task(
+                source.task, body.repo, no_ai=body.no_ai, kind=body.kind, tier=body.tier, budget=body.budget, sensitive=body.sensitive,
+                provider_factory=builder.provider_factory, earlier=source.pairs, expect_repo=source.repo_name,
+            )
+            return builder.plans.keep(made, user, source=source)
 
         return await run_in_threadpool(work)
 

@@ -24,15 +24,26 @@ GITHUB_COPY_NOTE = "CLAUDE.md and AGENTS.md are not downloaded, so the rules the
 
 def plan_task(
     task: object, repo: object = None, *, no_ai: bool = False, kind: str | None = None, tier: int | None = None, budget: int | None = None,
-    sensitive: Sequence[str] = (), provider_factory: Callable[[], LLMProvider] = env_provider,
+    sensitive: Sequence[str] = (), provider_factory: Callable[[], LLMProvider] = env_provider, earlier: Sequence[tuple[str, str]] = (),
+    expect_repo: str | None = None,
 ) -> dict[str, Any]:
-    """A Task Plan as the page shows it: the plan (as `plan --json` gives it), `markdown` (as `plan` prints it) and `source` (where a link came from)."""
+    """A Task Plan as the page shows it: the plan (as `plan --json` gives it), `markdown` (as `plan` prints it) and `source` (where a link came from).
+
+    `earlier` is (question, answer) for each answer the person gave to an earlier plan's questions: the plan is made again from the request and those answers (slice AO).
+    `expect_repo` is the name of the repository that earlier plan was measured against ("" or None: it had none): a plan made again is never silently moved to another one,
+    and this is checked before a model is asked."""
     try:
         words = check_task(task if isinstance(task, str) else "")  # a one-word task is refused before a download or a model
     except PlanError as exc:
         raise BadRequest(str(exc)) from exc
     text = repo.strip() if isinstance(repo, str) else ""
     found = resolve_repo(text) if text else None  # a bad path is a BadRequest; a link is downloaded here, before any model is asked
+    if expect_repo:
+        given = display_name(source_of(found)) if found is not None else ""
+        if not given:
+            raise BadRequest(f'This plan was measured against "{expect_repo}". Give its folder or link, so the plan made again is measured against it too, or make a new plan.')
+        if given != expect_repo:
+            raise BadRequest(f'This plan was made for "{expect_repo}", not "{given}". Give the same repository, or make a new plan.')
     provider = None
     if not no_ai:
         try:
@@ -42,6 +53,7 @@ def plan_task(
     try:
         plan = make_plan(
             words, provider=provider, repo=found.folder if found else None, task_type=kind, tier=tier, budget=budget, sensitive=tuple(sensitive),
+            earlier=tuple(earlier),
         )
     except PlanError as exc:
         raise BadRequest(str(exc)) from exc

@@ -862,6 +862,14 @@ export interface PlanTokens {
 }
 
 /** A Task Plan: what a request contains and does not say, its size from the code graph, the process, the rules and the tokens. Nothing in it was run. */
+/** A question an earlier plan asked and the person's answer, kept verbatim on a plan that was made again from the answers. */
+export interface EarlierAnswer {
+  /** Written by a program, not by the person: context only. */
+  question: string;
+  /** The person's own words. */
+  answer: string;
+}
+
 export interface TaskPlan {
   created_at: string;
   prompt: string;
@@ -882,12 +890,14 @@ export interface TaskPlan {
   notes: string[];
   not_checked: string[];
   model_calls: number;
+  /** The answers this plan was made again from, verbatim; empty for a plan made from the request alone. */
+  earlier: EarlierAnswer[];
   /** The same plan as the command prints it, for pasting. */
   markdown: string;
   source: RepoSource | { kind: "none" };
 }
 
-// ---- a kept plan: answered and approved (slice AN) ----
+// ---- a kept plan: answered and approved (slice AN), and made again from the answers (slice AO) ----
 
 export type PlanDecision = "approve" | "reject";
 
@@ -899,6 +909,8 @@ export interface PlanQuestion {
   blocking: boolean;
   source: "model" | "code";
   answer: string | null;
+  /** The answer was carried over from the earlier plan and is still as it was carried: nobody typed it on this plan. A changed answer is the person's own. */
+  carried: boolean;
 }
 
 export interface PlanAssumptionState {
@@ -907,6 +919,8 @@ export interface PlanAssumptionState {
   why: string;
   /** null: not decided yet. No assumption is used until it is approved. */
   decision: PlanDecision | null;
+  /** The decision was carried over from the earlier plan and is still as it was carried. */
+  carried: boolean;
 }
 
 export interface PlanApproval {
@@ -920,7 +934,9 @@ export interface PlanApproval {
 
 export interface PlanEvent {
   at: string;
-  what: "made" | "answers saved" | "approved" | "reopened";
+  what: "made" | "made again" | "answers saved" | "approved" | "reopened";
+  /** For a plan made again: how many answers and decisions were carried over from the earlier plan. */
+  note?: string;
 }
 
 /** A kept plan as the page reads it. `plan` is the answer of the plain plan route, and its Markdown holds the answers and the approval. */
@@ -941,6 +957,19 @@ export interface PlanSessionView {
   can_approve: boolean;
   approval: PlanApproval | null;
   events: PlanEvent[];
+  /** Where a plan made again came from; null for a plan made from the request alone. */
+  origin: PlanOrigin | null;
+}
+
+/** A plan made again from an earlier plan's answers. The earlier plan can be deleted: this one stays whole. */
+export interface PlanOrigin {
+  /** The earlier plan's id. */
+  from: string;
+  from_kept: boolean;
+  answers_used: number;
+  /** Answers and decisions that the new plan asked or assumed word for word again, carried over from the earlier one. */
+  carried_questions: number;
+  carried_assumptions: number;
 }
 
 /** What the list of kept plans shows. `readable` is false for a plan an older version made. */
@@ -958,7 +987,11 @@ export interface PlanSummary {
   tier_name?: string;
   questions?: { total: number; blocking: number; answered: number; blocking_answered: number };
   assumptions?: { total: number; decided: number };
+  origin: { from: string; from_kept: boolean } | null;
 }
+
+/** What making a plan again is sent: the options of making a plan, never a task (the request is the earlier plan's own, word for word). */
+export type ReplanRequest = Omit<PlanRequest, "task">;
 
 /** The answers and decisions of a plan, all of them (a blank answer or a null decision removes one). Keys are the questions' and assumptions' `index`. */
 export interface PlanAnswersRequest {

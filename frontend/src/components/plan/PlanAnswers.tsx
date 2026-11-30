@@ -2,13 +2,14 @@
 
 import { useEffect, useId, useState } from "react";
 import { api, ApiError } from "@/lib/api";
-import { answerProblem, answersRequest, draftProblem, draftsOf, eventLine, isDirty, movedOn, statusSentence, stopsOf, type Drafts } from "@/lib/planSession";
+import type { PlanForm } from "@/lib/plan";
+import { answerProblem, answersRequest, draftProblem, draftsOf, eventLine, isDirty, carriedMark, movedOn, replanBlocked, replanSent, statusSentence, stopsOf, type Drafts } from "@/lib/planSession";
 import type { PlanDecision, PlanSessionView } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm disabled:opacity-70";
 
-type Busy = "save" | "approve" | "reopen" | "reload" | null;
+type Busy = "save" | "approve" | "reopen" | "reload" | "replan" | null;
 
 /**
  * The person's side of a kept plan: an answer to each question in their own words, a decision on each assumption, and the approval. The SERVER decides whether
@@ -17,14 +18,19 @@ type Busy = "save" | "approve" | "reopen" | "reload" | null;
  *
  * While anything is being sent (here, or `frozen` by the page: a new plan is being made, another opened or deleted) the boxes cannot be typed in: the answer to a save
  * starts the boxes again from the server's state, so typing done meanwhile would be wiped without a word.
+ *
+ * **Plan again with my answers** (slice AO) makes a NEW plan from the request and the saved answers, measured again; this plan stays as it is. It uses the folder, model
+ * setting and options of the page's form (`form`), because none of them is kept; the page does the request (`onReplan`) and shows the new plan.
  */
 export function PlanAnswers({
-  view, onView, onDirty, frozen = false,
+  view, onView, onDirty, frozen = false, form, onReplan,
 }: {
   view: PlanSessionView;
   onView: (v: PlanSessionView) => void;
   onDirty: (dirty: boolean) => void;
   frozen?: boolean;
+  form: PlanForm;
+  onReplan: (id: string) => Promise<void>;
 }) {
   const base = useId();
   const [drafts, setDrafts] = useState<Drafts>(() => draftsOf(view));
@@ -89,6 +95,17 @@ export function PlanAnswers({
 
   const reopen = () => run("reopen", async () => onView(await api.reopenPlan(view.id)));
 
+  const replanBlock = replanBlocked(view, drafts, form); // why the button is off, in words, or null
+  const replan = () =>
+    run("replan", async () => {
+      let current = view;
+      if (dirty) {
+        current = await api.savePlanAnswers(view.id, answersRequest(view, drafts)); // what the new plan is made from is what is saved, never what is only on the screen
+        onView(current);
+      }
+      await onReplan(current.id);
+    });
+
   // The plan as the server holds it now. What was typed since the last save is given up, and the button says so.
   const reload = () =>
     run("reload", async () => {
@@ -110,8 +127,16 @@ export function PlanAnswers({
       </p>
       <p className="text-sm text-muted">
         Answer in your own words. The code checks that an answer exists, not that it is right. Assumptions are not facts: none is used until you approve it. The size of the
-        change, the tier and the token plan above were measured before your answers and are not measured again.
+        change, the tier and the token plan above were measured before the answers on this page and are not measured again here: <strong>Plan again with my answers</strong>{" "}
+        below makes a new plan from them.
       </p>
+
+      {(view.questions.some((q) => carriedMark(q.carried, drafts.questions[q.index] ?? "", q.answer)) || view.assumptions.some((a) => carriedMark(a.carried, drafts.assumptions[a.index] ?? "", a.decision))) && (
+        <p className="text-sm">
+          Items marked <strong>Carried over from the earlier plan</strong> were not typed or decided on this plan: this plan asked or assumed the same thing word for word, so the earlier answer or decision
+          came with it. Read them before you approve. Change one and it becomes yours.
+        </p>
+      )}
 
       {nothingToAnswer && <p className="text-sm text-muted">This plan has no questions and no assumptions, so there is nothing to answer. You can approve it as it is.</p>}
 
@@ -126,7 +151,8 @@ export function PlanAnswers({
               return (
                 <li key={q.index} className="space-y-1.5 text-sm">
                   <label htmlFor={id} className="block">
-                    {q.blocking && <Badge tone="bad">Blocking</Badge>} <span className="font-medium">{q.question}</span>
+                    {q.blocking && <Badge tone="bad">Blocking</Badge>} {carriedMark(q.carried, text, q.answer) && <Badge tone="info">Carried over from the earlier plan</Badge>}{" "}
+                    <span className="font-medium">{q.question}</span>
                   </label>
                   <p className="text-muted">{q.why}</p>
                   <textarea
@@ -162,7 +188,9 @@ export function PlanAnswers({
               return (
                 <li key={a.index} className="text-sm">
                   <fieldset disabled={readOnly} className="space-y-1.5">
-                    <legend className="font-medium">{a.text}</legend>
+                    <legend className="font-medium">
+                      {carriedMark(a.carried, choice, a.decision) && <Badge tone="info">Carried over from the earlier plan</Badge>} {a.text}
+                    </legend>
                     <p className="text-muted">{a.why}</p>
                     <div className="flex flex-wrap gap-x-5 gap-y-1">
                       <label className="inline-flex items-center gap-2">
@@ -219,6 +247,17 @@ export function PlanAnswers({
           </>
         )}
         {!locked && dirty && <span className="text-sm text-muted">You have changes that are not saved. Approving saves them first.</span>}
+      </div>
+
+      <div className="space-y-1.5 border-t border-border pt-3">
+        <Button onClick={() => void replan()} busy={busy === "replan"} disabled={working || frozen || !!replanBlock}>
+          Plan again with my answers
+        </Button>
+        <p className="text-sm text-muted">
+          {replanBlock ??
+            "Makes a new plan from the request and your answers, measures it again, and keeps it as a separate plan. Answers you have typed are saved first; after that this plan stays as it is. It uses the folder, the model setting and the options in the form above (none of them is kept)."}
+        </p>
+        {!replanBlock && <p className="text-sm text-muted">{replanSent(form)}</p>}
       </div>
 
       {view.events.length > 0 && (

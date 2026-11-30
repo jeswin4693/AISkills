@@ -20,6 +20,7 @@ from . import process
 from .models import TaskPlan
 from .plan import render_markdown
 
+CARRIED = "carried over from the earlier plan"  # how the record marks an answer or decision that nobody typed or decided on this plan (slice AO)
 MAX_ANSWER = 2000  # characters of one answer
 DECISIONS = ("approve", "reject")
 ANSWER, DECIDE = "Answer: ", "Decide: "  # how an item that stops an approval begins: a blocking question, or an assumption
@@ -107,9 +108,18 @@ def _position(key: object, count: int, what: str) -> int:
 # ---- making a plan again from the answers (slice AO) ---------------------------------------------------------
 
 
-def earlier_pairs(plan: TaskPlan, answers: Answers) -> list[tuple[str, str]]:
-    """(question, answer) for each question the person answered, in the plan's own order. A plan made again is read with these; a decision on an assumption is not an answer."""
+def answered_pairs(plan: TaskPlan, answers: Answers) -> list[tuple[str, str]]:
+    """(question, answer) for each question of THIS plan that the person answered, in the plan's own order. A decision on an assumption is not an answer."""
     return [(g.question, answers.questions[i]) for i, g in enumerate(plan.reading.gaps) if i in answers.questions]
+
+
+def earlier_pairs(plan: TaskPlan, answers: Answers) -> list[tuple[str, str]]:
+    """What a plan made again from this one is read with: the answers this plan was itself made from (a plan made again does not ask what was already answered, so its own
+    questions never hold them), then the answers to its own questions. A question asked again under the same words is listed once, with the newer answer."""
+    own = answered_pairs(plan, answers)
+    asked = {_tidy(question) for question, _ in own}
+    inherited = [(e.question, e.answer) for e in plan.earlier if _tidy(e.question) not in asked]
+    return [*inherited, *own]
 
 
 def _tidy(text: str) -> str:
@@ -174,9 +184,13 @@ def _quoted(text: str) -> list[str]:
     return ["  - Your answer:", "", f"    {fence}text", *[f"    {line}" for line in text.split("\n")], f"    {fence}", ""]
 
 
-def answers_markdown(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None) -> list[str]:
-    """The section that follows a plan's own text: where it stands, the answers word for word, what was left open, and the decision on each assumption."""
+def answers_markdown(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None) -> list[str]:
+    """The section that follows a plan's own text: where it stands, the answers word for word, what was left open, and the decision on each assumption.
+    `carried` is the answers and decisions that were carried over from the earlier plan and are still as they were carried (a plan made again, slice AO): they are marked, because
+    nobody typed or decided them on THIS plan."""
     r = plan.reading
+    carried = carried or Answers({}, {})
+    mark = f" _({CARRIED})_"
     out = ["## 6. Your answers and approval", ""]
     if approval:
         tier = int(approval["tier"])
@@ -188,21 +202,26 @@ def answers_markdown(plan: TaskPlan, answers: Answers, approval: Mapping[str, An
     else:
         out += ["**NOT APPROVED yet.** This is a draft: a person has not approved it."]
     out += [
-        "", "_Your answers are your own words, as you typed them. The code checks that an answer exists, not that it is right._", "",
+        "", "_Your answers are your own words, as you typed them" + ("; those marked as carried over were typed on the earlier plan" if carried.questions or carried.assumptions else "")
+        + ". The code checks that an answer exists, not that it is right._", "",
+        *([f"_Items marked \"{CARRIED}\" were carried because this plan asked or assumed the same thing word for word. They were not typed or decided on this plan._", ""] if carried.questions or carried.assumptions else []),
         "**Questions and your answers:**", "",
     ]
     answered = [(i, g) for i, g in enumerate(r.gaps) if i in answers.questions]
     for i, g in answered:
-        out += [f"- {'**[blocking]** ' if g.blocking else ''}{g.question}", *_quoted(answers.questions[i])]
+        out += [f"- {'**[blocking]** ' if g.blocking else ''}{g.question}{mark if i in carried.questions else ''}", *_quoted(answers.questions[i])]
     if not answered:
         out += ["- (none answered)"]
     left = unanswered(plan, answers)
     out += ["", "**Left unanswered (not blocking):**", "", *([f"- {q}" for q in left] or ["- (none)"]), ""]
-    yes = [x for i, x in enumerate(r.assumptions) if answers.assumptions.get(i) == "approve"]
-    no = [x for i, x in enumerate(r.assumptions) if answers.assumptions.get(i) == "reject"]
     undecided = [x for i, x in enumerate(r.assumptions) if i not in answers.assumptions]
-    out += ["**Assumptions you approved (the work may rely on these):**", "", *([f"- {x.text}" for x in yes] or ["- (none)"]), ""]
-    out += ["**Assumptions you did NOT approve (the work must not assume these: it asks instead):**", "", *([f"- {x.text}" for x in no] or ["- (none)"]), ""]
+
+    def decided(decision: str) -> list[str]:
+        """The assumptions with this decision, each marked when it was carried over from the earlier plan and not decided on this one."""
+        return [f"- {x.text}{mark if i in carried.assumptions else ''}" for i, x in enumerate(r.assumptions) if answers.assumptions.get(i) == decision] or ["- (none)"]
+
+    out += ["**Assumptions you approved (the work may rely on these):**", "", *decided("approve"), ""]
+    out += ["**Assumptions you did NOT approve (the work must not assume these: it asks instead):**", "", *decided("reject"), ""]
     if undecided:
         out += ["**Assumptions not decided yet (none is used):**", "", *[f"- {x.text}" for x in undecided], ""]
     out += [
@@ -224,10 +243,10 @@ def earlier_markdown(plan: TaskPlan) -> list[str]:
     return out
 
 
-def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None) -> str:
+def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None) -> str:
     """The plan's own Markdown, then (for a plan made again) the answers it was made from, then the answers given on this page and the approval."""
     parts = [render_markdown(plan).rstrip("\n")]
     if plan.earlier:
         parts.append("\n".join(earlier_markdown(plan)))
-    parts.append("\n".join(answers_markdown(plan, answers, approval)))
+    parts.append("\n".join(answers_markdown(plan, answers, approval, carried)))
     return "\n\n".join(parts)

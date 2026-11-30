@@ -15,7 +15,7 @@ const plan = (over: Partial<TaskPlan> = {}): TaskPlan => ({
   created_at: "2026-11-27T10:00:00+00:00", prompt: "x", mode: "model", model: "gemini/some-model", repo: "shop", model_calls: 2, markdown: "# Task plan", source: { kind: "folder" },
   reading: { task_type: "feature", summary: "s", stated: [], constraints: [], out_of_scope: [], declared_risks: [], gaps: [], assumptions: [] },
   mentions: [], tier: { tier: 2, baseline: 2, signals: [], measured: true, note: "" }, tier_name: "Feature or refactor", phases: [], stop_triggers: [], rules: [], rules_found: 0,
-  token_plan: tokens(), notes: [], not_checked: [], ...over,
+  token_plan: tokens(), notes: [], not_checked: [], earlier: [], ...over,
 });
 
 describe("taskProblem", () => {

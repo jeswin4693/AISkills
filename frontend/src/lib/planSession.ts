@@ -1,5 +1,6 @@
 import { formatWhen, plural, shortHash } from "./format";
-import type { PlanAnswersRequest, PlanApproval, PlanDecision, PlanEvent, PlanSessionView, PlanSummary } from "./types";
+import { buildPlanRequest, formProblem, sentSummary, type PlanForm } from "./plan";
+import type { PlanAnswersRequest, PlanApproval, PlanDecision, PlanEvent, PlanOrigin, PlanSessionView, PlanSummary, ReplanRequest } from "./types";
 
 // The page's own logic for answering and approving a kept plan (slice AN). The SERVER decides: what counts as an answer, what stops an approval, the fingerprint.
 // This only mirrors those rules to spare a round trip and to say what is missing as the person types; the server checks everything again and its word is final.
@@ -105,9 +106,62 @@ export function statusSentence(view: PlanSessionView, drafts: Drafts): string {
   return open ? `${base} ${open} ${open === 1 ? "question that does not block is" : "questions that do not block are"} left unanswered.` : base;
 }
 
+/** Planning again, as the page decides it (slice AO). The SERVER checks everything again; this spares a round trip and says why the button is off. */
+
+/** Why "Plan again with my answers" cannot be pressed with the boxes and the form as they are, or null. What is typed counts (the page saves it first). */
+export function replanBlocked(view: PlanSessionView, drafts: Drafts, form: PlanForm): string | null {
+  if (!Object.values(drafts.questions).some((text) => kept(text))) return "Answer at least one question first: there is nothing to plan again from.";
+  if (draftProblem(view, drafts)) return "Fix the answer that has no words first."; // the answer's own warning is shown with it: this only says why the button is off
+  const repo = view.plan.repo;
+  if (repo && !form.repo.trim()) return `This plan was measured against "${repo}". Enter its folder or link in the form above (the folder is not kept).`;
+  return formProblem({ ...form, task: "" });
+}
+
+/** What is sent: the form's repository and options, and never a task. The request is the earlier plan's own, word for word. */
+export function replanRequest(form: PlanForm): ReplanRequest {
+  const { task, ...options } = buildPlanRequest(form);
+  void task;
+  return options;
+}
+
+/** What would leave this computer if the person pressed the button, said before anything is sent. It is what making a plan sends, and ALSO the answers and the earlier questions they answer. */
+export function replanSent(form: PlanForm): string {
+  const sent = sentSummary(form);
+  return form.noAi ? sent : sent.replace("your task text", "your request, your answers and the earlier questions they answer");
+}
+
+/**
+ * Whether a box (an answer, or the decision on an assumption) should still carry the mark "carried over from the earlier plan". The server says what was carried and still is as it
+ * was carried once it is SAVED; this also takes the box as it is NOW, so the mark goes the moment the person types something else, not only after they save: the words are theirs.
+ */
+export function carriedMark(carried: boolean, draft: string, held: string | null): boolean {
+  return carried && held !== null && kept(draft) === kept(held);
+}
+
+/** What a plan made again says about where it came from, and what was carried over from the earlier plan. */
+export function originSentence(o: PlanOrigin): string {
+  const used = `${plural(o.answers_used, "answer")} ${o.answers_used === 1 ? "was" : "were"} used.`;
+  const carried = [o.carried_questions ? plural(o.carried_questions, "answer") : "", o.carried_assumptions ? plural(o.carried_assumptions, "decision") : ""].filter(Boolean);
+  const total = o.carried_questions + o.carried_assumptions;
+  const rest = carried.length
+    ? `${carried.join(" and ")} ${total === 1 ? "was" : "were"} carried over where this plan asked or assumed the same thing word for word.`
+    : "Nothing was carried over: this plan asks and assumes different things, so each is answered or decided again.";
+  return `Made again from the answers to an earlier plan: ${used} ${rest}`;
+}
+
+/** The tag on a plan in the list that was made again. */
+export function originTag(o: { from: string; from_kept: boolean } | null): string | null {
+  if (!o) return null;
+  return o.from_kept ? "Made again from an earlier plan" : "Made again from an earlier plan (no longer kept)";
+}
+
 export function eventLine(e: PlanEvent): string {
-  const label = { made: "Plan made", "answers saved": "Answers saved", approved: "Approved", reopened: "Approval withdrawn (reopened)" }[e.what] ?? e.what;
-  return `${formatWhen(e.at)} · ${label}`;
+  const label =
+    {
+      made: "Plan made", "made again": "Plan made again from the answers to an earlier plan", "answers saved": "Answers saved", approved: "Approved",
+      reopened: "Approval withdrawn (reopened)",
+    }[e.what] ?? e.what;
+  return `${formatWhen(e.at)} · ${label}${e.note ? `: ${e.note}` : ""}`;
 }
 
 /** One line for the list of kept plans: the tier and how far the answers have got. */

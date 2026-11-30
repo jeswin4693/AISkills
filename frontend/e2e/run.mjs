@@ -864,7 +864,7 @@ try {
   });
   await step("with no model nothing is sent, and the plan says the request was not read", async () => {
     await page.getByLabel("Don't use a model (plan from facts only)").check();
-    await page.getByText("Nothing is sent to a model. Only what the code can measure is planned.").waitFor();
+    await page.locator("form").getByText("Nothing is sent to a model. Only what the code can measure is planned.").waitFor(); // the answers box says it too, once a plan is open
     // the reply is held back for a moment so there is a window to look at: while a new plan is being made, typing into the open plan would be lost when it arrives
     await page.route("**/api/plans", async (route) => {
       if (route.request().method() === "POST") await new Promise((r) => setTimeout(r, 1200));
@@ -980,6 +980,9 @@ try {
   });
   await step("reloading the browser page with unsaved answers makes the browser ask first", async () => {
     await answers().getByLabel(BLOCKING_Q).fill("Typed and not saved.");
+    // the page registers its leave-the-page warning in an effect that runs a moment after the keystroke: wait for the box to say it has unsaved changes, then for the effect to have run
+    await answers().getByText("You have changes that are not saved. Approving saves them first.").waitFor();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 100)))));
     let seen = null;
     page.once("dialog", (d) => {
       seen = d.type();
@@ -992,14 +995,66 @@ try {
     await mineRow().getByText("Open below").waitFor();
     assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), "Answered in the other window.", "what was not saved is gone, what was saved is not");
   });
-  await step("deleting a kept plan asks a second time; deleting the open plan removes it from the page too", async () => {
-    await otherRow().getByRole("button", { name: "Delete" }).click();
-    await otherRow().getByText("Delete this plan and its answers?").waitFor();
-    await otherRow().getByRole("button", { name: "Keep it" }).click();
-    assert.equal(await keptList().getByRole("listitem").count(), 2, "Keep it must keep it");
-    await otherRow().getByRole("button", { name: "Delete" }).click();
-    await otherRow().getByRole("button", { name: "Yes, delete it" }).click();
+  // Slice AO: the open plan is the one answered above ("Answered in the other window."). The fake model gives the same reading every time, so a plan made again asks the same
+  // question and makes the same assumption: they are carried over. The names in an answer are what the graph measures.
+  const MEASURED_ANSWER = "Return it from `tax` in `pricing/core.py` as a whole number of cents.";
+  const carriedBadges = () => answers().locator("span.rounded-full").filter({ hasText: "Carried over from the earlier plan" }); // the marks, not the sentence that explains them
+  const againButton = () => answers().getByRole("button", { name: "Plan again with my answers" });
+  const againRow = () => keptList().getByRole("listitem").filter({ hasText: "Made again from an earlier plan" });
+  const firstRow = () => keptList().getByRole("listitem").filter({ hasNotText: "Made again from an earlier plan" }).filter({ hasText: "1 of 1 assumption decided" });
+  await step("planning again needs the folder again, because it is not kept, and says so; with it the button works", async () => {
+    await page.getByLabel("Folder or GitHub link (optional)").fill("");
+    assert.ok(await againButton().isDisabled(), "a plan measured against a repository cannot be planned again without it");
+    await answers().getByText('This plan was measured against "shop-map". Enter its folder or link in the form above (the folder is not kept).').waitFor();
+    await page.getByLabel("Folder or GitHub link (optional)").fill(mapDir);
+    assert.equal(await againButton().isDisabled(), false, "with the folder given the button works");
+    await answers().getByText(/^Sent to the model: your request, your answers and the earlier questions they answer, the names and places \(not the contents\)/).waitFor(); // said before anything is sent
+  });
+  await step("planning again makes a NEW plan from the request and the answers: the name in the answer is measured, what is asked again is carried over", async () => {
+    await answers().getByLabel(BLOCKING_Q).fill(MEASURED_ANSWER); // typed, not saved: the button saves it first
+    await againButton().click();
+    await page.getByRole("heading", { name: "Made again from your answers" }).waitFor();
+    await page.getByText("Made again from the answers to an earlier plan: 1 answer was used. 1 answer and 1 decision were carried over where this plan asked or assumed the same thing word for word.").waitFor();
+    await page.getByText(/tax → pricing\/core\.py:\d+/).first().waitFor(); // measured: the request never named `tax`, the answer did
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), MEASURED_ANSWER, "the answer is carried over to the question the new plan asks again");
+    await answers().getByText(/^Ready to approve\. Nothing blocking is missing\./).waitFor();
+    assert.equal(await carriedBadges().count(), 2, "the carried answer and the carried decision are marked, so nobody approves what they never saw");
+    await answers().getByText("History of this plan").click();
+    await answers().getByText(/· Plan made again from the answers to an earlier plan: 1 answer and 1 decision were carried over from the earlier plan$/).waitFor();
+    await answers().getByLabel(BLOCKING_Q).fill(`${MEASURED_ANSWER} Typed again here.`); // an answer the person changes is theirs
+    await carriedBadges().nth(1).waitFor({ state: "detached" });
+    assert.equal(await carriedBadges().count(), 1, "a changed answer is no longer marked as carried");
+    await answers().getByLabel(BLOCKING_Q).fill(MEASURED_ANSWER); // back to what was carried, so the later steps see what they expect
+    assert.equal(await keptList().getByRole("listitem").count(), 3, "the new plan is kept beside the earlier ones");
+    await againRow().getByText("Made again from an earlier plan").waitFor();
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a plan made again must not show the folder's path");
+    await shot(page, "34y-plan-made-again");
+  });
+  await step("the earlier plan is untouched, and the new plan leads back to it", async () => {
+    await page.getByRole("button", { name: "Open the earlier plan" }).click();
+    await firstRow().getByText("Open below").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Made again from your answers" }).count(), 0, "the earlier plan was made from the request alone");
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), MEASURED_ANSWER, "the earlier plan keeps the answer that was saved when it was planned again");
+    assert.equal(await page.getByText(/tax → pricing\/core\.py:\d+/).count(), 0, "the earlier plan was not measured again");
+  });
+  await step("deleting a kept plan asks a second time; the earlier plan can go and the plan made from it stays whole; deleting the open plan removes it from the page too", async () => {
+    await otherRow().filter({ hasNotText: "Made again from an earlier plan" }).filter({ hasNotText: "1 of 1 assumption decided" }).getByRole("button", { name: "Delete" }).click();
+    const factsRow = () => keptList().getByRole("listitem").filter({ hasNotText: "1 of 1 assumption decided" });
+    await factsRow().getByText("Delete this plan and its answers?").waitFor();
+    await factsRow().getByRole("button", { name: "Keep it" }).click();
+    assert.equal(await keptList().getByRole("listitem").count(), 3, "Keep it must keep it");
+    await factsRow().getByRole("button", { name: "Delete" }).click();
+    await factsRow().getByRole("button", { name: "Yes, delete it" }).click();
+    await keptList().getByRole("listitem").nth(2).waitFor({ state: "detached" });
+    // the earlier plan is the one that is open: deleting it removes it from the page, and the plan made from it says so and stays whole
+    await firstRow().getByRole("button", { name: "Delete" }).click();
+    await firstRow().getByRole("button", { name: "Yes, delete it" }).click();
     await keptList().getByRole("listitem").nth(1).waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("heading", { name: "Task plan", level: 2 }).count(), 0, "a deleted plan must leave the page");
+    await againRow().getByText("(no longer kept)").waitFor();
+    await againRow().getByRole("button", { name: "Open" }).click();
+    await page.getByText("The earlier plan is no longer kept.").waitFor();
+    assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), MEASURED_ANSWER, "the plan made again keeps its answers when the earlier plan is deleted");
     await keptList().getByRole("listitem").first().getByRole("button", { name: "Delete" }).click();
     await keptList().getByRole("listitem").first().getByRole("button", { name: "Yes, delete it" }).click();
     await page.getByText("None yet. The plan you make below will appear here.").waitFor();

@@ -5,6 +5,7 @@ import { Field, SELECT } from "@/components/SkillVersionPicker";
 import { Alert, Button, Card, PageHeader, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { buildPlanRequest, EMPTY_FORM, formProblem, KINDS, MAX_BUDGET, sentSummary, taskProblem, type PlanForm } from "@/lib/plan";
+import { replanRequest } from "@/lib/planSession";
 import { loadRemembered } from "@/lib/repository";
 import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
@@ -86,6 +87,22 @@ export function PlanPage() {
   function run(e: FormEvent) {
     e.preventDefault();
     guarded(() => void make());
+  }
+
+  /** Make the open plan again from its saved answers: a NEW plan, opened here. The folder and options are the form's, because none of them is kept. A refusal is thrown for the answers box to say. */
+  async function replan(id: string) {
+    const mine = ++seq.current;
+    setPlanning(true);
+    setError(null);
+    try {
+      const made = await api.replanPlan(id, replanRequest(form));
+      if (mine === seq.current) {
+        setView(made);
+        kept.reload();
+      }
+    } finally {
+      if (mine === seq.current) setPlanning(false);
+    }
   }
 
   async function open(id: string) {
@@ -292,9 +309,9 @@ export function PlanPage() {
         <div ref={openRef} className="space-y-6 scroll-mt-4">
           {view && (
             <>
-              <PlanView plan={view.plan} answersBelow />
+              <PlanView plan={view.plan} answersBelow origin={view.origin} onOpenEarlier={(id) => guarded(() => void open(id))} busy={busy} />
               <Card className="p-5">
-                <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} />
+                <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} />
               </Card>
             </>
           )}

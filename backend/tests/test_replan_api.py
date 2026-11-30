@@ -281,3 +281,74 @@ def ready_with(env, **body) -> dict:
     r = save(env, plan["id"], plan["rev"], COMPLETE_Q, COMPLETE_A)
     assert r.status_code == 200, r.text
     return r.json()
+
+
+# ---- fixes from the independent review ---------------------------------------------------------------------------
+
+
+def different_question(text="What is the exit code?"):
+    """A reading whose only question is a new one: a plan made again from a plan that asked something else."""
+    return reading(gaps=[GapAsked(question=text, why="w", blocking=True)], assumptions=[])
+
+
+def test_a_carried_answer_and_decision_are_marked_as_carried_until_the_person_changes_them(make):
+    env = make(answers_for(2))
+    _, new = made_again(env)
+    assert [q["carried"] for q in new["questions"]] == [True, True, False]  # the third question was never answered
+    assert [a["carried"] for a in new["assumptions"]] == [True, True]
+    saved = save(env, new["id"], new["rev"], {**COMPLETE_Q, "0": "A different answer, written now."}, {**COMPLETE_A, "1": "approve"}).json()
+    assert [q["carried"] for q in saved["questions"]] == [False, True, False]  # a changed answer is the person's own, on this plan
+    assert [a["carried"] for a in saved["assumptions"]] == [True, False]
+
+
+def test_a_plan_made_from_the_request_alone_has_nothing_carried(make):
+    env = make(answers_for())
+    first = ready(env)
+    assert [q["carried"] for q in first["questions"]] == [False, False, False] and [a["carried"] for a in first["assumptions"]] == [False, False]
+
+
+def test_the_history_says_how_many_answers_and_decisions_were_carried(make):
+    env = make(answers_for(2))
+    _, new = made_again(env)
+    assert new["events"][0]["what"] == "made again" and new["events"][0]["note"] == "2 answers and 2 decisions were carried over from the earlier plan"
+    none = make([answers_for(1)[0], different_question()])
+    _, again = made_again(none)
+    assert again["events"][0]["note"] == "Nothing was carried over from the earlier plan"
+
+
+def test_the_approved_text_marks_what_was_carried_and_what_was_typed_here(make):
+    env = make(answers_for(2))
+    _, new = made_again(env)
+    mark = "carried over from the earlier plan"
+    assert new["plan"]["markdown"].count(mark) >= 4  # two answers and two decisions, plus the sentence that explains the mark
+    saved = save(env, new["id"], new["rev"], {**COMPLETE_Q, "0": "A different answer, written now."}, COMPLETE_A).json()
+    md = saved["plan"]["markdown"]
+    assert "A different answer, written now." in md
+    changed = md.split("A different answer, written now.")[0].rsplit("\n- ", 1)[-1]  # the question the person answered again themselves
+    assert mark not in changed
+    first = ready(make(answers_for()))
+    assert mark not in first["plan"]["markdown"]  # a plan made from the request alone has nothing carried
+
+
+def test_a_plan_made_again_from_a_plan_made_again_is_read_with_the_first_plans_answers_too(make):
+    env = make([answers_for(1)[0], different_question(), reading(gaps=[], assumptions=[])])
+    first = ready(env)
+    second = replan(env, first["id"]).json()
+    assert [q["question"] for q in second["questions"]] == ["What is the exit code?"]  # the model did not ask the first questions again
+    saved = save(env, second["id"], second["rev"], {"0": "Exit code zero, always."}, {}).json()
+    third = replan(env, saved["id"])
+    assert third.status_code == 201
+    assert [(e["question"], e["answer"]) for e in third.json()["plan"]["earlier"]] == [
+        (GAPS[0].question, COMPLETE_Q["0"]), (GAPS[1].question, COMPLETE_Q["1"]), ("What is the exit code?", "Exit code zero, always."),
+    ]
+    shown = env.mock.calls[2]["prompt"]
+    assert COMPLETE_Q["0"] in shown and COMPLETE_Q["1"] in shown and "Exit code zero, always." in shown
+
+
+def test_a_plan_made_again_with_no_answer_of_its_own_cannot_be_planned_again_yet(make):
+    env = make([answers_for(1)[0], different_question()])
+    first = ready(env)
+    second = replan(env, first["id"]).json()
+    assert second["plan"]["earlier"] and all(q["answer"] is None for q in second["questions"])  # it holds answers it was made from, but none of its own
+    r = replan(env, second["id"])
+    assert r.status_code == 400 and "Answer at least one question first" in r.json()["detail"]

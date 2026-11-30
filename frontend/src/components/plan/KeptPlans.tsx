@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { formatWhen } from "@/lib/format";
-import { summaryLine } from "@/lib/planSession";
+import { originTag, summaryLine } from "@/lib/planSession";
 import type { PlanSummary } from "@/lib/types";
 import { Badge, Button, Card } from "../ui";
 
@@ -33,6 +33,7 @@ export function KeptPlans({
             <li key={p.id} className="space-y-1 py-3 text-sm first:pt-0 last:pb-0">
               <p className="flex flex-wrap items-center gap-2">
                 <Badge tone={p.status === "approved" ? "ok" : "warn"}>{p.status === "approved" ? "Approved" : "Not approved"}</Badge>
+                {originTag(p.origin) && <Badge tone="info">{originTag(p.origin)}</Badge>}
                 <span className="font-medium break-words">{p.task}</span>
               </p>
               <p className="text-xs text-muted">

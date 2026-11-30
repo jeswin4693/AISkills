@@ -3,7 +3,8 @@
 import { useState, type ReactNode } from "react";
 import { plural } from "@/lib/format";
 import { budgetSentence, gapGroups, gapSource, modelLine, namedCode, notReadText, readLine, signalLine, tierSentence } from "@/lib/plan";
-import type { PlanGap, PlanItem, TaskPlan } from "@/lib/types";
+import { originSentence } from "@/lib/planSession";
+import type { PlanGap, PlanItem, PlanOrigin, TaskPlan } from "@/lib/types";
 import { Badge, Button, Card } from "../ui";
 
 const TH = "border-b border-border px-2 py-1.5 text-left font-medium";
@@ -100,8 +101,49 @@ function Share({ markdown, repo }: { markdown: string; repo: string }) {
   );
 }
 
+/** A plan that was made again from an earlier plan's answers says so, lists the answers it was made from (the person's own words, as typed) and what was carried over. */
+function MadeAgain({
+  plan, origin, onOpenEarlier, busy,
+}: {
+  plan: TaskPlan;
+  origin: PlanOrigin;
+  onOpenEarlier?: (id: string) => void;
+  busy: boolean;
+}) {
+  return (
+    <section aria-label="Answers this plan was made from" className="space-y-2 rounded-md border border-border bg-surface-2 p-3 text-sm">
+      <h3 className="font-medium">Made again from your answers</h3>
+      <p>{originSentence(origin)}</p>
+      <ul className="space-y-2">
+        {plan.earlier.map((e, i) => (
+          <li key={`${i}|${e.question}`}>
+            <span className="text-muted">{e.question}</span>
+            <span className="block break-words whitespace-pre-wrap">Your answer: “{e.answer}”</span>
+          </li>
+        ))}
+      </ul>
+      {origin.from_kept && onOpenEarlier ? (
+        <Button onClick={() => onOpenEarlier(origin.from)} disabled={busy}>
+          Open the earlier plan
+        </Button>
+      ) : (
+        <p className="text-muted">The earlier plan is no longer kept.</p>
+      )}
+    </section>
+  );
+}
+
 /** A Task Plan in the order the command prints it. Everything here comes from the server's answer; nothing is added that the plan does not say. */
-export function PlanView({ plan, answersBelow = false }: { plan: TaskPlan; answersBelow?: boolean }) {
+export function PlanView({
+  plan, answersBelow = false, origin = null, onOpenEarlier, busy = false,
+}: {
+  plan: TaskPlan;
+  answersBelow?: boolean;
+  origin?: PlanOrigin | null;
+  onOpenEarlier?: (id: string) => void;
+  /** Something is being sent: opening another plan now would be replaced when it returns, so the button waits. */
+  busy?: boolean;
+}) {
   const r = plan.reading;
   const modelRead = plan.mode === "model";
   const groups = gapGroups(r.gaps);
@@ -118,6 +160,7 @@ export function PlanView({ plan, answersBelow = false }: { plan: TaskPlan; answe
         <p className="text-sm font-medium">A plan only. Nothing was run, and nothing in the repository was changed or created.</p>
         <blockquote className="border-l-2 border-border pl-3 text-sm break-words whitespace-pre-wrap">{plan.prompt}</blockquote>
         <Share markdown={plan.markdown} repo={plan.repo} />
+        {origin && plan.earlier.length > 0 && <MadeAgain plan={plan} origin={origin} onOpenEarlier={onOpenEarlier} busy={busy} />}
       </div>
 
       <Section title={modelRead ? "1. What your request contains" : "1. What your request contains, and what it does not say"}>

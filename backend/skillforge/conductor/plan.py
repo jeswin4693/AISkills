@@ -118,7 +118,7 @@ def make_plan(
     all_rules, rule_files = rules.load_rules(root) if root else ([], [])
     applied: list = []
     if provider is not None and all_rules:
-        chosen, rnotes, used = rules.select_rules(provider, words, all_rules)
+        chosen, rnotes, used = rules.select_rules(provider, heard, all_rules)  # the answers can make a rule apply that the request alone did not
         calls += used
         notes += rnotes
         applied += [rules.applied(r, why) for r, why in chosen]

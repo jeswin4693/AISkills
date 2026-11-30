@@ -20,7 +20,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select, update
 
 from ..conductor import TaskPlan, process
-from ..conductor.approval import Answers, ApprovalError, blocked_message, carry, earlier_pairs, fingerprint, missing, read_answers, render_approved, unanswered
+from ..conductor.approval import Answers, ApprovalError, answered_pairs, blocked_message, carry, earlier_pairs, fingerprint, missing, read_answers, render_approved, unanswered
 from ..db import LOCAL_USER_ID, Database, PlanSession, now_text
 from .errors import ApprovalBlocked, BadRequest, SessionNotFound, WrongState
 from .limits import LimitReached
@@ -62,6 +62,26 @@ def _approval_view(row: PlanSession, answers: Answers) -> dict[str, Any] | None:
     }
 
 
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
+def _carried_note(questions: int, assumptions: int) -> str:
+    """What the history says about a plan made again: how many answers and decisions were carried over from the earlier plan."""
+    parts = [p for p in (_plural(questions, "answer", "answers") if questions else "", _plural(assumptions, "decision", "decisions") if assumptions else "") if p]
+    if not parts:
+        return "Nothing was carried over from the earlier plan"
+    return f"{' and '.join(parts)} {'was' if questions + assumptions == 1 else 'were'} carried over from the earlier plan"
+
+
+def _carried_now(row: PlanSession, answers: Answers) -> Answers:
+    """The answers and decisions that were carried over from the earlier plan and are STILL as they were carried: one the person has changed is theirs, on this plan."""
+    held = (row.origin or {}).get("carried") or {}
+    questions = {int(k): v for k, v in (held.get("questions") or {}).items() if answers.questions.get(int(k)) == v}
+    assumptions = {int(k): v for k, v in (held.get("assumptions") or {}).items() if answers.assumptions.get(int(k)) == v}
+    return Answers(questions, assumptions)
+
+
 def _origin_view(row: PlanSession, kept: bool) -> dict[str, Any] | None:
     """Where a plan made again came from: the earlier plan's id, how many answers it was made from, how many answers and decisions were carried over, and whether the earlier
     plan is still kept (it can be deleted: this one stays whole). None for a plan made from the request alone."""
@@ -81,15 +101,17 @@ def _view(row: PlanSession, kept: bool = False) -> dict[str, Any]:
     answers = Answers.from_json(row.answers)
     approval = _approval_view(row, answers)
     stops = missing(plan, answers)
+    carried = _carried_now(row, answers)
     return {
         "id": row.id, "status": row.status, "created_at": row.created_at, "updated_at": row.updated_at, "rev": row.rev,
-        "plan": {**row.plan, "markdown": render_approved(plan, answers, approval)},
+        "plan": {**row.plan, "markdown": render_approved(plan, answers, approval, carried)},
         "questions": [
-            {"index": i, "question": g.question, "why": g.why, "blocking": g.blocking, "source": g.source, "answer": answers.questions.get(i)}
+            {"index": i, "question": g.question, "why": g.why, "blocking": g.blocking, "source": g.source, "answer": answers.questions.get(i), "carried": i in carried.questions}
             for i, g in enumerate(plan.reading.gaps)
         ],
         "assumptions": [
-            {"index": i, "text": x.text, "why": x.why, "decision": answers.assumptions.get(i)} for i, x in enumerate(plan.reading.assumptions)
+            {"index": i, "text": x.text, "why": x.why, "decision": answers.assumptions.get(i), "carried": i in carried.assumptions}
+            for i, x in enumerate(plan.reading.assumptions)
         ],
         "missing": stops, "unanswered": unanswered(plan, answers), "can_approve": row.status == "open" and not stops,
         "approval": approval, "events": row.events, "origin": _origin_view(row, kept),
@@ -166,10 +188,9 @@ class PlanSessions:
             row = self._row(s, pid, user)
             plan = _plan_of(row)
             answers = Answers.from_json(row.answers)
-            pairs = earlier_pairs(plan, answers)
-            if not pairs:
+            if not answered_pairs(plan, answers):  # at least one answer to THIS plan's own questions: the answers it was made from are not new
                 raise BadRequest("Answer at least one question first: there is nothing to plan again from.")
-            return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=pairs)
+            return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=earlier_pairs(plan, answers))
 
     def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:
         """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers). With `source`, the plan was made again
@@ -177,16 +198,19 @@ class PlanSessions:
         stored = {k: v for k, v in plan.items() if k != "markdown"}
         made = TaskPlan.model_validate(stored)  # what is kept can be read again
         pid, stamp = uuid.uuid4().hex, now_text()
-        answers, origin, what = Answers({}, {}), None, "made"
+        answers, origin, event = Answers({}, {}), None, {"at": stamp, "what": "made"}
         if source is not None:
             answers, carried_questions, carried_assumptions = carry(source.plan, source.answers, made)
-            origin = {"from": source.id, "answers_used": len(made.earlier), "carried_questions": carried_questions, "carried_assumptions": carried_assumptions}
-            what = "made again"
+            origin = {
+                "from": source.id, "answers_used": len(made.earlier), "carried_questions": carried_questions, "carried_assumptions": carried_assumptions,
+                "carried": answers.as_json(),  # what was carried, so it can be shown as carried for as long as the person has not changed it
+            }
+            event = {"at": stamp, "what": "made again", "note": _carried_note(carried_questions, carried_assumptions)}
         with _KEEP, self.db.session() as s:
             self._room(s, user)
             row = PlanSession(
                 id=pid, created_at=stamp, updated_at=stamp, status="open", task=stored["prompt"], repo_name=stored.get("repo") or "", mode=stored["mode"],
-                plan=stored, answers=answers.as_json(), rev=0, approved_at=None, approval=None, events=[{"at": stamp, "what": what}], origin=origin, user_id=user,
+                plan=stored, answers=answers.as_json(), rev=0, approved_at=None, approval=None, events=[event], origin=origin, user_id=user,
             )
             s.add(row)
             return _view(row, source is not None)

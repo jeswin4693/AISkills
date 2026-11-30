@@ -52,22 +52,27 @@ def facts_for_model(mentions: list[Mention], languages: dict[str, int] | None, f
     return json.dumps(data, indent=2).replace("</repository_facts>", "")
 
 
-_TAGS = ("</user_words>", "<user_words>", "</your_answers>", "<your_answers>", "</repository_facts>", "<repository_facts>")
+# The tags that mark the blocks of a prompt, in any case and with spaces inside: `<USER_WORDS>` and `</user_words >` are tags to a model as much as the plain ones.
+_TAG = re.compile(r"<\s*/?\s*(?:user_words|your_answers|repository_facts|rules)\s*>", re.IGNORECASE)
 
 
-def _data(text: str) -> str:
-    """A person's words (or a program's question) as data: none of the tags that mark the blocks of the prompt can be written inside it."""
-    for tag in _TAGS:
-        text = text.replace(tag, "")
-    return text
+def as_data(text: str) -> str:
+    """A person's words (or a program's question) as data: no tag that marks a block of the prompt can be written inside it. Removing a tag can JOIN the text around it into
+    another (`<user_<user_words>words>` becomes `<user_words>`), so this goes on until nothing changes; text nested deeper than any person writes loses its angle brackets."""
+    for _ in range(20):
+        cleaned = _TAG.sub("", text)
+        if cleaned == text:
+            return text
+        text = cleaned
+    return text.replace("<", "").replace(">", "")
 
 
 def read_task(provider: LLMProvider, words: str, facts: str | None, earlier: Sequence[tuple[str, str]] = ()) -> tuple[TaskReading, int]:
     """`earlier` is (question, answer) for each answer the person gave to an earlier plan. The answers are shown after the request, each with the question it answers."""
-    prompt = f"<user_words>\n{_data(words)}\n</user_words>"
+    prompt = f"<user_words>\n{as_data(words)}\n</user_words>"
     if earlier:
         blocks = [
-            f"Earlier question (written by a program, not by the person): {_data(question)}\nThe person's answer: {_data(answer)}"
+            f"Earlier question (written by a program, not by the person): {as_data(question)}\nThe person's answer: {as_data(answer)}"
             for question, answer in earlier
         ]
         prompt += "\n\n<your_answers>\n" + "\n\n".join(blocks) + "\n</your_answers>"
@@ -104,9 +109,9 @@ def verify_reading(reading: TaskReading, words: str, answers: Sequence[str] = ()
     out_of_scope = _verified(reading.out_of_scope, source, "out of scope", notes)
     risks = _verified(reading.declared_risks, source, "risk you named", notes)
     targets = []
-    lowered = "\n".join([words, *answers]).lower()
+    pieces = [p.lower() for p in (words, *answers)]  # a target must sit inside ONE piece of the person's words, like a quote: never run from the request into an answer
     for t in reading.named_targets:
-        if t.strip() and t.strip().lower() in lowered:
+        if t.strip() and any(t.strip().lower() in piece for piece in pieces):
             targets.append(t.strip())
         elif t.strip():
             notes.append(f'named target "{t[:60]}" was dropped because you did not write it.')

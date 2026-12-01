@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Field } from "@/components/SkillVersionPicker";
 import { api } from "@/lib/api";
-import { canRetry, downloadName, headline, meterLabel, meterTone, needsReload, pauseActions, proposalLine, statusLabel, stepLine, type MeterTone } from "@/lib/taskRun";
+import { canRetry, downloadName, headline, meterLabel, meterTone, needsReload, pauseActions, proposalLine, statusLabel, stepLine, stopState, type MeterTone } from "@/lib/taskRun";
 import type { TaskRun, TaskRunStatus } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
@@ -40,6 +40,7 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
   const [saveError, setSaveError] = useState<string | null>(null);
   const [reload, setReload] = useState(false);
   const actions = pauseActions(run);
+  const stopping = stopState(run);
 
   /** One action at a time. What the person typed stays in the box while the request goes, and is cleared only if it is still what was sent. */
   async function act(name: string, fn: () => Promise<TaskRun>) {
@@ -107,10 +108,20 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
         </Alert>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-3">
         <Meter label="Reading budget" percent={run.meters.reading.percent} text={meterLabel("reading", run.meters)} />
         <Meter label="Model tokens" percent={run.meters.model.percent} text={meterLabel("model", run.meters)} />
+        <Meter label="Size of the change" percent={run.meters.change.percent} text={meterLabel("change", run.meters)} />
       </div>
+
+      {stopping !== null && (
+        <div className="space-y-1">
+          <Button busy={busy === "stop"} disabled={stopping === "stopping" || busy !== null} onClick={() => void act("stop", () => api.stopTaskRun(run.id, run.rev))}>
+            {stopping === "stopping" ? "Stopping after this step…" : "Stop after this step"}
+          </Button>
+          <p className="text-xs text-muted">The model call that is going on cannot be taken back, but nothing it asks for is carried out. What was proposed so far is kept.</p>
+        </div>
+      )}
 
       {run.pause && actions.length > 0 && (
         <div aria-label="Waiting for you" className="space-y-3 rounded-md border border-warn p-3">

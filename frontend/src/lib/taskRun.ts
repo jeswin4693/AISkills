@@ -23,10 +23,14 @@ const BASIS: Record<string, string> = {
 const n = (value: number): string => value.toLocaleString("en-US");
 
 /** What a meter counts, in words. The reading meter is always an estimate (about 4 characters a token); the model meter says whether the provider reported its number. */
-export function meterLabel(which: "reading" | "model", meters: TaskRunMeters): string {
+export function meterLabel(which: "reading" | "model" | "change", meters: TaskRunMeters): string {
   if (which === "reading") {
     const m = meters.reading;
     return `${n(m.used)} of ${n(m.budget)} estimated tokens read (${m.percent}%)`;
+  }
+  if (which === "change") {
+    const m = meters.change;
+    return `${n(m.used)} of ${n(m.cap)} lines changed (${m.percent}%)`;
   }
   const m = meters.model;
   return `${n(m.used)} of ${n(m.cap)} tokens, ${BASIS[m.basis] ?? BASIS.estimated} (${m.percent}%)`;
@@ -80,10 +84,14 @@ export const isFinal = (run: Pick<TaskRun, "status">): boolean => run.status ===
  * this the person's only way to see the run as it stands was a full page reload. */
 export const needsReload = (err: unknown): boolean => err instanceof ApiError && err.status === 409;
 
-export const canRetry = (run: Pick<TaskRun, "status" | "retryable">): boolean => run.status === "failed" && run.retryable;
+/** The Stop button of a run that is WORKING (a run that waits has its own "Stop here"): "can" while it may be pressed, "stopping" once a stop was asked, and null for any other state. */
+export const stopState = (run: Pick<TaskRun, "status" | "stopping">): "can" | "stopping" | null => (run.status !== "working" ? null : run.stopping ? "stopping" : "can");
+
+export const canRetry =(run: Pick<TaskRun, "status" | "retryable">): boolean => run.status === "failed" && run.retryable;
 
 /** The sentence above a run. The server writes the verdict from a code; a run that is working has none yet, so the page says so. */
-export function headline(run: Pick<TaskRun, "status" | "verdict" | "error">): string {
+export function headline(run: Pick<TaskRun, "status" | "verdict" | "error" | "stopping">): string {
+  if (run.status === "working" && run.stopping) return "Stopping after this step. What was proposed so far is kept. This page updates by itself.";
   if (run.status === "working") return "Working: the model is asked one action at a time. This page updates by itself.";
   if (run.status === "failed") return [run.verdict, run.error].filter(Boolean).join(" ");
   return run.verdict;
@@ -101,6 +109,9 @@ export function stepLine(s: Pick<TaskRunStep, "n" | "action" | "path" | "first_l
       break;
     case "propose_edit":
       what = `Propose an edit to ${s.path}`;
+      break;
+    case "replace_text":
+      what = `Change part of ${s.path}`;
       break;
     case "ask":
       what = "Ask you a question";

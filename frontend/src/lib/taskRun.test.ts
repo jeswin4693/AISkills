@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
 import {
   CONSENT_LABEL, canRetry, canStart, capProblem, capValue, downloadName, headline, isFinal, meterLabel, meterTone, needsReload, pauseActions, pollAfterRun, proposalLine, runLine, startBody,
-  statusLabel, stepLine,
+  statusLabel, stepLine, stopState,
 } from "./taskRun";
 import type { TaskRun, TaskRunStatus, TaskRunStep } from "./types";
 
@@ -10,8 +10,8 @@ function run(over: Partial<TaskRun> = {}): TaskRun {
   return {
     id: "ab12cd34ab12cd34ab12cd34ab12cd34", plan_id: "p", status: "done", outcome: "finished", verdict: "The model said it was finished, with no proposed edit.", rev: 1, repo: "demo",
     task: "t", tier: 2, created_at: "2026-12-01T10:00:00.000+00:00", updated_at: "2026-12-01T10:00:00.000+00:00",
-    meters: { reading: { used: 10, budget: 100, percent: 10 }, model: { used: 500, cap: 1000, percent: 50, basis: "reported" } },
-    pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, steps: [], proposals: [], answers: [], refusals: 0, not_run: [],
+    meters: { reading: { used: 10, budget: 100, percent: 10 }, model: { used: 500, cap: 1000, percent: 50, basis: "reported" }, change: { used: 12, cap: 150, percent: 8 } },
+    pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, stopping: false, steps: [], proposals: [], answers: [], refusals: 0, not_run: [],
     limits: { max_steps: 30, max_refusals: 3, max_proposals: 20, warn_percent: 80 }, ...over,
   };
 }
@@ -108,12 +108,25 @@ describe("what the page says", () => {
       expect(statusLabel(status)).not.toMatch(words);
       expect(headline(run({ status, verdict: "Stopped at a budget limit.", error: "" }))).not.toMatch(words);
     }
+    expect(headline(run({ status: "working", stopping: true }))).not.toMatch(words);
+  });
+
+  it("says a stop was asked and the run is ending, and offers Stop only while the model is being asked", () => {
+    expect(headline(run({ status: "working", stopping: true }))).toMatch(/^Stopping after this step/);
+    expect(headline(run({ status: "working", stopping: false }))).toMatch(/^Working/);
+    expect([stopState(run({ status: "working" })), stopState(run({ status: "working", stopping: true }))]).toEqual(["can", "stopping"]);
+    for (const status of ["paused", "done", "stopped", "failed"] as TaskRunStatus[]) expect(stopState(run({ status }))).toBeNull(); // a pause has its own Stop here button
+  });
+
+  it("describes the size of the change in lines", () => {
+    expect(meterLabel("change", run().meters)).toBe("12 of 150 lines changed (8%)");
   });
 
   it("describes a step and a proposal in a line", () => {
     expect(stepLine(step({ n: 1, first_line: 1, last_line: 40 }))).toBe("1. Read src/a.py lines 1-40");
     expect(stepLine(step({ n: 2, first_line: 5, last_line: 0 }))).toBe("2. Read src/a.py lines 5-end");
     expect(stepLine(step({ n: 3, action: "propose_edit", path: "src/a.py" }))).toBe("3. Propose an edit to src/a.py");
+    expect(stepLine(step({ n: 3, action: "replace_text", path: "src/a.py" }))).toBe("3. Change part of src/a.py");
     expect(stepLine(step({ n: 4, action: "ask", path: "" }))).toBe("4. Ask you a question");
     expect(stepLine(step({ n: 5, action: "list_folder", path: "" }))).toBe("5. List the project folder");
     expect(stepLine(step({ n: 6, refused: true, path: ".env" }))).toBe("6. Read .env (refused)");

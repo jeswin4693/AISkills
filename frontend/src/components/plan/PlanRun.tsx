@@ -113,6 +113,10 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
               counts what the provider reports, or an estimate when it reports none, and says which.
             </li>
             <li>
+              Size of the change: at most {n(preview.max_changed_lines)} lines changed (added plus removed, all files together), by the plan&apos;s tier. The run pauses at 80%, and a change that would pass it
+              is refused in words.
+            </li>
+            <li>
               At most {preview.limits.max_steps} steps. Edits may touch only the {n(preview.allowed_count)} files the plan allows
               {preview.left_out > 0 ? ` (${n(preview.left_out)} more are left out because their names are not plain text)` : ""}.
             </li>

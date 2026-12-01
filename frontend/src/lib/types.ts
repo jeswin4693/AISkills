@@ -1579,6 +1579,8 @@ export interface TaskRunMeters {
   reading: { used: number; budget: number; percent: number };
   /** Tokens the model's provider reported for this run's calls (or an estimate: `basis` says which), against the limit. */
   model: { used: number; cap: number; percent: number; basis: "" | "reported" | "estimated" | "mixed" };
+  /** Lines changed (added plus removed, across all the proposals) against the limit for the plan's tier (slice AT). */
+  change: { used: number; cap: number; percent: number };
 }
 
 /** What a paused run waits for: an answer to the model's question, or a decision about a budget that is 80% used. */
@@ -1632,6 +1634,8 @@ export interface TaskRunSummary {
   summary: string;
   proposed: number;
   step_count: number;
+  /** A person asked this run, which is working, to stop: it ends at the next step boundary (slice AT). */
+  stopping: boolean;
 }
 
 export interface TaskRun extends TaskRunSummary {
@@ -1650,6 +1654,8 @@ export interface TaskRunPreview {
   tier: number;
   reading_budget: number;
   max_model_tokens: number;
+  /** The most lines a run may change (added plus removed), by the plan's tier. */
+  max_changed_lines: number;
   allowed: string[];
   allowed_count: number;
   left_out: number;

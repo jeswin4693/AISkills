@@ -474,6 +474,17 @@ An approved Task Plan can now be **run**. A model works through it on your folde
 - **Checked:** backend **4,864 passed**, web 608, browser **152 of 152**, **62 deliberate breaks all caught**, one real run with Gemini (3 steps, 8 seconds, a one-line proposal that `git apply --check` accepted), and **one independent review: 1 Critical (a Windows short name read `.env`), 4 Important and 9 Minor, all fixed test-first** except one that is slice AT's work.
 - **Limits, plainly:** it applies nothing and runs no test (`finished` means the model said it was finished, not that the work is right); a whole file is proposed at a time, so a file over 60,000 characters can be read but not edited; a run that is working cannot be stopped; the secret-name list is a net, not a guarantee.
 
+## The runner on real code (slice AT, Task Conductor step C5, second part)
+
+Slice AS built a read-only runner; its use and its review showed three limits, and slice AT removes them ([doc](docs/runner.md), [the design](docs/superpowers/specs/2026-12-01-runner-at-design.md)). It **still applies nothing and runs no test**.
+
+- **Edits as small changes.** The new action `replace_text` changes **part of a file**: `old_text` must occur **exactly once** in the file as it stands now (counting the run's earlier changes to it, overlapping matches included), and `text` is what goes there. The change is spliced in at the matched place and every other line keeps its own ending. A file up to **400,000 characters** can now be edited (the command line's `cli.py`, 77,391 bytes, could only be read before). A match that is missing or ambiguous is refused in words and the model reads again.
+- **Stop a run that is working.** **Stop after this step** on the page: the run ends at the next step, in words code wrote, and keeps what it had. A stop that arrives as the run pauses wins, and a restart clears a pending stop.
+- **The size of the change is a third budget:** lines added plus removed, against a default by the plan's tier (**40 / 150 / 600 / 1,500**). It pauses at 80%; a proposal that would pass it is refused in words; reaching it does not end the run, so the model can still say what it did. The model sees the meter in every prompt.
+- **A real run on `cli.py`:** 4 steps in 8 seconds, a first change refused in words (the model had guessed the text wrongly) and then made correctly, exactly one changed line, `git apply --check` accepted it, the repository unchanged. It also showed that each call costs about 8,000 tokens on a plan that lists 73 files, so **the default model-token floor is now 120,000**.
+- **Checked:** backend **4,913 passed**, web 610, browser **153 of 153**, **35 deliberate breaks all caught**, and **one independent review: no Critical, 2 Important (overlapping matches were counted once; a one-line change in a mixed-line-ending file rewrote every line) and 9 Minor, all fixed**.
+- **Limits, plainly:** the size meter counts lines (one very long line counts as one); a run saved before this slice gets its tier's default limit when it goes on; the secret-name list is a net. Applying the edits and running the project's tests is **slice AU**.
+
 ## Run the local API (the web UI talks to it)
 
 ```powershell

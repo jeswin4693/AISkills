@@ -37,8 +37,25 @@ Slice AS built a read-only runner and measured it. It left three limits, all fou
 | Restart | A restart fails a working run as before and **clears the flag**; a retry clears it too | A stop asked before a restart must not silently cancel the retry |
 | Delete a working run | Still refused, now saying "stop it first" | Deleting a row a job is writing would lose the result |
 | What is "planned" for the size stop? | The plan says no size, so the tier stands in for it: **40 / 150 / 600 / 1,500 changed lines for tiers 0 / 1 / 2 / 3**, defaults and not rules, shown in the preview and kept in the row (`max_changed_lines`; 0 in an older row means the tier's default) | The tier is code's measure of how much the task can reach (slice AM), and the reading budget is already by tier. One number a person can read before starting |
-| How does the size meter behave? | Like the other meters: at **80%** the run pauses and asks (**Continue** once per meter); a proposal that would make the total pass the limit is **refused in words** (a plain failure, not a refusal of the rules) with the numbers; a total exactly at the limit stops the run | Same pattern, so one rule on the page. A refusal instead of a stop because nothing is applied, so a smaller proposal can still be made |
+| How does the size meter behave? | Like the other meters: at **80%** the run pauses and asks (**Continue** once per meter); a proposal that would make the total pass the limit is **refused in words** (a plain failure, not a refusal of the rules) with the numbers; reaching the limit **does not end the run** (see "Changed after the independent review") | Same pattern, so one rule on the page. A refusal instead of a stop because nothing is applied, so a smaller proposal can still be made |
 | Replacing an earlier proposal | The total counts the file's **current** proposal only | A later proposal for a file replaces the earlier one |
+
+## Changed after the first real run of this slice
+
+- **The default model-token floor is 120,000, not 40,000** (slice AS's design said "at least 40,000"). A real run on a plan that listed 73 files cost about 8,000 tokens a call whatever little it read, so the old floor allowed about five calls and a tier 0 run was at 78% after four. The factor (3 times the reading budget) is unchanged: it is loose for tiers 2 and 3, where the 30-step limit ends a run first.
+
+## Changed after the independent review of this slice
+
+The review found no Critical problem, 2 Important and 9 Minor. These calls of the design changed (each fixed test-first; the full account is in `docs/runner.md`, "What was checked"):
+
+- **"Exactly once" now counts overlapping matches.** `str.count` does not, so `aa` in `aaa` was "once" and the first was replaced without a word.
+- **A change is spliced into the file's own text at the matched place** and takes the line ending of the line it replaces; the design said the file's endings are "put back", and for a file with mixed endings that rewrote every line.
+- **"A file of any size" was wrong: the limit is 400,000 characters** (a file over 1,000,000 bytes cannot be read at all). The wording to the model and the person says so, and a file already over it is refused with its own message.
+- **Reaching the size limit does not end the run**: it pauses once at 80%, every further proposal is refused in words, and the model can finish and say what it did. The table above said it stopped.
+- **The model is shown the size meter** in every prompt.
+- **A change that puts the file back withdraws the proposal; a proposal is dropped when the file changed on disk after it was made** (a fingerprint of the file is kept with each proposal).
+- **The stop has no lost window**: a stop that finds the run already paused stops it; pausing is one conditional statement, so a stop that lands first wins. A failing stop check does not end the run. `RunSetup.max_changed_lines` is required, so a caller that forgets the limit fails loudly.
+- **Written down, not changed:** a run saved before this slice gets its tier's default limit when it goes on (one that had already changed more lines ends at once); the size meter counts lines, so one very long line counts as one; the proposed text kept in the row (up to 1.5 million characters) is rewritten at every step.
 
 ## Approaches considered
 

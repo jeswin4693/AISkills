@@ -37,6 +37,7 @@ PLAN_FILE = "00-plan.md"
 CHAIN_CHECK = "every file a phase reads is written by an earlier phase"
 PATH_CHECK = "no machine-specific path in the generated files"
 SCRIPT_NOT_RUN = "the token-plan script was run"
+TRACE_NOT_RUN = "the trace script was run"
 LOADED_NOT_RUN = "Claude Code loaded the plugin"
 
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
@@ -226,6 +227,16 @@ def _entry_skill(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[
         "- Change only the files listed under \"Allowed files\" in `rules.md`.",
         "- Rely only on the assumptions `00-plan.md` lists as approved. Ask about the others.",
         budget_line,
+        *(
+            [
+                "- When you finish the tasks phase, and again before the report, run `python <this skill's folder>/scripts/trace_chain.py` from the project folder. It checks that the references line up "
+                "(every requirement has a criterion, a place in the design, a task, and a named test that exists and has a result), not that anything is right. At the end of the tasks phase a test named "
+                "for work you have not done yet shows as not found, and the results file is still missing: that is expected. Before the report every gap is closed or told to the person, and so is "
+                "every test it lists as failed or not run."
+            ]
+            if any(p.id == "requirements" for p, _ in skills)
+            else []
+        ),
         "",
     ])
 
@@ -347,6 +358,8 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
         f"{top}/files/token-plan.json": _json(plan.token_plan.model_dump()).encode("utf-8"),
         f"{top}/scripts/token_plan.py": normalise_newlines((Path(__file__).parent / "suite_assets" / "token_plan.py").read_bytes()),
     }
+    if any(p.id == "requirements" for p, _ in skills):  # slice AR (step C4): a task with a requirements phase has a chain of references to check
+        files[f"{top}/scripts/trace_chain.py"] = normalise_newlines((Path(__file__).parent / "suite_assets" / "trace_chain.py").read_bytes())
     for index, (phase, skill) in enumerate(skills, 1):
         files[f"skills/{skill}/SKILL.md"] = _phase_skill(name, index, len(skills), phase, hooks).encode("utf-8")
     description = f"Phase skills for the approved task plan {name} (tier {tier}, {process.TIER_NAMES[tier]})."
@@ -402,6 +415,11 @@ def check_suite(suite: Suite) -> list[CheckResult]:
         SCRIPT_NOT_RUN, NOT_RUN, "it is read and checked, but not run here: it only reads token-plan.json and prints. Running generated scripts is the sandbox's job, in a later step.",
     ))
     results.append(CheckResult(LOADED_NOT_RUN, NOT_RUN, "this was not loaded by Claude Code here: run `claude plugin validate` on the folder to see what it makes of it."))
+    if f"skills/{suite.name}/scripts/trace_chain.py" in suite.files:
+        results.append(CheckResult(
+            TRACE_NOT_RUN, NOT_RUN,
+            "it is read and checked, but not run here: it reads the task folder and prints, so it runs where the agent works. The tests run it on chains written as the guides say, and on damaged ones.",
+        ))
     if suite.hooks:
         results.append(CheckResult(
             enforce.GUARD_NOT_RUN, NOT_RUN,

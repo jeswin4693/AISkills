@@ -675,6 +675,36 @@ def _run_languages(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_trace(args: argparse.Namespace) -> int:
+    """Slice AR (Task Conductor step C4): check that the files an agent wrote in a task folder form a chain of references (docs/traceability.md). Reads only; asks no model; the same file
+    a suite ships as `scripts/trace_chain.py`. Exit 0 the chain is complete, 2 it has gaps, 3 no gap in the checks that ran but some did not run (no `--suite` or no `--repo`), 1 nothing to
+    trace, something cannot be read, or the command was typed wrongly."""
+    from .conductor.suite_assets import trace_chain
+
+    def refuse(why: str) -> int:
+        # Exit 1, not the 2 every other command uses for a mistake: for this command 2 means "the chain has gaps", and a mistyped path must never look like one.
+        print(f"error: {why}", file=sys.stderr)
+        return 1
+
+    folder = Path(args.folder)
+    if not folder.is_dir():
+        return refuse(f"{args.folder} is not a folder: give the task folder, such as .skillforge/tasks/task-ab12cd34.")
+    allowed = None
+    if args.suite:
+        found = sorted(Path(args.suite).glob("skills/*/files/rules.md"))
+        if len(found) != 1:
+            return refuse(f"expected one skills/<task>/files/rules.md in {args.suite} (the unpacked suite) and found {len(found)}.")
+        lines, _why = trace_chain.read_lines(str(found[0]))
+        if lines is None:
+            return refuse(f"{found[0].name} in the suite cannot be read.")
+        allowed = trace_chain.read_allowed("\n".join(lines))
+    if args.repo and not Path(args.repo).is_dir():
+        return refuse(f"{args.repo} is not a folder.")
+    report = trace_chain.check(folder, allowed, args.repo)
+    print(json.dumps(trace_chain.as_json(report), indent=2) if args.json else trace_chain.render(report), end="\n" if args.json else "")
+    return trace_chain.EXIT[report.outcome]
+
+
 def _run_plan(args: argparse.Namespace) -> int:
     from .conductor import PlanError, make_plan, render_markdown  # noqa: F401  (PlanError is caught in main)
 
@@ -1166,6 +1196,16 @@ def _parser() -> argparse.ArgumentParser:
     md.add_argument("--test", action="store_true", help="make one tiny call to each model (uses a little of your quota)")
     md.add_argument("--json", action="store_true")
 
+    tr = area.add_parser(
+        "trace",
+        help="check that a task folder's requirements, design, tasks and test results form a chain of references (reads only; says nothing about whether the work is right). "
+        "Exit 0 complete, 2 gaps, 3 no gap in the checks that ran but some did not run (give --suite and --repo to run them all), 1 nothing to trace or a mistake",
+    )
+    tr.add_argument("folder", help="the task folder, such as .skillforge/tasks/task-ab12cd34")
+    tr.add_argument("--suite", metavar="FOLDER", help="the unpacked suite: its rules.md says which files the plan allows (without it that is not checked)")
+    tr.add_argument("--repo", metavar="FOLDER", help="the repository the named tests are looked up in (without it that is not checked)")
+    tr.add_argument("--json", action="store_true", help="print the report as JSON")
+
     pl = area.add_parser("plan", help="plan a task before doing it: scope, size, process, rules, token use (reads and changes nothing)")
     pl.add_argument("prompt", nargs="?", help="the task, in your own words")
     pl.add_argument("--file", help="read the task from a text file")
@@ -1247,12 +1287,17 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-    args = _parser().parse_args(argv)
-    if args.area in ("suggest", "guide", "build", "render", "validate", "sandbox-status", "sandbox-build-mcp", "sandbox-build-mcp-node", "languages", "library", "serve", "plan", "eval", "canary", "models"):
+    try:
+        args = _parser().parse_args(argv)
+    except SystemExit as stop:
+        if stop.code == 2 and (sys.argv[1:] if argv is None else argv)[:1] == ["trace"]:
+            raise SystemExit(1) from None  # for `trace`, 2 means "the chain has gaps": a mistake in how it was typed must not look like one (argparse has printed its usage and reason)
+        raise
+    if args.area in ("suggest", "guide", "build", "render", "validate", "sandbox-status", "sandbox-build-mcp", "sandbox-build-mcp-node", "languages", "library", "serve", "plan", "trace", "eval", "canary", "models"):
         handler = {
             "suggest": _run_suggest, "guide": _run_guide, "build": _run_build, "render": _run_render,
             "validate": _run_validate, "sandbox-status": _run_sandbox_status, "sandbox-build-mcp": _run_sandbox_build_mcp, "sandbox-build-mcp-node": _run_sandbox_build_mcp_node, "languages": _run_languages,
-            "library": _run_library, "serve": _run_serve, "plan": _run_plan, "eval": _run_eval, "canary": _run_canary, "models": _run_models,
+            "library": _run_library, "serve": _run_serve, "plan": _run_plan, "trace": _run_trace, "eval": _run_eval, "canary": _run_canary, "models": _run_models,
         }[args.area]
         try:
             return handler(args)

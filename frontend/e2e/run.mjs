@@ -904,6 +904,66 @@ try {
     assert.ok(overflow <= 1, `the suite makes the page scroll sideways by ${overflow}px`);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+  // Slice AQ (Task Conductor step C3): the enforcement hook is a choice the person is asked about first. The suite built above has none.
+  const hookBox = () => suiteBox().getByRole("checkbox", { name: "Include the enforcement hook" });
+  await step("the enforcement hook is asked about first: the box starts cleared, and says what the hook is, what it needs and what it does not see", async () => {
+    assert.equal(await hookBox().isChecked(), false, "the person is asked first: nothing is included unless they tick it");
+    for (const words of [/runs on your computer, with your permissions/, /Python on your PATH/, /does not see shell commands/, /not a security boundary/, /installs nothing and changes none of your settings/]) {
+      await suiteBox().getByText(words).first().waitFor();
+    }
+    await suiteBox().getByText("This suite has no hook: it is guidance only.").waitFor();
+    assert.equal(await suiteBox().getByLabel("The hook").count(), 0, "a suite without the hook shows no hook");
+  });
+  await step("with the box ticked the suite carries the hook: its files are listed as files Claude Code runs, the guard says what it does not see, and the proof ran and the real-Claude-Code check did not", async () => {
+    await hookBox().check();
+    await suiteBox().getByText(/You ticked the hook after building: build it again/).waitFor(); // the page says the suite on screen is not the one the box now describes
+    await suiteBox().getByRole("button", { name: "Build it again" }).click();
+    await suiteBox().getByText("This suite carries the enforcement hook.").waitFor();
+    await suiteBox().getByText(/It also carries one hook that guards file changes\./).waitFor();
+    const guard = suiteBox().getByLabel("The hook");
+    await guard.getByText(/does not see shell commands/).waitFor();
+    const hookFiles = suiteBox().getByRole("list", { name: /^Hook \(a program Claude Code runs/ });
+    await hookFiles.getByRole("button", { name: /hooks\/hooks\.json/ }).waitFor();
+    await hookFiles.getByRole("button", { name: /hooks\/enforce-task-files\.py/ }).waitFor();
+    const proof = suiteBox().getByRole("listitem").filter({ hasText: "the guard accepts the files the plan allows" });
+    await proof.getByText("Passed", { exact: true }).waitFor(); // the guard's own code was run on the policy of this very plan
+    const ran = suiteBox().getByRole("listitem").filter({ hasText: "Claude Code ran the guard" });
+    await ran.getByText("Not run", { exact: true }).waitFor();
+    await suiteBox().getByRole("button", { name: /hooks\/hooks\.json/ }).click();
+    const hooksFile = await suiteBox().locator("pre").innerText();
+    assert.ok(hooksFile.includes('"onFailure": "block"') && hooksFile.includes("Write|Edit|NotebookEdit") && hooksFile.includes("${CLAUDE_PLUGIN_ROOT}/hooks/enforce-task-files.py"), "the hooks file is the catalogue's guard that fails closed");
+    await suiteBox().getByRole("button", { name: /task-[0-9a-f]{8}\/SKILL\.md/ }).click();
+    const entry = await suiteBox().locator("pre").innerText();
+    assert.ok(entry.includes("switches the hook on") && entry.includes("shell commands") && !entry.includes("nothing in this suite enforces"), "the entry skill says what the hook covers and what it does not");
+    const text = await suiteBox().innerText();
+    assert.ok(!/\bsafe\b/i.test(text) && !text.includes(scratch), "a suite with a hook is never called safe, and shows no folder path");
+    await shot(page, "34z-plan-suite-hook");
+  });
+  await step("the zip is the suite that was looked at, not the box as it is now: clearing the box after building still downloads the hook, and building again without it does not", async () => {
+    await hookBox().uncheck();
+    await suiteBox().getByText(/You cleared the hook after building: build it again to see the suite without it\. The download is still the suite shown here, with it\./).waitFor();
+    let asked = page.waitForRequest((r) => r.url().includes("suite.zip"));
+    let [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
+    assert.ok((await asked).url().includes("hooks=1"), "the zip asked for is the one built with the hook");
+    assert.ok(fs.readFileSync(await download.path()).toString("latin1").includes("hooks/enforce-task-files.py"), "the zip holds the hook's files");
+    await suiteBox().getByRole("button", { name: "Build it again" }).click();
+    await suiteBox().getByText("This suite has no hook: it is guidance only.").waitFor();
+    assert.equal(await suiteBox().getByLabel("The hook").count(), 0);
+    asked = page.waitForRequest((r) => r.url().includes("suite.zip"));
+    [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
+    assert.ok(!(await asked).url().includes("hooks"), "built without the hook, the zip is asked for without it");
+    assert.ok(!fs.readFileSync(await download.path()).toString("latin1").includes("hooks/enforce-task-files.py"), "and holds no hook");
+  });
+  await step("the suite with the hook never makes the page scroll sideways at phone width", async () => {
+    await hookBox().check();
+    await suiteBox().getByRole("button", { name: "Build it again" }).click();
+    await suiteBox().getByText("This suite carries the enforcement hook.").waitFor();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the suite with the hook makes the page scroll sideways by ${overflow}px`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
     await answers().getByRole("button", { name: "Reopen to change" }).click();
     await answers().getByText("Not approved yet", { exact: true }).waitFor();

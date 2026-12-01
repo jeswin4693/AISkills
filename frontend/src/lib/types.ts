@@ -1005,10 +1005,11 @@ export type PlanApproveResult = { ok: true; view: PlanSessionView } | { ok: fals
 
 // ---- the suite: skills made from an approved plan (slice AP) ----
 
-/** One file of a suite. `skill` is an instruction an agent reads; `data` is written by people or found in the repository and read as data; `script` is a fixed file of this app. */
+/** One file of a suite. `skill` is an instruction an agent reads; `data` is written by people or found in the repository and read as data; `script` is a fixed file of this app;
+ * `hook` (slice AQ) is a file Claude Code RUNS on the computer where the suite is loaded: the hooks file and the guard it starts. */
 export interface SuiteFile {
   path: string;
-  role: "skill" | "data" | "script" | "manifest";
+  role: "skill" | "data" | "script" | "hook" | "manifest";
   size: number;
   /** An estimate: about 4 characters a token. */
   tokens: number;
@@ -1044,6 +1045,10 @@ export interface SuiteView {
   left_out: number;
   skills_tokens: number;
   checks: SuiteCheck[];
+  /** Whether this suite carries the enforcement hook: the choice it was built with, which the download must repeat. */
+  hooks: boolean;
+  /** What the hook is, in the server's words (including what it does not see); null when the suite has none. */
+  guard: { title: string; summary: string } | null;
 }
 
 // ---- the guide: how a project works, read from its README and docs (every quote checked by code) ----

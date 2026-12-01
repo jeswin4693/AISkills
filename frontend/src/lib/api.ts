@@ -185,11 +185,11 @@ export const api = {
   },
   reopenPlan: (id: string) => post<PlanSessionView>(`/api/plans/${encodeURIComponent(id)}/reopen`, {}),
   /** The suite of an APPROVED plan, to look at (slice AP). Made by code each time: nothing is stored, no model is asked, nothing is installed. */
-  planSuite: (id: string) => get<SuiteView>(`/api/plans/${encodeURIComponent(id)}/suite`),
+  planSuite: (id: string, hooks = false) => get<SuiteView>(`/api/plans/${encodeURIComponent(id)}/suite${hooks ? "?hooks=1" : ""}`),
   /** The same suite as a zip. Fetched here, not followed as a link: a refusal (the plan was reopened in another window, or its record changed) is then an error the page can show, and
-   * never a tab that is replaced by the server's JSON. */
-  async planSuiteZip(id: string): Promise<Blob> {
-    const res = await send(`/api/plans/${encodeURIComponent(id)}/suite.zip`);
+   * never a tab that is replaced by the server's JSON. `hooks` is the choice the suite on screen was BUILT with (slice AQ), so the zip is the suite that was looked at. */
+  async planSuiteZip(id: string, hooks = false): Promise<Blob> {
+    const res = await send(`/api/plans/${encodeURIComponent(id)}/suite.zip${hooks ? "?hooks=1" : ""}`);
     if (!res.ok) await json(res); // throws the server's own words
     return res.blob();
   },

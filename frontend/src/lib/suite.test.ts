@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { checkCounts, checksHeadline, downloadBlocked, groupFiles, leftOutText, statusLabel, suiteHeadline, tokensText } from "./suite";
+import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, checkCounts, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, statusLabel, suiteHeadline, tokensText } from "./suite";
 import type { SuiteCheck, SuiteFile, SuiteView } from "./types";
 
 const check = (status: string, name = "a check"): SuiteCheck => ({ name, status, detail: "" });
 const file = (path: string, role: SuiteFile["role"], tokens = 100): SuiteFile => ({ path, role, size: tokens * 4, tokens, text: "x" });
 
 function view(over: Partial<SuiteView> = {}): SuiteView {
-  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], ...over };
+  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], hooks: false, guard: null, ...over };
 }
 
 describe("the checks of a suite", () => {
@@ -95,5 +95,56 @@ describe("the headline of a suite", () => {
     expect(leftOutText(0)).toBe("");
     expect(leftOutText(1)).toBe("1 file was left out of the allowed list because its name is not plain text.");
     expect(leftOutText(3)).toBe("3 files were left out of the allowed list because their names are not plain text.");
+  });
+});
+
+// ---- the enforcement hook (slice AQ) ----
+
+describe("the hook files", () => {
+  it("are a group of their own, between the script and the plugin files, saying that Claude Code runs them", () => {
+    const groups = groupFiles([file("README.md", "manifest"), file("hooks/hooks.json", "hook"), file("skills/t/scripts/token_plan.py", "script"), file("hooks/enforce-task-files.py", "hook")]);
+    expect(groups.map((g) => g.label)).toEqual([
+      "Script (reads one file and prints)",
+      "Hook (a program Claude Code runs on your computer while the suite is loaded)",
+      "Plugin files",
+    ]);
+    expect(groups[1].files.map((f) => f.path)).toEqual(["hooks/hooks.json", "hooks/enforce-task-files.py"]);
+  });
+});
+
+describe("the headline of a suite with the hook", () => {
+  it("says the suite also carries a hook, and says nothing more when it has none", () => {
+    const plain = suiteHeadline(view());
+    expect(suiteHeadline(view({ hooks: true }))).toBe(`${plain} It also carries one hook that guards file changes.`);
+    expect(plain).not.toContain("hook");
+  });
+});
+
+describe("the choice of the hook", () => {
+  it("is explained before anything is built: what it is, what it needs, what it does not see, and that this page installs nothing", () => {
+    expect(HOOK_CHOICE_LABEL).toBe("Include the enforcement hook");
+    for (const words of ["runs on your computer", "your permissions", "allowed list", "Python on your PATH", "shell commands", "not a security boundary", "installs nothing", "none of your settings"]) {
+      expect(HOOK_CHOICE_TEXT).toContain(words);
+    }
+    // what the independent review found missing: the Claude Code version its fail-closed needs, and where to open it
+    expect(HOOK_CHOICE_TEXT).toContain("2.1.295");
+    expect(HOOK_CHOICE_TEXT).toContain("lets the change through without a word");
+    expect(HOOK_CHOICE_TEXT).toContain("the folder the plan was made for");
+    expect(HOOK_CHOICE_TEXT.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
+  });
+
+  it("tells, under a built suite, that the allowed list is longer than the approved plan shows, to read it first, and to delete the task folder when the task is finished", () => {
+    expect(GUARD_READ_FIRST).toContain("reaches by a proven link");
+    expect(GUARD_READ_FIRST).toContain("read it before you load the suite");
+    expect(GUARD_READ_FIRST).toContain("delete its task folder");
+    expect(GUARD_READ_FIRST.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
+  });
+
+  it("says which suite is on screen and, when the box no longer matches, that the download is still the one shown", () => {
+    expect(hookState(view({ hooks: true }), true)).toBe("This suite carries the enforcement hook.");
+    expect(hookState(view({ hooks: false }), false)).toBe("This suite has no hook: it is guidance only.");
+    expect(hookState(view({ hooks: false }), true)).toContain("The download is still the suite shown here, without it.");
+    expect(hookState(view({ hooks: true }), false)).toContain("The download is still the suite shown here, with it.");
+    expect(hookState(view({ hooks: false }), true)).toContain("build it again");
   });
 });

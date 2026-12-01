@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { api } from "@/lib/api";
-import { checksHeadline, downloadBlocked, groupFiles, leftOutText, statusLabel, suiteHeadline, tokensText } from "@/lib/suite";
+import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, statusLabel, suiteHeadline, tokensText } from "@/lib/suite";
 import type { SuiteView } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
@@ -10,9 +10,12 @@ const TONE = { passed: "ok", warning: "warn", failed: "bad" } as const;
 
 /**
  * The suite of an approved plan (slice AP, Task Conductor step C2): one skill for each phase, as a plugin Claude Code can load. It is made by CODE from the approved plan each time you
- * ask: no model is asked, nothing is installed or changed, nothing is stored. Every check that ran is shown beside what did NOT run. A skill is guidance: nothing in the suite enforces a rule.
+ * ask: no model is asked, nothing is installed or changed, nothing is stored. Every check that ran is shown beside what did NOT run. A skill is guidance: nothing in the suite enforces a rule,
+ * unless the person asks for the hook (slice AQ, step C3): a guard of the file tools that runs on the computer where the suite is loaded. The person is asked first, and the box starts CLEARED.
+ * The zip repeats the choice the suite on screen was BUILT with, never the box's current state, so what is downloaded is what was looked at.
  */
 export function PlanSuite({ planId }: { planId: string }) {
+  const [withHook, setWithHook] = useState(false);
   const [suite, setSuite] = useState<SuiteView | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -24,7 +27,7 @@ export function PlanSuite({ planId }: { planId: string }) {
     setBusy(true);
     setError(null);
     try {
-      setSuite(await api.planSuite(planId));
+      setSuite(await api.planSuite(planId, withHook));
       setShown(null);
     } catch (err) {
       setSuite(null);
@@ -40,7 +43,7 @@ export function PlanSuite({ planId }: { planId: string }) {
     setSaving(true);
     setSaveError(null);
     try {
-      const url = URL.createObjectURL(await api.planSuiteZip(planId));
+      const url = URL.createObjectURL(await api.planSuiteZip(planId, suite.hooks)); // the choice the suite on screen was built with, not the box's state now
       const link = document.createElement("a");
       link.href = url;
       link.download = `${suite.name}.zip`;
@@ -61,8 +64,18 @@ export function PlanSuite({ planId }: { planId: string }) {
       <h3 className="text-base font-semibold">7. The suite</h3>
       <p className="text-sm text-muted">
         Turns this approved plan into skills an agent can follow: one for each phase, each starting from the file the previous phase wrote and not from the whole conversation. It is made on this
-        computer by code from the plan you approved: <strong>no model is asked, nothing is installed or changed, and nothing is stored</strong>. It is guidance for an agent: nothing in it enforces a rule.
+        computer by code from the plan you approved: <strong>no model is asked, nothing is installed or changed, and nothing is stored</strong>. It is guidance for an agent: nothing in it enforces a rule,
+        unless you ask for the hook below.
       </p>
+      <div className="rounded-md border border-border p-3">
+        <label className="flex items-start gap-2 font-medium">
+          <input type="checkbox" className="mt-1 size-4" checked={withHook} onChange={(e) => setWithHook(e.target.checked)} aria-describedby="hook-choice-text" />
+          <span>{HOOK_CHOICE_LABEL}</span>
+        </label>
+        <p id="hook-choice-text" className="mt-1 pl-6 text-sm text-muted">
+          {HOOK_CHOICE_TEXT}
+        </p>
+      </div>
       <Button variant="primary" onClick={() => void build()} busy={busy} disabled={busy}>
         {suite ? "Build it again" : "Build the suite"}
       </Button>
@@ -78,6 +91,17 @@ export function PlanSuite({ planId }: { planId: string }) {
           <p>
             <span className="font-medium">{suite.name}.</span> {suiteHeadline(suite)}
           </p>
+          <p role="status" aria-live="polite" className={suite.hooks === withHook ? "text-muted" : "text-warn"}>
+            {hookState(suite, withHook)}
+          </p>
+          {suite.guard && (
+            <div aria-label="The hook" className="rounded-md border border-border p-3">
+              <h4 className="font-medium">{suite.guard.title}</h4>
+              <p className="mt-1 text-muted break-words">{suite.guard.summary}</p>
+              <p className="mt-1 text-muted">It runs on the computer where you load the suite, with your permissions. Read its files below before you do.</p>
+              <p className="mt-1 text-muted">{GUARD_READ_FIRST}</p>
+            </div>
+          )}
 
           <div>
             <h4 className="font-medium">The phases, in order</h4>
@@ -173,7 +197,8 @@ export function PlanSuite({ planId }: { planId: string }) {
             )}
             <p className="text-muted">
               Unzip it, then load it with <span className="font-mono">claude --plugin-dir ./{suite.name}</span>, or copy its <span className="font-mono">skills</span> folders into your project&apos;s{" "}
-              <span className="font-mono">.claude/skills</span>. Nothing was installed by this page.
+              <span className="font-mono">.claude/skills</span>
+              {suite.hooks ? " (do not copy only the skills: they speak of a hook that would not be there)" : ""}. Nothing was installed by this page.
             </p>
           </div>
         </div>

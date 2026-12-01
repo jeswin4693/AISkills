@@ -33,8 +33,12 @@ NEW_UTIL = "def parse_config(path, as_json=False):\n    return open(path).read()
 PAIRS = [(a, b) for a in range(1, 7) for b in range(a, 7)]  # 21 different ranges of the 6 lines of src/util.py: a model that keeps reading something new
 
 
-def act(action: str, path: str = "", first: int = 0, last: int = 0, text: str = "") -> dict:
-    return {"action": action, "path": path, "first_line": first, "last_line": last, "text": text}
+def act(action: str, path: str = "", first: int = 0, last: int = 0, text: str = "", old: str = "") -> dict:
+    return {"action": action, "path": path, "first_line": first, "last_line": last, "old_text": old, "text": text}
+
+
+def replace(path: str, old: str, new: str) -> dict:
+    return act("replace_text", path, text=new, old=old)
 
 
 def read(path: str = "src/util.py", first: int = 0, last: int = 0) -> dict:
@@ -206,6 +210,16 @@ def test_a_run_goes_to_the_end_and_its_view_holds_the_proposal_the_meters_and_a_
     assert view["meters"]["reading"]["used"] > 0 and view["meters"]["model"]["basis"] == "estimated" and view["summary"] == "Added the option."
     assert "Nothing was applied" in view["verdict"] and view["not_run"] == list(NOT_RUN) and view["pause"] is None and view["error"] == ""
     assert lab.tree() == before  # the folder is untouched
+
+
+def test_a_change_by_replacement_is_in_the_view_as_a_diff_and_the_proposed_text_stays_in_the_row(make, root):
+    """The full proposed text is kept so the next replacement can build on it; it is never returned (it can be big), only the diff is."""
+    lab = Lab(make, root, replace("src/util.py", "return open(path).read()", "return open(path).read().strip()"), finish())
+    view = lab.start()
+    (proposal,) = view["proposals"]
+    assert proposal["path"] == "src/util.py" and (proposal["added"], proposal["removed"]) == (1, 1) and "text" not in proposal and ".strip()" in proposal["diff"]
+    assert ".strip()" in lab.row(view["id"]).state["proposals"]["src/util.py"]["text"]
+    assert ".strip()" in lab.runs.patch(view["id"])
 
 
 def test_no_view_holds_the_folders_path_but_the_row_does(make, root):

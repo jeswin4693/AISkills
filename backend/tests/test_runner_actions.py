@@ -30,6 +30,7 @@ from skillforge.conductor.actions import (
     patch_text,
     plain_relative,
     read_text,
+    replace_in,
 )
 from skillforge.conductor.tokens import estimate_tokens
 
@@ -58,10 +59,10 @@ def test_the_runner_has_its_own_task_on_the_code_tier():
     assert Task.CONDUCT.value == "conduct" and TIER_OF[Task.CONDUCT] is Tier.CODE
 
 
-def test_the_action_has_five_kinds_and_every_field_is_required():
+def test_the_action_has_six_kinds_and_every_field_is_required():
     schema = Action.model_json_schema()
-    assert set(schema["required"]) == {"action", "path", "first_line", "last_line", "text"}
-    assert set(schema["properties"]["action"]["enum"]) == {"read_file", "list_folder", "propose_edit", "ask", "finish"}
+    assert set(schema["required"]) == {"action", "path", "first_line", "last_line", "old_text", "text"}
+    assert set(schema["properties"]["action"]["enum"]) == {"read_file", "list_folder", "propose_edit", "replace_text", "ask", "finish"}
 
 
 def test_only_an_action_that_tries_to_go_where_the_rules_forbid_is_a_policy_refusal(repo):
@@ -420,6 +421,87 @@ def test_a_read_that_ends_before_it_starts_is_refused_in_words(repo):
     with pytest.raises(Refused, match="before") as caught:
         read_text(root, "a.txt", 5, 3)
     assert caught.value.policy is False
+
+
+# ---- slice AT: edits as small changes (replace_in) ------------------------------------------------------------------------------------------
+
+BOM = chr(0xFEFF)  # written from its code point: a typed escape can become a real invisible character in this file
+BIG = "".join(f"line {n}\n" for n in range(1, 8001))  # about 80,000 characters: over what a whole-file edit may hold
+
+
+def test_the_action_has_a_required_old_text_and_a_replace_kind():
+    schema = Action.model_json_schema()
+    assert "old_text" in schema["required"] and "replace_text" in schema["properties"]["action"]["enum"]
+
+
+def test_a_file_over_the_whole_file_limit_can_be_changed_by_replacement_and_a_whole_rewrite_says_so(repo):
+    root = repo({"big.txt": BIG})
+    assert len(BIG) > EDIT_MAX_CHARS
+    with pytest.raises(Refused, match="replace_text"):
+        make_proposal(root, "big.txt", BIG.replace("line 4000\n", "line FOUR THOUSAND\n"))
+    p = replace_in(root, "big.txt", None, "line 4000\n", "line FOUR THOUSAND\n")
+    assert (p.added, p.removed, p.new) == (1, 1, False) and "+line FOUR THOUSAND" in p.diff and p.text.count("FOUR THOUSAND") == 1 and len(p.text) > EDIT_MAX_CHARS
+
+
+def test_a_replacement_needs_the_exact_text_exactly_once_and_says_which_way_it_failed(repo):
+    root = repo({"a.py": "x = 1\ny = 2\nx = 1\n"})
+    for old, word in (("x = 1", "2 times"), ("x  = 1", "not found"), ("", "empty")):
+        with pytest.raises(Refused, match=word) as caught:
+            replace_in(root, "a.py", None, old, "x = 9")
+        assert caught.value.policy is False  # a plain failure the model can correct, not a refusal of the rules
+    p = replace_in(root, "a.py", None, "y = 2", "y = 3")
+    assert (p.added, p.removed) == (1, 1) and p.text.replace("\r\n", "\n") == "x = 1\ny = 3\nx = 1\n"  # (a fixture file is CRLF on Windows, and the replacement keeps it so)
+
+
+def test_replacements_on_one_file_chain_and_each_sees_the_one_before(repo):
+    root = repo({"a.py": "a = 1\nb = 2\nc = 3\n"})
+    first = replace_in(root, "a.py", None, "a = 1", "a = 10")
+    second = replace_in(root, "a.py", first.text, "b = 2", "b = 20")
+    assert second.text.replace("\r\n", "\n") == "a = 10\nb = 20\nc = 3\n" and (second.added, second.removed) == (2, 2)  # one diff against the file on disk
+    assert "a = 100" in replace_in(root, "a.py", second.text, "a = 10", "a = 100").text  # what an earlier replacement wrote can be replaced again
+    with pytest.raises(Refused, match="not found"):
+        replace_in(root, "a.py", second.text, "a = 1\n", "x")  # the old text is gone from the file as it now stands
+
+
+def test_a_replacement_keeps_the_files_line_endings_and_byte_order_mark(repo):
+    root = repo({"seed.txt": "s\n"})
+    (root / "w.txt").write_bytes(b"\xef\xbb\xbfone\r\ntwo\r\nthree\r\n")
+    p = replace_in(root, "w.txt", None, "two\nthree", "TWO\nthree")  # the model writes and matches line feeds, as a read shows them
+    assert p.text == BOM + "one\r\nTWO\r\nthree\r\n" and "-two\r\n" in p.diff and "+TWO\r\n" in p.diff and (p.added, p.removed) == (1, 1)
+
+
+def test_a_replacement_cannot_create_a_file_and_a_change_that_changes_nothing_is_refused(repo):
+    root = repo({"a.py": "x\n"})
+    with pytest.raises(Refused, match="does not exist"):
+        replace_in(root, "new.py", None, "x", "y")
+    with pytest.raises(Refused, match="identical"):
+        replace_in(root, "a.py", None, "x", "x")
+
+
+def test_the_sizes_of_a_replacement_are_bounded(repo):
+    root = repo({"a.py": "MARK\n" + "a\n" * 199_990})  # 399,985 characters
+    with pytest.raises(Refused, match="too large"):
+        replace_in(root, "a.py", None, "MARK\n", "M" * 50 + "\n")  # the result would pass 400,000
+    with pytest.raises(Refused, match="too long"):
+        replace_in(root, "a.py", None, "MARK\n" + "a\n" * 10_001, "x")  # old_text over 20,000
+    with pytest.raises(Refused, match="too large"):
+        replace_in(root, "a.py", None, "MARK\n", "z" * (EDIT_MAX_CHARS + 1))  # a replacement over 60,000
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_patch_of_two_replacements_applies_with_git_apply(tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "a.py").write_bytes(b"a = 1\nb = 2\nc = 3\nd = 4\n")
+    git = ["git", "-c", "core.autocrlf=false", "-C", str(work)]
+    subprocess.run([*git, "init", "-q"], check=True)
+    first = replace_in(work, "a.py", None, "a = 1", "a = 10")
+    second = replace_in(work, "a.py", first.text, "d = 4", "d = 40")
+    patch = work.parent / "r.patch"
+    patch.write_bytes(patch_text([second]).encode("utf-8"))
+    applied = subprocess.run([*git, "apply", str(patch)], capture_output=True, text=True)
+    assert applied.returncode == 0, applied.stderr
+    assert (work / "a.py").read_bytes() == b"a = 10\nb = 2\nc = 3\nd = 40\n"
 
 
 def test_a_byte_order_mark_is_not_shown_and_not_lost_by_an_edit(repo):

@@ -87,7 +87,7 @@ def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
     }
     if full:
         view["steps"] = [{k: v for k, v in step.items() if k != "key"} for step in state.steps]
-        view["proposals"] = [{**state.proposals[path]} for path in sorted(state.proposals)]
+        view["proposals"] = [{k: v for k, v in state.proposals[path].items() if k != "text"} for path in sorted(state.proposals)]  # the proposed text stays in the row: it can be big
         view["answers"] = state.answers
         view["refusals"] = state.refusals
         view["not_run"] = list(NOT_RUN)

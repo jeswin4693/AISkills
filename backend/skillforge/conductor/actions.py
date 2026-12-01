@@ -31,6 +31,9 @@ LIST_MAX = 200  # names one listing shows at most
 FILE_MAX_BYTES = 1_000_000  # a larger file is not read
 EDIT_MAX_CHARS = 60_000  # the most text one proposed edit may hold
 MAX_PROPOSALS = 20  # files one run may propose an edit to
+OLD_MAX_CHARS = 20_000  # the most text one replace_text may ask to replace
+AFTER_MAX_CHARS = 400_000  # the most proposed text one file may hold (the whole file as it would be after the change)
+PROPOSED_MAX_CHARS = 1_500_000  # the most proposed text all of a run's files together may hold: it is kept in the run's row so that the next replacement can build on it
 MAX_PATH = 300  # characters of a path the model may name
 NAME_SHOWN = 120  # a longer file name is not shown in a listing
 
@@ -59,14 +62,17 @@ class Refused(Exception):
 class Action(BaseModel):
     """One step of the runner. Every field is required (the providers use strict schemas): a field the action does not use is an empty string or 0."""
 
-    action: Literal["read_file", "list_folder", "propose_edit", "ask", "finish"] = Field(
-        description="read_file: show a file or some lines of it. list_folder: show the names in a folder. propose_edit: keep new text for one allowed file as a diff for the person (nothing is changed). "
-        "ask: pause and ask the person a question. finish: end the run with a summary."
+    action: Literal["read_file", "list_folder", "propose_edit", "replace_text", "ask", "finish"] = Field(
+        description="read_file: show a file or some lines of it. list_folder: show the names in a folder. propose_edit: keep the WHOLE new text of one allowed file as a diff for the person (nothing is "
+        "changed; for a small file or a new one). replace_text: change PART of one allowed file: old_text is the exact text to replace, which must occur exactly once in the file as it stands now "
+        "(including your earlier changes to it), and text is what to put there (an empty string deletes it); this works for a file of any size. ask: pause and ask the person a question. "
+        "finish: end the run with a summary."
     )
     path: str = Field(description="For read_file, list_folder and propose_edit: a path inside the project folder, written relative to it, like src/app.py. Otherwise an empty string.")
     first_line: int = Field(description="For read_file: the first line to show, counting from 1; 0 means the start. Otherwise 0.")
     last_line: int = Field(description="For read_file: the last line to show; 0 means as far as one read shows. Otherwise 0.")
-    text: str = Field(description="For propose_edit: the WHOLE new text of the file. For ask: the question. For finish: a short summary of what was found and proposed. Otherwise an empty string.")
+    old_text: str = Field(description="For replace_text: the exact text to replace, copied from a read (same spaces, same indentation), occurring exactly once in the file. Otherwise an empty string.")
+    text: str = Field(description="For propose_edit: the WHOLE new text of the file. For replace_text: the text to put in place of old_text. For ask: the question. For finish: a short summary of what was found and proposed. Otherwise an empty string.")
 
 
 # ---- a path -----------------------------------------------------------------------------------------------------------------------------------
@@ -313,21 +319,19 @@ class Proposal:
     added: int
     removed: int
     new: bool
+    text: str = ""  # the whole proposed text of the file (kept in the run's row, never returned by a view)
 
     def as_dict(self) -> dict:
-        return {"path": self.path, "diff": self.diff, "added": self.added, "removed": self.removed, "new": self.new}
+        return {"path": self.path, "diff": self.diff, "added": self.added, "removed": self.removed, "new": self.new, "text": self.text}
 
 
 def _keep_ends(text: str) -> list[str]:
     return re.findall(r"[^\n]*\n|[^\n]+", text)  # git's lines: split at a line feed only
 
 
-def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
-    """The diff from the file as it is to `new_text`, in the file's own line endings. A file that does not exist yet is a new file. Text that changes nothing, an empty new file, text over
-    `EDIT_MAX_CHARS` and a file that is not text are refused. The file is only read."""
+def _load(root: Path, rel: str) -> tuple[str, str | None]:
+    """The plain path of a file an edit names and its text as it is now (None when it does not exist yet). The file is only read."""
     clean = plain_relative(rel)
-    if len(new_text) > EDIT_MAX_CHARS:
-        raise Refused(f"The new text is too large ({len(new_text):,} characters; the most is {EDIT_MAX_CHARS:,}).", policy=False)
     check_name(clean)
     path = check_inside(root, clean)
     before: str | None = None
@@ -335,6 +339,23 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
         if not os.path.isfile(path):
             raise Refused(f"'{clean}' is not a file.", policy=False)
         before = _file_text(path, clean)
+    return clean, before
+
+
+def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
+    """The diff from the file as it is to `new_text`, in the file's own line endings. A file that does not exist yet is a new file. Text that changes nothing, an empty new file, text over
+    `EDIT_MAX_CHARS` and a file that is not text are refused. The file is only read."""
+    if len(new_text) > EDIT_MAX_CHARS:
+        raise Refused(
+            f"The new text is too large ({len(new_text):,} characters; the most is {EDIT_MAX_CHARS:,}). For a larger file, change only the part you need with replace_text.", policy=False,
+        )
+    clean, before = _load(root, rel)
+    return _build(clean, before, new_text)
+
+
+def _build(clean: str, before: str | None, new_text: str) -> Proposal:
+    """The proposal that turns `before` (the file as it is, or None for a new file) into `new_text`: the file's own line endings and byte-order mark put back, nothing-to-propose refused,
+    and the diff and its counts made. `text` keeps the whole proposed text so that a later replacement can build on it."""
     after = new_text.replace("\r\n", "\n").replace("\r", "\n")
     if before is not None and "\r\n" in before:
         after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
@@ -350,7 +371,39 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
     body = rows[2:]
     added = sum(1 for r in body if r.startswith("+"))
     removed = sum(1 for r in body if r.startswith("-"))
-    return Proposal(clean, "".join(rows), added, removed, before is None)
+    return Proposal(clean, "".join(rows), added, removed, before is None, after)
+
+
+def replace_in(root: Path, rel: str, current: str | None, old: str, new: str) -> Proposal:
+    """Change PART of a file: replace `old` with `new`, where `old` must occur exactly once in the file as it stands. `current` is the text this run has already proposed for the file (so a second
+    replacement builds on the first), or None for the file on disk. The model writes and matches line feeds, as a read shows them; the file's own line endings and byte-order mark come back in
+    `_build`. A file of any size can be changed this way. Nothing is written: the result is a diff against the file on disk."""
+    clean, before = _load(root, rel)
+    if current is None and before is None:
+        raise Refused(f"'{clean}' does not exist yet: use propose_edit to create it.", policy=False)
+    base = current if current is not None else (before or "")
+    text = base.replace("\r\n", "\n").replace("\r", "\n")
+    if text.startswith(chr(0xFEFF)):
+        text = text[1:]  # the byte-order mark is not part of the text a read showed
+    needle = old.replace("\r\n", "\n").replace("\r", "\n")
+    replacement = new.replace("\r\n", "\n").replace("\r", "\n")
+    if not needle:
+        raise Refused("old_text is empty: give the exact text to replace.", policy=False)
+    if len(needle) > OLD_MAX_CHARS:
+        raise Refused(f"old_text is too long ({len(needle):,} characters; the most is {OLD_MAX_CHARS:,}). Replace a smaller piece.", policy=False)
+    if len(replacement) > EDIT_MAX_CHARS:
+        raise Refused(f"The replacement is too large ({len(replacement):,} characters; the most is {EDIT_MAX_CHARS:,}). Replace in smaller pieces.", policy=False)
+    found = text.count(needle)
+    if found == 0:
+        raise Refused(
+            f"old_text was not found in '{clean}' as it stands now (your earlier changes to it count). Copy it exactly from a read, with the same spaces and indentation.", policy=False,
+        )
+    if found > 1:
+        raise Refused(f"old_text occurs {found} times in '{clean}'. Include more of the lines around it, so that it occurs once.", policy=False)
+    result = text.replace(needle, replacement, 1)
+    if len(result) > AFTER_MAX_CHARS:
+        raise Refused(f"The file would be too large with this change ({len(result):,} characters; the most is {AFTER_MAX_CHARS:,}).", policy=False)
+    return _build(clean, before, result)
 
 
 def patch_text(proposals: Iterable[Proposal]) -> str:

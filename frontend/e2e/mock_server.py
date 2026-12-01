@@ -209,7 +209,7 @@ def conduct_action(prompt: str) -> Action:
     n = int(re.search(r"Step (\d+) of \d+", prompt).group(1))
 
     def act(action: str, path: str = "", text: str = "") -> Action:
-        return Action(action=action, path=path, first_line=0, last_line=0, text=text)
+        return Action(action=action, path=path, first_line=0, last_line=0, old_text="", text=text)
 
     if n == 1:
         return act("read_file", "api/routes.py")

@@ -24,8 +24,12 @@ PLAN = "# Task plan\nChange the command in cli.py. Repository: demo.\n"
 FILE = "".join(f"line {n}\n" for n in range(1, 41))
 
 
-def act(action: str, path: str = "", first: int = 0, last: int = 0, text: str = "") -> dict:
-    return {"action": action, "path": path, "first_line": first, "last_line": last, "text": text}
+def act(action: str, path: str = "", first: int = 0, last: int = 0, text: str = "", old: str = "") -> dict:
+    return {"action": action, "path": path, "first_line": first, "last_line": last, "old_text": old, "text": text}
+
+
+def replace(path: str, old: str, new: str) -> dict:
+    return act("replace_text", path, text=new, old=old)
 
 
 def read(path: str = "cli.py", first: int = 0, last: int = 0) -> dict:
@@ -116,6 +120,52 @@ def test_a_read_then_an_edit_then_finish_keeps_a_proposal_counts_reading_and_cha
     assert "Kept your proposal for cli.py" in script.prompts[2] and "line 3" in script.prompts[1]  # the model is shown what it read, and what became of its edit
     assert [len(s.steps) for s in saved] == [1, 2, 3]  # saved after every step
     assert tree(project) == before  # nothing in the folder changed
+
+
+def test_two_replacements_make_one_proposal_with_both_changes_and_change_nothing_on_disk(project):
+    before = tree(project)
+    script = Script(read("cli.py", 1, 8), replace("cli.py", "line 3\n", "line three\n"), replace("cli.py", "line 7\n", "line seven\n"), finish("Two small changes."))
+    ending, state, _ = go(project, script)
+    p = state.proposals["cli.py"]
+    assert ending.outcome == "finished" and (p["added"], p["removed"]) == (2, 2) and "line three" in p["text"] and "line seven" in p["text"] and "line 3\n" not in p["text"]
+    assert "Kept your change to cli.py" in script.prompts[2] and state.refusals == 0 and tree(project) == before
+
+
+def test_a_replacement_that_does_not_match_once_is_told_in_words_and_counts_as_no_refusal(project):
+    script = Script(replace("cli.py", "no such text", "x"), replace("cli.py", "line 1", "x"), finish())  # "line 1" is also the start of line 10 to 19
+    ending, state, _ = go(project, script)
+    assert ending.outcome == "finished" and state.refusals == 0 and state.proposals == {}
+    assert "not found" in script.prompts[1] and "times" in script.prompts[2]
+
+
+def test_a_big_file_is_edited_by_replacement_and_a_whole_rewrite_of_it_points_the_model_there(repo):
+    root = repo({"big.txt": "".join(f"line {n}\n" for n in range(1, 8001))})
+    ending, state, _ = go(root, Script(replace("big.txt", "line 4000\n", "line X\n"), finish()), allowed=("big.txt",))
+    assert ending.outcome == "finished" and list(state.proposals) == ["big.txt"] and state.proposals["big.txt"]["added"] == 1
+    script = Script(edit("big.txt", "y\n" * 40_000), finish())  # a whole new text of 80,000 characters
+    _, state, _ = go(root, script, allowed=("big.txt",))
+    assert state.proposals == {} and "replace_text" in script.prompts[1]
+
+
+def test_a_proposal_made_before_replace_text_existed_cannot_be_built_on_and_says_so(project):
+    old = RunState(proposals={"cli.py": {"path": "cli.py", "diff": "d", "added": 1, "removed": 1, "new": False}})  # no `text`: a run from slice AS
+    script = Script(replace("cli.py", "line 3\n", "x\n"), finish())
+    _, state, _ = go(project, script, old)
+    assert "before replace_text existed" in script.prompts[1] and state.proposals["cli.py"]["diff"] == "d"
+
+
+def test_the_proposed_text_across_a_run_is_bounded(project, monkeypatch):
+    monkeypatch.setattr(rn, "PROPOSED_MAX_CHARS", 200)
+    script = Script(replace("cli.py", "line 3\n", "x" * 10 + "\n"), finish())
+    ending, state, _ = go(project, script)
+    assert ending.outcome == "finished" and state.proposals == {} and "too much proposed text" in script.prompts[1]
+
+
+def test_two_replacements_that_differ_only_in_what_they_replace_are_not_the_same_action(project):
+    ending, _, _ = go(project, Script(replace("cli.py", "line 3\n", "a\n"), replace("cli.py", "line 4\n", "a\n"), finish()))
+    assert ending.outcome == "finished"
+    ending, _, _ = go(project, Script(replace("cli.py", "line 3\n", "a\n"), replace("cli.py", "line 3\n", "a\n"), finish()))
+    assert ending.outcome == "stopped_repeat"
 
 
 def test_a_listing_is_an_action_too(project):
@@ -399,7 +449,7 @@ def test_a_damaged_record_gives_an_empty_state_and_never_a_crash():
 def test_a_state_survives_being_saved_and_read_again():
     state = RunState(
         steps=[{"n": 1, "action": "read_file", "result": "r", "refused": False}], reading_tokens=5, model_tokens=9, model_basis="mixed", refusals=1, acked=["model"],
-        proposals={"a.py": {"path": "a.py", "diff": "d", "added": 1, "removed": 0, "new": False}}, answers=[{"at": "t", "question": "q", "answer": "a"}], pending_answer="a", summary="s",
+        proposals={"a.py": {"path": "a.py", "diff": "d", "added": 1, "removed": 0, "new": False, "text": "t"}}, answers=[{"at": "t", "question": "q", "answer": "a"}], pending_answer="a", summary="s",
     )
     assert RunState.from_json(json.loads(json.dumps(state.as_json()))) == state
 

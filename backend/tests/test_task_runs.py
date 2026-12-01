@@ -21,7 +21,7 @@ from skillforge.builder import BadRequest, SessionNotFound, WrongState
 from skillforge.builder.task_runs import MAX_MODEL_CAP, MIN_MODEL_CAP, default_cap
 from skillforge.conductor.actions import Action
 from skillforge.conductor.models import GapAsked, RuleSelection, TaskReading
-from skillforge.conductor.runner import MAX_STEPS, NOT_RUN
+from skillforge.conductor.runner import MAX_STEPS, NOT_RUN, RunState
 from skillforge.db import Database, ModelCall, PlanSession, TaskRun
 from skillforge.providers import ProviderError
 
@@ -244,6 +244,26 @@ def test_a_question_pauses_the_run_and_an_answer_resumes_it(make, root):
     assert "<person_answer>" in lab.brain.prompts[1] and "parse_config" in lab.brain.prompts[1]
     with pytest.raises(WrongState):  # it is not paused any more
         lab.runs.answer(view["id"], done["rev"], "again")
+
+
+def test_a_pause_that_moved_between_the_check_and_the_hand_over_is_not_resumed_twice(make, root):
+    """Two clicks together: both pass the first check, but only one can hand the run back to the background. The hand-over itself checks the state the person saw."""
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()
+    state = RunState.from_json(lab.row(view["id"]).state)
+    with pytest.raises(WrongState, match="another window"):
+        lab.runs._resume(view["id"], view["rev"] + 1, state, "local", "t")
+    assert lab.row(view["id"]).status == "paused" and len(lab.brain.prompts) == 1
+
+
+def test_every_pause_is_a_new_state_the_person_must_have_seen(make, root):
+    """After an answer the run is working (one revision), and the next pause is another: a window that only saw the working state cannot answer the second question."""
+    lab = Lab(make, root, ask("First?"), ask("Second?"), finish())
+    first = lab.start()
+    second = lab.runs.answer(first["id"], first["rev"], "one")
+    assert second["status"] == "paused" and second["pause"]["text"] == "Second?" and second["rev"] >= first["rev"] + 2
+    with pytest.raises(WrongState, match="another window"):
+        lab.runs.answer(first["id"], first["rev"] + 1, "two")  # the revision the run had while it was working
 
 
 def test_a_budget_at_80_percent_waits_for_the_person_and_stop_keeps_the_proposals(make, root):

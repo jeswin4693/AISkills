@@ -19,13 +19,16 @@ task-ab12cd34/                               the name is "task-" and the first 8
     files/token-plan.json                    the plan's token plan (DATA)
     files/suite.json                         the approval's fingerprint, the phases, and the SHA-256 of every other file
     scripts/token_plan.py                    a fixed script: prints the reading order, exits 2 at 80% of the budget
+    scripts/trace_chain.py                   (tiers 2 and 3 only, slice AR) a fixed script: checks that the requirements, design, tasks and test results the agent writes line up (docs/traceability.md)
   skills/task-ab12cd34-design/SKILL.md       one skill per phase after the plan (7 for tier 2)
   skills/task-ab12cd34-requirements/SKILL.md ...
 ```
 
+**Since slice AR** a suite with a requirements phase (tiers 2 and 3) also ships `scripts/trace_chain.py`, and its phase guides teach the exact format of the four chain files so that script can read them: [traceability.md](traceability.md). That changes the wording of four guides (requirements, design, tasks, test) and adds a line to the entry skill, so the token numbers below grew a little (see traceability.md for the measured ones).
+
 The phases are those of the plan's tier ([task-conductor.md](task-conductor.md)): tier 0 has 3 phase skills, tier 1 has 5, tier 2 has 7 and tier 3 has 10. The **Plan** phase has no skill: its file, `00-plan.md`, is the approved plan itself.
 
-A phase skill is short (**242 to 349 tokens**, measured across the four tiers; the entry skill 473 to 677; all the skills of a suite together about 1,300 tokens for tier 0, 2,000 for tier 1, 2,800 for tier 2 and 3,900 for tier 3) and says: what it reads, what it writes, when it is done (the plan's own table), what to do (a few imperative lines), the headings the file it writes must have, and whether to **stop and wait for the person's approval** before the next phase. Sample (tier 2, the design phase):
+A phase skill is short (**242 to 377 tokens**, measured across the four tiers after slice AR taught the file formats; the entry skill 473 to 825; all the skills of a suite together 1,329 tokens for tier 0, 2,035 for tier 1, 3,088 for tier 2 and 4,175 for tier 3; estimates at about 4 characters a token. Slice AP first measured 242 to 349, 473 to 677 and about 1,300, 2,000, 2,800 and 3,900) and says: what it reads, what it writes, when it is done (the plan's own table), what to do (a few imperative lines), the headings the file it writes must have, and whether to **stop and wait for the person's approval** before the next phase. Sample (tier 2, the design phase):
 
 ```
 ---

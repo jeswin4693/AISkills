@@ -86,8 +86,8 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
       <h3 className="text-base font-semibold">8. Run it (reads only)</h3>
       <p className="text-sm text-muted">
         A model works through this approved plan on your folder, one action at a time: read a file, list a folder, propose an edit, ask you a question, or finish. Code judges every action before it
-        happens. <strong>Nothing is changed</strong>: an edit is only kept as text you can read and download as a patch, and no test or command is run. It pauses and asks you when a budget is 80% used
-        and stops at 100%.
+        happens. <strong>Nothing is changed</strong>: an edit is only kept as text you can read and download as a patch, and no test or command is run. It pauses and asks you when a budget is 80% used. A
+        read that would pass the reading budget is refused, and the run stops when a budget is used up.
       </p>
 
       {previewError && (
@@ -107,7 +107,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
             <li>
               Repository: <span className="font-medium break-all">{preview.repo}</span>
             </li>
-            <li>Reading budget: {n(preview.reading_budget)} estimated tokens of file text (the plan&apos;s own budget).</li>
+            <li>Reading budget: {n(preview.reading_budget)} estimated tokens of project text, files and folder listings (the plan&apos;s own budget).</li>
             <li>
               Model tokens: up to {n(preview.max_model_tokens)} by default (you can set it between {n(preview.limits.min_model_tokens)} and {n(preview.limits.max_model_tokens)}). The model meter
               counts what the provider reports, or an estimate when it reports none, and says which.

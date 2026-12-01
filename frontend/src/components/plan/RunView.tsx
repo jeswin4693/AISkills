@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Field } from "@/components/SkillVersionPicker";
 import { api } from "@/lib/api";
-import { canRetry, downloadName, headline, meterLabel, meterTone, pauseActions, proposalLine, statusLabel, stepLine, type MeterTone } from "@/lib/taskRun";
+import { canRetry, downloadName, headline, meterLabel, meterTone, needsReload, pauseActions, proposalLine, statusLabel, stepLine, type MeterTone } from "@/lib/taskRun";
 import type { TaskRun, TaskRunStatus } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
@@ -38,6 +38,7 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [reload, setReload] = useState(false);
   const actions = pauseActions(run);
 
   /** One action at a time. What the person typed stays in the box while the request goes, and is cleared only if it is still what was sent. */
@@ -51,6 +52,7 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
       onAdopt(next);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      setReload(needsReload(err));
     } finally {
       setBusy(null);
     }
@@ -151,7 +153,19 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
 
       {error && (
         <Alert tone="bad" title="That could not be done" onDismiss={() => setError(null)}>
-          {error}
+          <span className="block">{error}</span>
+          {reload && (
+            <Button
+              className="mt-2"
+              onClick={() => {
+                setError(null);
+                setReload(false);
+                onCheck();
+              }}
+            >
+              Reload this run
+            </Button>
+          )}
         </Alert>
       )}
 

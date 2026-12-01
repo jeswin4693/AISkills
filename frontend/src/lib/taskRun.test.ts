@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { ApiError } from "./api";
 import {
-  CONSENT_LABEL, canRetry, canStart, capProblem, capValue, downloadName, headline, isFinal, meterLabel, meterTone, pauseActions, pollAfterRun, proposalLine, runLine, startBody, statusLabel,
-  stepLine,
+  CONSENT_LABEL, canRetry, canStart, capProblem, capValue, downloadName, headline, isFinal, meterLabel, meterTone, needsReload, pauseActions, pollAfterRun, proposalLine, runLine, startBody,
+  statusLabel, stepLine,
 } from "./taskRun";
 import type { TaskRun, TaskRunStatus, TaskRunStep } from "./types";
 
@@ -84,6 +85,13 @@ describe("a run that waits", () => {
   it("is final when done or stopped, and can be tried again only when it failed in a way trying again can fix", () => {
     expect([isFinal(run({ status: "done" })), isFinal(run({ status: "stopped" })), isFinal(run({ status: "paused" })), isFinal(run({ status: "failed" }))]).toEqual([true, true, false, false]);
     expect([canRetry(run({ status: "failed", retryable: true })), canRetry(run({ status: "failed", retryable: false })), canRetry(run({ status: "done", retryable: true }))]).toEqual([true, false, false]);
+  });
+});
+
+describe("a click that met a run that had moved", () => {
+  it("offers a reload for a 409 and for nothing else (found by the independent review: the page said to reload and gave no way to)", () => {
+    expect(needsReload(new ApiError(409, "This run was changed in another window. Reload it to see where it stands."))).toBe(true);
+    for (const other of [new ApiError(400, "x"), new ApiError(404, "x"), new ApiError(0, "x"), new Error("x"), "x", undefined]) expect(needsReload(other)).toBe(false);
   });
 });
 

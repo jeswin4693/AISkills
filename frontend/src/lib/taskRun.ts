@@ -1,3 +1,4 @@
+import { ApiError } from "./api";
 import { formatWhen, plural } from "./format";
 import type { TaskRun, TaskRunMeters, TaskRunProposal, TaskRunStart, TaskRunStatus, TaskRunStep, TaskRunSummary } from "./types";
 
@@ -74,6 +75,10 @@ export function pauseActions(run: Pick<TaskRun, "status" | "pause">): PauseActio
 export const pollAfterRun = (status: TaskRunStatus): number | null => (status === "working" ? 1500 : null);
 
 export const isFinal = (run: Pick<TaskRun, "status">): boolean => run.status === "done" || run.status === "stopped";
+
+/** A 409 means the run moved under the person (another window answered, the plan was reopened, the folder moved): the page then offers to reload it. Polling is off for a run that waits, so without
+ * this the person's only way to see the run as it stands was a full page reload. */
+export const needsReload = (err: unknown): boolean => err instanceof ApiError && err.status === 409;
 
 export const canRetry = (run: Pick<TaskRun, "status" | "retryable">): boolean => run.status === "failed" && run.retryable;
 

@@ -981,13 +981,26 @@ try {
     assert.ok(await start.isEnabled(), "with the folder and the consent a run can start");
     await shot(page, "35a-plan-run-start");
   });
-  await step("a run reads, proposes an edit and asks a question: it waits for the person, shows the diff as plain text, and the folder is untouched", async () => {
+  // Slice AT: a run that is WORKING can be stopped. The fake model takes about a second a step, so the button is there to press; whichever step the stop lands on, the run ends in the same words.
+  await step("a run that is working can be stopped: it ends at the next step, in words code wrote, and the folder is untouched", async () => {
+    await runBox().getByRole("button", { name: "Start the run" }).click();
+    const stop = runBox().getByRole("button", { name: "Stop after this step" });
+    await stop.waitFor({ timeout: 15000 });
+    await stop.click();
+    await runBox().getByText(/^You stopped the run\./).waitFor({ timeout: 30000 });
+    assert.equal(await runBox().getByRole("button", { name: /^Stop(ping)? after this step/ }).count(), 0, "a run that has ended has nothing left to stop");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "a stopped run changed nothing in the folder");
+    await shot(page, "35e-plan-run-stopped");
+  });
+  await step("a run reads, changes part of a file and asks a question: it waits for the person, shows the diff as plain text, and the folder is untouched", async () => {
+    await runBox().getByRole("checkbox").check(); // a consent is for one run: the stopped one used it
     await runBox().getByRole("button", { name: "Start the run" }).click();
     await runBox().getByText("Paused: the model asked a question that only you can answer.").waitFor({ timeout: 30000 });
     await runBox().getByLabel("Waiting for you").getByText("Should the tax also appear in the summary line?").waitFor(); // (the step's own result holds it too)
     const steps = runBox().getByRole("list", { name: "Steps" });
     await steps.getByText("1. Read api/routes.py").waitFor();
-    await steps.getByText("2. Propose an edit to api/routes.py").waitFor();
+    await steps.getByText("2. Change part of api/routes.py").waitFor();
+    await runBox().getByRole("meter", { name: "Size of the change" }).waitFor();
     await runBox().getByRole("meter", { name: "Reading budget" }).waitFor();
     await runBox().getByRole("meter", { name: "Model tokens" }).waitFor();
     const diff = runBox().getByLabel("Diff of api/routes.py");
@@ -1020,7 +1033,7 @@ try {
     assert.match(download.suggestedFilename(), /^task-run-[0-9a-f]{8}\.patch$/);
     const text = fs.readFileSync(await download.path(), "utf8");
     assert.ok(text.startsWith("diff --git a/api/routes.py b/api/routes.py\n--- a/api/routes.py\n+++ b/api/routes.py\n"), "it is a patch for the one file");
-    assert.ok(text.includes("+# <b>bold</b></pre>"), "it holds the proposed line");
+    assert.ok(text.includes("<b>bold</b></pre>"), "it holds the proposed line");
     assert.ok(!text.includes(scratch), "a patch holds relative paths, never the folder's");
     assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "downloading a patch changes nothing");
   });
@@ -1034,7 +1047,7 @@ try {
   });
   await step("a finished run can be deleted, and the plan stays approved", async () => {
     await runBox().getByRole("button", { name: "Delete this run" }).click();
-    await runBox().getByRole("list", { name: "Runs of this plan" }).waitFor({ state: "detached" });
+    await runBox().getByRole("list", { name: "Runs of this plan" }).getByText(/Finished · 5 steps/).waitFor({ state: "detached" }); // the stopped run is still listed
     assert.equal(await runBox().locator('[aria-label="The run"]').count(), 0, "the deleted run is gone from the page");
     await answers().getByText("Approved", { exact: true }).waitFor();
   });

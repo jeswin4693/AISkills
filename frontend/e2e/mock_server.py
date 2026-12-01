@@ -208,14 +208,13 @@ def conduct_action(prompt: str) -> Action:
     file the plan does not allow (code refuses it) and finish."""
     n = int(re.search(r"Step (\d+) of \d+", prompt).group(1))
 
-    def act(action: str, path: str = "", text: str = "") -> Action:
-        return Action(action=action, path=path, first_line=0, last_line=0, old_text="", text=text)
+    def act(action: str, path: str = "", text: str = "", old: str = "") -> Action:
+        return Action(action=action, path=path, first_line=0, last_line=0, old_text=old, text=text)
 
     if n == 1:
         return act("read_file", "api/routes.py")
-    if n == 2:
-        original = "\n".join(re.findall(r"^ *\d+ \| ?(.*)$", prompt, re.MULTILINE)) + "\n"  # the file as the history showed it
-        return act("propose_edit", "api/routes.py", "# <b>bold</b></pre><img src=x onerror=window.__pwned=1>\n" + original)
+    if n == 2:  # a change to PART of the file (slice AT), whose text holds markup
+        return act("replace_text", "api/routes.py", "return tax()  # <b>bold</b></pre><img src=x onerror=window.__pwned=1>", old="return tax()")
     if n == 3:
         return act("ask", text="Should the tax also appear in the summary line?")
     if n == 4:

@@ -85,7 +85,7 @@ def test_a_path_is_made_plain_and_relative():
     assert plain_relative("", folder=True) == "" and plain_relative(".", folder=True) == "" and plain_relative("src/", folder=True) == "src"
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "/etc/passwd", "C:\\x", "c:/x", "..\\x", "a/../../b", "../x", "a\x00b", "a\nb", "a" * 301, "src/a.py/"])
+@pytest.mark.parametrize("raw", ["", "   ", "/etc/passwd", "C:\\x", "c:/x", "..\\x", "a/../../b", "../x", "a\x00b", "a\nb", "a" * 301, "src/a.py/", "a/../b"])  # the last stays inside the folder: only the rule on the NAME stops it (the real-path check never sees an escape)
 def test_a_path_that_is_not_plain_is_refused(raw):
     with pytest.raises(Refused):
         plain_relative(raw)
@@ -122,6 +122,22 @@ def test_a_junction_to_outside_the_folder_is_refused(repo, tmp_path):
         pytest.skip("no junction on this system")
     with pytest.raises(Refused, match="link"):
         read_text(root, "jn/data.txt")
+
+
+def test_going_up_is_refused_with_its_own_words_so_the_model_knows_why(repo):
+    """`..` is also caught by the rule on names that end with a dot, so only the wording tells the two apart: the model is told what it did, not about a trailing dot."""
+    with pytest.raises(Refused, match="go up"):
+        plain_relative("a/../b")
+
+
+def test_a_real_path_that_lands_outside_the_folder_is_refused_even_when_no_part_is_a_link(repo, monkeypatch, tmp_path):
+    """A reparse point Python cannot see (a mount, a cloud-file placeholder) could still send a real path somewhere else, so the last check compares the REAL path with the folder's."""
+    root = repo({"a.py": "x\n"})
+    real = os.path.realpath
+    elsewhere = str(tmp_path / "elsewhere" / "a.py")
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: elsewhere if str(p).endswith("a.py") else real(p, *a, **k))
+    with pytest.raises(Refused, match="outside"):
+        check_inside(root, "a.py")
 
 
 def test_a_path_inside_the_folder_is_accepted_and_may_not_exist_yet(repo):

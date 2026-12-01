@@ -265,4 +265,5 @@ def test_the_log_script_leaves_only_its_log_and_survives_a_rotation_race(tmp_pat
 
 def test_hook_group_starts_python_in_isolated_mode_for_every_entry():
     for entry in CATALOGUE.values():
-        assert hook_group(entry)["hooks"][0]["args"][:2] == ["-I", entry.command_path]
+        needed = {o.key: ["task-ab12cd34"] for o in entry.options if o.required}  # the guard of a task suite cannot be written without its task
+        assert hook_group(entry, needed)["hooks"][0]["args"][:2] == ["-I", entry.command_path]

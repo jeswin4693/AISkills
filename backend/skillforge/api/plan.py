@@ -80,11 +80,12 @@ def plan_router() -> APIRouter:
     return r
 
 
-def _suite_of(request: Request, pid: str) -> Suite:
-    """The suite for a plan that is approved and intact (otherwise the service refuses in words). Made again every time: nothing is stored, and the bytes are the same."""
+def _suite_of(request: Request, pid: str, hooks: bool = False) -> Suite:
+    """The suite for a plan that is approved and intact (otherwise the service refuses in words). Made again every time: nothing is stored, and the bytes are the same.
+    `hooks` adds the enforcement hook (slice AQ): only when the request asks for it, because the hook runs on the person's machine."""
     plan, markdown, approval = get_builder(request.app).plans.suite_source(pid, user=user_id(request))
     try:
-        return build_suite(plan, markdown, approval)
+        return build_suite(plan, markdown, approval, hooks=hooks)
     except SuiteError as exc:
         raise BadRequest(str(exc)) from exc
 
@@ -128,18 +129,19 @@ def plans_router() -> APIRouter:
         return await run_in_threadpool(work)
 
     @r.get("/plans/{pid}/suite")
-    def suite_preview(pid: str, request: Request) -> dict:
+    def suite_preview(pid: str, request: Request, hooks: bool = False) -> dict:
         """The suite of an approved plan, to look at (slice AP, docs/suite.md): each file with its size and token estimate, the phases, and every check, those that ran and those that did not.
-        409 while the plan is not approved; 400 when its record changed after the approval. No model is asked, nothing is installed and nothing is stored."""
+        409 while the plan is not approved; 400 when its record changed after the approval. No model is asked, nothing is installed and nothing is stored.
+        `hooks=1` adds the enforcement hook (slice AQ, docs/enforcement.md): a guard of the file tools that runs on the machine where the suite is loaded."""
         _off(request)
-        suite = _suite_of(request, pid)
+        suite = _suite_of(request, pid, hooks)
         return describe(suite, check_suite(suite))
 
     @r.get("/plans/{pid}/suite.zip")
-    def suite_download(pid: str, request: Request) -> Response:
-        """The same suite as a zip. Not handed over when a check failed: the preview shows which."""
+    def suite_download(pid: str, request: Request, hooks: bool = False) -> Response:
+        """The same suite as a zip, with or without the hook as the preview was. Not handed over when a check failed: the preview shows which."""
         _off(request)
-        suite = _suite_of(request, pid)
+        suite = _suite_of(request, pid, hooks)
         failed = [c for c in check_suite(suite) if c.status == "failed"]
         if failed:
             raise BadRequest("The suite did not pass its checks, so it is not handed over: " + "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed))

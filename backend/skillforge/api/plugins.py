@@ -73,7 +73,7 @@ def plugins_router() -> APIRouter:
     @r.get("/hooks")
     def hooks() -> list[dict]:
         """The hooks a plugin may carry: the only ones. Each is a fixed script from SkillForge with typed options."""
-        return [_hook_view(entry) for entry in CATALOGUE.values()]
+        return [_hook_view(entry) for entry in CATALOGUE.values() if not entry.task_only]  # a task suite's guard needs data only that suite carries
 
     @r.post("/plugins/preview")
     def preview(body: PluginBody, request: Request) -> dict:

@@ -388,6 +388,8 @@ def compose_plugin(
                 raise PluginError(f"The hook '{ref.name}' has no version to choose: it comes from the catalogue.")
             try:
                 entry = get_entry(ref.name)
+                if entry.task_only:  # it reads data only the suite of an approved plan carries: alone it would stop every file change
+                    raise PluginError(f"The hook '{entry.id}' belongs to a task suite, made from an approved plan, and cannot be added to a plugin here.")
                 hook_group(entry, ref.options)  # refuses a bad option
             except CatalogueError as exc:
                 raise PluginError(str(exc)) from None

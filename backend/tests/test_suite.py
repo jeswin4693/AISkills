@@ -284,7 +284,7 @@ def test_suite_json_ties_the_suite_to_the_approval_and_to_every_other_file(root)
     plan = plan_for(root, 2)
     suite = suite_of(plan)
     doc = json.loads(text(suite, f"skills/{NAME}/files/suite.json"))
-    assert doc["format"] == 1 and doc["name"] == NAME
+    assert doc["format"] == 2 and doc["name"] == NAME  # 2 since slice AQ: suite.json also says which hooks the suite carries (`enforcement`)
     assert doc["approval"] == {"approved_at": "2026-11-30T10:00:00+00:00", "fingerprint": FINGERPRINT, "tier": 2}
     assert [p["id"] for p in doc["phases"]] == SKILLS[2] and all(p["skill"] == f"{NAME}-{p['id']}" for p in doc["phases"])
     others = {path: data for path, data in suite.files.items() if path != f"skills/{NAME}/files/suite.json"}

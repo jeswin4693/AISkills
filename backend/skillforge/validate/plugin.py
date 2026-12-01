@@ -440,8 +440,13 @@ def _group_problems(event: str, group: object, files: Mapping[str, bytes], found
         problems.append(f"'{entry.id}' has the matcher {str(group.get('matcher', ''))[:40]!r}, the catalogue's is {entry.matcher!r}")
     if "timeout" in hook and (type(hook["timeout"]) is not int or hook["timeout"] != entry.timeout):  # 10.0 and true are not the integer 10
         problems.append(f"'{entry.id}' has the timeout {str(hook.get('timeout'))[:10]}, the catalogue's is {entry.timeout}")
-    if parse_args(entry, hook.get("args")) is None:
+    options = parse_args(entry, hook.get("args"))
+    if options is None:
         problems.append(f"'{entry.id}' has arguments the catalogue does not write: {shown_command(hook)}")
+    elif entry.needs:  # a task suite's guard cannot work without its policy: alone it would stop every file change while that task is active
+        needed = entry.needs.replace("{task}", (options.get("task") or [""])[0])
+        if needed not in files:
+            problems.append(f"'{entry.id}' needs the policy {needed}, which this plugin does not carry, so it would stop every file change while that task is active")
     if not problems:
         found.append(entry.id)
     return problems

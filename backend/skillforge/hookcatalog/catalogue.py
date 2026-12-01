@@ -47,6 +47,7 @@ class Option:
     pattern: re.Pattern[str]
     max_items: int
     max_length: int
+    required: bool = False  # the hook cannot be written without a value (the guard of a task suite needs its task)
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,8 @@ class HookEntry:
     fixed_args: tuple[str, ...] = ()  # arguments every use gets, after the script's path
     revision: int = 1
     earlier: frozenset[str] = field(default_factory=frozenset)  # SHA-256 of earlier revisions of the script that a plugin may still carry
+    task_only: bool = False  # made only for the suite of an approved task plan, which carries the data it reads: the plugin composer never offers it (without its data it would stop every file change)
+    needs: str = ""  # a file the plugin must carry for the hook to work, with `{task}` standing for the value of the option `task`: the plugin check warns when it is not there
 
     @property
     def on_failure(self) -> str | None:
@@ -94,6 +97,7 @@ class HookEntry:
 # A file name or a pattern with * and ?: it cannot start with a dash (it could be read as a flag) and must hold a letter or a digit
 # (a pattern of only wildcards would block every file).
 _SECRET_PATTERN = re.compile(r"(?=.*[A-Za-z0-9])[A-Za-z0-9._*?][A-Za-z0-9._*?-]{0,59}")
+_TASK_PATTERN = re.compile(r"task-[0-9a-f]{8}")  # the one shape a task suite's name has (matched with fullmatch: `$` would also match before a trailing line break)
 
 CATALOGUE: dict[str, HookEntry] = {
     entry.id: entry
@@ -154,6 +158,30 @@ CATALOGUE: dict[str, HookEntry] = {
             sha256="66df152a16c7ff650c2c7fe0e0d583ba8780a0c2f66e3df6b5d8115f03498d84",
             powers=frozenset({"write_files"}),
         ),
+        HookEntry(
+            id="enforce-task-files",
+            title="Keep an approved task to its allowed files",
+            summary=(
+                "While an approved task plan is being carried out in a project (its folder .skillforge/tasks/<task>/ exists), stops Claude's file tools (Write, Edit, "
+                "NotebookEdit) from changing a file that is not on the plan's allowed list, and from writing a phase's file before the files of the earlier phases exist. "
+                "It judges the file's real path against a list the plugin carries. It does not see shell commands (`sed -i`, `echo > f`, `rm`), other tools or a program Claude starts."
+            ),
+            event="PreToolUse",
+            matcher="Write|Edit|NotebookEdit",
+            effect="blocks",
+            sees="the name of the tool and the path of the file it is about to change",
+            timeout=10,
+            script="enforce_task_files.py",
+            sha256="735b1779aa28dbe4f8b50adb1458fe190633fd12d198a333fc126d4a5d59ae3d",
+            options=(
+                Option(
+                    key="task", label="The task", flag="--task", pattern=_TASK_PATTERN, max_items=1, max_length=13, required=True,
+                    help="The name of the task suite (task- and 8 lower-case hexadecimal characters). The suite writes it; nobody types it.",
+                ),
+            ),
+            task_only=True,
+            needs="skills/{task}/files/task-policy.json",
+        ),
     )
 }
 
@@ -179,6 +207,8 @@ def _clean(options: Mapping[str, Sequence[str]] | None, entry: HookEntry) -> dic
             raise CatalogueError(f"The option '{key}' of '{entry.id}' must be a list of text values.")
         if len(values) > option.max_items:
             raise CatalogueError(f"The option '{key}' of '{entry.id}' may hold at most {option.max_items} values.")
+        if option.required and not values:
+            raise CatalogueError(f"The hook '{entry.id}' needs the option '{key}'.")
         for value in values:
             if not isinstance(value, str) or len(value) > option.max_length or not option.pattern.fullmatch(value):
                 shown = value[:30] if isinstance(value, str) else type(value).__name__

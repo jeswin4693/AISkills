@@ -24,7 +24,7 @@ from pathlib import Path
 STOP_AT_PERCENT = 80  # the plan's own stop trigger: "the reading budget is 80% used or exceeded"
 DEFAULT_PLAN = Path(__file__).resolve().parent.parent / "files" / "token-plan.json"
 MAX_PATH = 200
-_SEGMENT = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9_.@+-]+"  # one part of a path: plain characters, and never "." or ".." as a whole part, wherever it stands
+_SEGMENT = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9_.@+-]*[A-Za-z0-9_@+-]"  # one part of a path: plain characters, never "." or ".." as a whole part, and never ending in a dot (Windows drops it: another file)
 _PLAIN_PATH = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT})*")  # matched with fullmatch: `$` would also match before a trailing line break
 _PLAIN_SYMBOL = re.compile(r"[A-Za-z0-9_.$:@-]{1,100}")
 _PLAIN_LINES = re.compile(r"[0-9]{1,9}(?:-[0-9]{1,9})?")

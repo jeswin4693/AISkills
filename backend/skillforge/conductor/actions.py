@@ -1,0 +1,341 @@
+"""The rules the runner judges every action by (slice AS, Task Conductor step C5; docs/runner.md).
+
+A model answers one structured `Action` at a time. This module is what CODE decides about each one, before anything happens: which path an action may name, what may be read, what may be
+edited, and the diff that keeps an edit without applying it. Nothing here asks a model anything and nothing here ever writes to the person's folder: `make_proposal` reads the file and
+makes text, `patch_text` joins that text.
+
+A rule that says no does it with a `Refused`, whose message is written for the model that will be told it (and for the person who reads the run). A path that cannot be checked is refused too:
+the rules fail closed. They are a safety net and not a guarantee. A secret in a file with an ordinary name can still be read, and the page says so before a run starts.
+
+The two worst mistakes of the earlier slices were exactly these paths: one that escapes through a junction, and a long Windows path the check could not see. So every existing part of a path is
+tested for being a link, every operating-system error is a refusal, and a name that Windows would quietly change (a trailing dot, a colon, a device name) is refused before it is looked at.
+"""
+
+from __future__ import annotations
+
+import difflib
+import os
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from .tokens import estimate_tokens
+
+READ_LINES = 400  # lines one read shows at most
+READ_CHARS = 16_000  # characters one read shows at most
+LIST_MAX = 200  # names one listing shows at most
+FILE_MAX_BYTES = 1_000_000  # a larger file is not read
+EDIT_MAX_CHARS = 60_000  # the most text one proposed edit may hold
+MAX_PROPOSALS = 20  # files one run may propose an edit to
+MAX_PATH = 300  # characters of a path the model may name
+NAME_SHOWN = 120  # a longer file name is not shown in a listing
+
+# Folders of the tool, of installed packages and of keys: never read, never listed.
+SKIPPED_DIRS = frozenset({".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", ".next"})
+_ENV_SAFE = frozenset({"example", "sample", "template", "dist"})  # `.env.example` holds no secret by design
+_DATA_EXTENSIONS = frozenset({"json", "yml", "yaml", "toml", "txt", "ini", "cfg", "conf", "env", "properties", "xml", "csv"})
+_KEY_FILE = re.compile(r"(?i)^(\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|.*\.(pem|key|p12|pfx|jks|keystore|ppk))$")
+_PRIVATE_KEY = re.compile(r"(?i)^id_(rsa|dsa|ecdsa|ed25519)")
+_SECRETISH = re.compile(r"(?i)^(credentials?|secrets?)(\.(.*))?$")
+_RESERVED = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"LPT{n}" for n in range(1, 10))})  # a Windows device, not a file
+
+
+class Refused(Exception):
+    """An action the rules do not allow. The message is what the model is told, in words."""
+
+
+class Action(BaseModel):
+    """One step of the runner. Every field is required (the providers use strict schemas): a field the action does not use is an empty string or 0."""
+
+    action: Literal["read_file", "list_folder", "propose_edit", "ask", "finish"] = Field(
+        description="read_file: show a file or some lines of it. list_folder: show the names in a folder. propose_edit: keep new text for one allowed file as a diff for the person (nothing is changed). "
+        "ask: pause and ask the person a question. finish: end the run with a summary."
+    )
+    path: str = Field(description="For read_file, list_folder and propose_edit: a path inside the project folder, written relative to it, like src/app.py. Otherwise an empty string.")
+    first_line: int = Field(description="For read_file: the first line to show, counting from 1; 0 means the start. Otherwise 0.")
+    last_line: int = Field(description="For read_file: the last line to show; 0 means as far as one read shows. Otherwise 0.")
+    text: str = Field(description="For propose_edit: the WHOLE new text of the file. For ask: the question. For finish: a short summary of what was found and proposed. Otherwise an empty string.")
+
+
+# ---- a path -----------------------------------------------------------------------------------------------------------------------------------
+
+
+def plain_relative(raw: str, *, folder: bool = False) -> str:
+    """A path inside the project folder in one plain form (`/` between parts, no `.`, no empty part). Anything else is refused: an absolute path, a drive, `..`, a control character, a
+    name Windows would change or treat as a device. With `folder`, an empty path means the project folder itself."""
+    if not isinstance(raw, str):
+        raise Refused("A path must be text.")
+    text = raw.strip()
+    if not text.isprintable():
+        raise Refused("A path may not hold a line break or another control character.")
+    if len(text) > MAX_PATH:
+        raise Refused(f"A path may be at most {MAX_PATH} characters.")
+    text = text.replace("\\", "/")
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
+        raise Refused("Give a path inside the project folder, written relative to it (for example src/app.py), not an absolute path.")
+    if text.endswith("/") and not folder:
+        raise Refused("That is a folder path. Name a file.")
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    for p in parts:
+        if p == "..":
+            raise Refused("A path may not go up with '..'.")
+        if ":" in p:
+            raise Refused("A name may not hold ':'.")
+        if p.endswith((".", " ")):
+            raise Refused("A name may not end with a dot or a space.")
+        if p.split(".")[0].upper() in _RESERVED:
+            raise Refused(f"'{p}' is the name of a device on some systems, not a file.")
+    if not parts and not folder:
+        raise Refused("Name a file.")
+    return "/".join(parts)
+
+
+def _is_link(path: str) -> bool:
+    junction = getattr(os.path, "isjunction", None)  # Python 3.12 and later
+    return os.path.islink(path) or bool(junction and junction(path))
+
+
+def _within(child: str, parent: str) -> bool:
+    c, p = os.path.normcase(child), os.path.normcase(parent)
+    try:
+        return os.path.commonpath([c, p]) == p
+    except ValueError:  # another drive
+        return False
+
+
+def check_inside(root: Path, rel: str) -> Path:
+    """The path of `rel` inside `root`, if it really is inside: no existing part of it is a link or a junction, and its real path stays in the folder. The file may not exist yet (an edit
+    can name a new one). Any error from the operating system is a refusal, never a crash and never a pass."""
+    parts = rel.split("/") if rel else []
+    try:
+        base = os.path.realpath(root)
+        walked = base
+        for part in parts:
+            walked = os.path.join(walked, part)
+            if not os.path.lexists(walked):
+                break  # nothing deeper exists, so nothing deeper can be a link
+            if _is_link(walked):
+                raise Refused(f"'{rel}' goes through a link (a shortcut to somewhere else). Links are never followed.")
+        target = os.path.realpath(os.path.join(base, *parts)) if parts else base
+    except (OSError, ValueError) as exc:
+        raise Refused("That path could not be checked, so it was not used.") from exc
+    if not _within(target, base):
+        raise Refused("That path is outside the project folder.")
+    return Path(base, *parts)
+
+
+def check_name(rel: str) -> None:
+    """Refuse the folders of the tool and of installed packages, and a file whose name says it holds a key or a secret. A safety net: a secret in an ordinarily named file is not caught."""
+    parts = rel.split("/")
+    for part in parts:
+        if part.lower() in SKIPPED_DIRS:
+            raise Refused(f"'{part}' is a folder of the tool or of installed packages or keys, not of the project's own code, so it is not used.")
+    name = parts[-1]
+    low = name.lower()
+    secret = False
+    if low == ".env" or low.startswith(".env."):
+        secret = low.rsplit(".", 1)[-1] not in _ENV_SAFE
+    elif _KEY_FILE.match(name) or (_PRIVATE_KEY.match(name) and not low.endswith(".pub")):
+        secret = True
+    elif m := _SECRETISH.match(name):
+        extension = (m.group(3) or "").lower()
+        secret = extension == "" or extension in _DATA_EXTENSIONS
+    if secret:
+        raise Refused(f"'{name}' looks like a file that holds a key or a secret, so it is not read and not edited.")
+
+
+# ---- reading -----------------------------------------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Shown:
+    """What one read showed: the numbered lines, the range, the file's length in lines, whether more was left, and the estimated tokens of the text."""
+
+    text: str
+    first: int
+    last: int
+    total: int
+    cut: bool
+    tokens: int
+
+
+def _file_text(path: Path, rel: str) -> str:
+    """The text of a file, or a refusal in words: too large, binary, not UTF-8, unreadable."""
+    try:
+        size = os.stat(path).st_size
+        if size > FILE_MAX_BYTES:
+            raise Refused(f"'{rel}' is too large to read ({size:,} bytes; the most is {FILE_MAX_BYTES:,}).")
+        with open(path, "rb") as handle:
+            data = handle.read(FILE_MAX_BYTES + 1)
+    except OSError as exc:
+        raise Refused(f"'{rel}' could not be read.") from exc
+    if b"\x00" in data[:8192]:
+        raise Refused(f"'{rel}' is a binary file, not text.")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise Refused(f"'{rel}' is not UTF-8 text.") from exc
+
+
+def _lines(text: str) -> list[str]:
+    """The lines of a text as an editor or git counts them: split at a line feed only, and a carriage return left of it is part of the line break."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
+def _existing_file(root: Path, rel: str) -> tuple[str, Path]:
+    clean = plain_relative(rel)
+    check_name(clean)
+    path = check_inside(root, clean)
+    if not os.path.lexists(path):
+        raise Refused(f"No such file: '{clean}'.")
+    if not os.path.isfile(path):
+        raise Refused(f"'{clean}' is a folder, not a file. Use list_folder to see what it holds.")
+    return clean, path
+
+
+def read_text(root: Path, rel: str, first: int = 0, last: int = 0) -> Shown:
+    """Numbered lines of a file, `first` to `last` counting from 1 (0 means the start, and as far as one read shows). At most `READ_LINES` lines and `READ_CHARS` characters; `cut` says
+    there was more in the range that was asked for."""
+    clean, path = _existing_file(root, rel)
+    lines = _lines(_file_text(path, clean))
+    total = len(lines)
+    start = first if first > 0 else 1
+    if total and start > total:
+        raise Refused(f"'{clean}' has only {total} lines.")
+    want_end = min(last if last > 0 else total, total)
+    end = min(want_end, start + READ_LINES - 1)
+    rows: list[str] = []
+    size = 0
+    for number in range(start, end + 1):
+        row = f"{number:>5} | {lines[number - 1]}"
+        if len(row) > READ_CHARS:
+            row = row[:READ_CHARS] + "…"
+        if rows and size + len(row) + 1 > READ_CHARS:
+            break  # at least one line is always shown
+        rows.append(row)
+        size += len(row) + 1
+    shown_last = start + len(rows) - 1 if rows else 0
+    text = "\n".join(rows)
+    return Shown(text, start if rows else 0, shown_last, total, shown_last < want_end, estimate_tokens(text))
+
+
+def list_folder(root: Path, rel: str) -> str:
+    """The names in a folder, one a line, folders first and ending with `/`. Names that are never read, links, and names a model should not be shown (a line break, a control character, very long)
+    are left out; the last of those is counted. At most `LIST_MAX` names, then how many more there were."""
+    clean = plain_relative(rel, folder=True)
+    if clean:
+        check_name(clean)
+    path = check_inside(root, clean)
+    if not os.path.isdir(path):
+        raise Refused(f"No such folder: '{clean or '.'}'.")
+    try:
+        entries = list(os.scandir(path))
+    except OSError as exc:
+        raise Refused("That folder could not be read.") from exc
+    shown: list[tuple[bool, str]] = []
+    hidden = 0
+    for entry in entries:
+        try:
+            if entry.is_symlink() or bool(getattr(entry, "is_junction", lambda: False)()):
+                continue
+            is_dir = entry.is_dir(follow_symlinks=False)
+        except OSError:
+            continue
+        if not entry.name.isprintable() or len(entry.name) > NAME_SHOWN:
+            hidden += 1
+            continue
+        try:
+            check_name(entry.name)
+        except Refused:
+            continue
+        shown.append((not is_dir, entry.name + ("/" if is_dir else "")))
+    names = [name for _, name in sorted(shown, key=lambda item: (item[0], item[1].lower()))]
+    out = names[:LIST_MAX]
+    if len(names) > LIST_MAX:
+        out.append(f"... {len(names) - LIST_MAX} more")
+    if hidden:
+        out.append(f"({hidden} name(s) not shown: they hold a control character or are very long)")
+    return "\n".join(out)
+
+
+# ---- an edit ------------------------------------------------------------------------------------------------------------------------------------
+
+
+def check_edit(root: Path, rel: str, allowed: Sequence[str]) -> str:
+    """The plain path of an edit the plan allows. It must be one of `allowed` exactly: the list the plan's rules show and the hook enforces, compared with no case folding. A plan that names no
+    file allows no edit. A listed secret or a listed path through a link is refused anyway."""
+    clean = plain_relative(rel)
+    if not allowed:
+        raise Refused("The approved plan names no file the work may change, so no edit is allowed. If the plan should allow one, the person has to reopen it.")
+    if clean not in frozenset(allowed):
+        raise Refused(f"'{clean}' is not one of the {len(allowed)} files the plan allows changing (they are listed in <allowed_files>).")
+    check_name(clean)
+    check_inside(root, clean)
+    return clean
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """An edit kept as a diff and never applied. `diff` starts at its `---` line and holds three lines of context, which are lines of the file."""
+
+    path: str
+    diff: str
+    added: int
+    removed: int
+    new: bool
+
+    def as_dict(self) -> dict:
+        return {"path": self.path, "diff": self.diff, "added": self.added, "removed": self.removed, "new": self.new}
+
+
+def _keep_ends(text: str) -> list[str]:
+    return re.findall(r"[^\n]*\n|[^\n]+", text)  # git's lines: split at a line feed only
+
+
+def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
+    """The diff from the file as it is to `new_text`, in the file's own line endings. A file that does not exist yet is a new file. Text that changes nothing, an empty new file, text over
+    `EDIT_MAX_CHARS` and a file that is not text are refused. The file is only read."""
+    clean = plain_relative(rel)
+    if len(new_text) > EDIT_MAX_CHARS:
+        raise Refused(f"The new text is too large ({len(new_text):,} characters; the most is {EDIT_MAX_CHARS:,}).")
+    check_name(clean)
+    path = check_inside(root, clean)
+    before: str | None = None
+    if os.path.lexists(path):
+        if not os.path.isfile(path):
+            raise Refused(f"'{clean}' is not a file.")
+        before = _file_text(path, clean)
+    after = new_text.replace("\r\n", "\n").replace("\r", "\n")
+    if before is not None and "\r\n" in before:
+        after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
+    if before is None and after == "":
+        raise Refused("An empty new file is not proposed.")
+    if after == before:
+        raise Refused(f"The new text is identical to '{clean}' as it is, so there is nothing to propose.")
+    rows: list[str] = []
+    for line in difflib.unified_diff(_keep_ends(before or ""), _keep_ends(after), "/dev/null" if before is None else f"a/{clean}", f"b/{clean}", n=3):
+        rows.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+    body = rows[2:]
+    added = sum(1 for r in body if r.startswith("+"))
+    removed = sum(1 for r in body if r.startswith("-"))
+    return Proposal(clean, "".join(rows), added, removed, before is None)
+
+
+def patch_text(proposals: Iterable[Proposal]) -> str:
+    """All the diffs as one patch file in path order, for `git apply` or `patch -p1`."""
+    out: list[str] = []
+    for p in sorted(proposals, key=lambda p: p.path):
+        out.append(f"diff --git a/{p.path} b/{p.path}\n")
+        if p.new:
+            out.append("new file mode 100644\n")
+        out.append(p.diff)
+    return "".join(out)

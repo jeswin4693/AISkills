@@ -23,6 +23,7 @@ class Task(StrEnum):
     GUIDE = "guide"  # the guide: parts and journeys read out of a README and docs (every quote is then checked by code)
     CODE = "code"  # helper scripts (later: MCP tool bodies, hook scripts)
     ACT = "act"  # eval replies
+    CONDUCT = "conduct"  # the runner (slice AS): one structured action at a time on a real folder, judged by code
 
 
 TIER_OF: dict[Task, Tier] = {
@@ -33,4 +34,5 @@ TIER_OF: dict[Task, Tier] = {
     Task.GUIDE: Tier.DESIGN,
     Task.CODE: Tier.CODE,
     Task.ACT: Tier.ACTOR,
+    Task.CONDUCT: Tier.CODE,
 }

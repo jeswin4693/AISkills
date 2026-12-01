@@ -64,6 +64,18 @@ def test_the_action_has_five_kinds_and_every_field_is_required():
     assert set(schema["properties"]["action"]["enum"]) == {"read_file", "list_folder", "propose_edit", "ask", "finish"}
 
 
+def test_only_an_action_that_tries_to_go_where_the_rules_forbid_is_a_policy_refusal(repo):
+    root = repo({"a.py": "x\n", ".env": "K=V\n"})
+    for do in (lambda: read_text(root, "../x"), lambda: read_text(root, ".env"), lambda: check_edit(root, "a.py", ["b.py"]), lambda: check_edit(root, "a.py", []), lambda: read_text(root, "C:\\x")):
+        with pytest.raises(Refused) as caught:
+            do()
+        assert caught.value.policy is True
+    for do in (lambda: read_text(root, "nope.py"), lambda: read_text(root, "a.py", 9), lambda: list_folder(root, "a.py"), lambda: make_proposal(root, "a.py", "x\n"), lambda: read_text(root, "")):
+        with pytest.raises(Refused) as caught:
+            do()
+        assert caught.value.policy is False
+
+
 # ---- a path -------------------------------------------------------------------------------------------------------------------------------------
 
 

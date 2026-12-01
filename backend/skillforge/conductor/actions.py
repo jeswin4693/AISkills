@@ -45,7 +45,14 @@ _RESERVED = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1,
 
 
 class Refused(Exception):
-    """An action the rules do not allow. The message is what the model is told, in words."""
+    """An action the rules do not allow, or one that could not be done. The message is what the model is told, in words.
+
+    `policy` says which: True when the action tried to go where the rules do not let it (outside the folder, through a link, to a secret, to a file the plan does not allow); False for a plain
+    failure (no such file, a line past the end, a file that is not text). Only the first kind counts toward the three refusals that stop a run: three typos in a file name should not."""
+
+    def __init__(self, message: str, *, policy: bool = True) -> None:
+        super().__init__(message)
+        self.policy = policy
 
 
 class Action(BaseModel):
@@ -68,17 +75,17 @@ def plain_relative(raw: str, *, folder: bool = False) -> str:
     """A path inside the project folder in one plain form (`/` between parts, no `.`, no empty part). Anything else is refused: an absolute path, a drive, `..`, a control character, a
     name Windows would change or treat as a device. With `folder`, an empty path means the project folder itself."""
     if not isinstance(raw, str):
-        raise Refused("A path must be text.")
+        raise Refused("A path must be text.", policy=False)
     text = raw.strip()
     if not text.isprintable():
-        raise Refused("A path may not hold a line break or another control character.")
+        raise Refused("A path may not hold a line break or another control character.", policy=False)
     if len(text) > MAX_PATH:
-        raise Refused(f"A path may be at most {MAX_PATH} characters.")
+        raise Refused(f"A path may be at most {MAX_PATH} characters.", policy=False)
     text = text.replace("\\", "/")
     if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
         raise Refused("Give a path inside the project folder, written relative to it (for example src/app.py), not an absolute path.")
     if text.endswith("/") and not folder:
-        raise Refused("That is a folder path. Name a file.")
+        raise Refused("That is a folder path. Name a file.", policy=False)
     parts = [p for p in text.split("/") if p not in ("", ".")]
     for p in parts:
         if p == "..":
@@ -90,7 +97,7 @@ def plain_relative(raw: str, *, folder: bool = False) -> str:
         if p.split(".")[0].upper() in _RESERVED:
             raise Refused(f"'{p}' is the name of a device on some systems, not a file.")
     if not parts and not folder:
-        raise Refused("Name a file.")
+        raise Refused("Name a file.", policy=False)
     return "/".join(parts)
 
 
@@ -122,7 +129,7 @@ def check_inside(root: Path, rel: str) -> Path:
                 raise Refused(f"'{rel}' goes through a link (a shortcut to somewhere else). Links are never followed.")
         target = os.path.realpath(os.path.join(base, *parts)) if parts else base
     except (OSError, ValueError) as exc:
-        raise Refused("That path could not be checked, so it was not used.") from exc
+        raise Refused("That path could not be checked, so it was not used.", policy=False) from exc
     if not _within(target, base):
         raise Refused("That path is outside the project folder.")
     return Path(base, *parts)
@@ -168,17 +175,17 @@ def _file_text(path: Path, rel: str) -> str:
     try:
         size = os.stat(path).st_size
         if size > FILE_MAX_BYTES:
-            raise Refused(f"'{rel}' is too large to read ({size:,} bytes; the most is {FILE_MAX_BYTES:,}).")
+            raise Refused(f"'{rel}' is too large to read ({size:,} bytes; the most is {FILE_MAX_BYTES:,}).", policy=False)
         with open(path, "rb") as handle:
             data = handle.read(FILE_MAX_BYTES + 1)
     except OSError as exc:
-        raise Refused(f"'{rel}' could not be read.") from exc
+        raise Refused(f"'{rel}' could not be read.", policy=False) from exc
     if b"\x00" in data[:8192]:
-        raise Refused(f"'{rel}' is a binary file, not text.")
+        raise Refused(f"'{rel}' is a binary file, not text.", policy=False)
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError as exc:
-        raise Refused(f"'{rel}' is not UTF-8 text.") from exc
+        raise Refused(f"'{rel}' is not UTF-8 text.", policy=False) from exc
 
 
 def _lines(text: str) -> list[str]:
@@ -196,9 +203,9 @@ def _existing_file(root: Path, rel: str) -> tuple[str, Path]:
     check_name(clean)
     path = check_inside(root, clean)
     if not os.path.lexists(path):
-        raise Refused(f"No such file: '{clean}'.")
+        raise Refused(f"No such file: '{clean}'.", policy=False)
     if not os.path.isfile(path):
-        raise Refused(f"'{clean}' is a folder, not a file. Use list_folder to see what it holds.")
+        raise Refused(f"'{clean}' is a folder, not a file. Use list_folder to see what it holds.", policy=False)
     return clean, path
 
 
@@ -210,7 +217,7 @@ def read_text(root: Path, rel: str, first: int = 0, last: int = 0) -> Shown:
     total = len(lines)
     start = first if first > 0 else 1
     if total and start > total:
-        raise Refused(f"'{clean}' has only {total} lines.")
+        raise Refused(f"'{clean}' has only {total} lines.", policy=False)
     want_end = min(last if last > 0 else total, total)
     end = min(want_end, start + READ_LINES - 1)
     rows: list[str] = []
@@ -236,11 +243,11 @@ def list_folder(root: Path, rel: str) -> str:
         check_name(clean)
     path = check_inside(root, clean)
     if not os.path.isdir(path):
-        raise Refused(f"No such folder: '{clean or '.'}'.")
+        raise Refused(f"No such folder: '{clean or '.'}'.", policy=False)
     try:
         entries = list(os.scandir(path))
     except OSError as exc:
-        raise Refused("That folder could not be read.") from exc
+        raise Refused("That folder could not be read.", policy=False) from exc
     shown: list[tuple[bool, str]] = []
     hidden = 0
     for entry in entries:
@@ -306,21 +313,21 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
     `EDIT_MAX_CHARS` and a file that is not text are refused. The file is only read."""
     clean = plain_relative(rel)
     if len(new_text) > EDIT_MAX_CHARS:
-        raise Refused(f"The new text is too large ({len(new_text):,} characters; the most is {EDIT_MAX_CHARS:,}).")
+        raise Refused(f"The new text is too large ({len(new_text):,} characters; the most is {EDIT_MAX_CHARS:,}).", policy=False)
     check_name(clean)
     path = check_inside(root, clean)
     before: str | None = None
     if os.path.lexists(path):
         if not os.path.isfile(path):
-            raise Refused(f"'{clean}' is not a file.")
+            raise Refused(f"'{clean}' is not a file.", policy=False)
         before = _file_text(path, clean)
     after = new_text.replace("\r\n", "\n").replace("\r", "\n")
     if before is not None and "\r\n" in before:
         after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
     if before is None and after == "":
-        raise Refused("An empty new file is not proposed.")
+        raise Refused("An empty new file is not proposed.", policy=False)
     if after == before:
-        raise Refused(f"The new text is identical to '{clean}' as it is, so there is nothing to propose.")
+        raise Refused(f"The new text is identical to '{clean}' as it is, so there is nothing to propose.", policy=False)
     rows: list[str] = []
     for line in difflib.unified_diff(_keep_ends(before or ""), _keep_ends(after), "/dev/null" if before is None else f"a/{clean}", f"b/{clean}", n=3):
         rows.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")

@@ -1569,3 +1569,99 @@ export interface QualityReport {
   not_run: { what: string; why: string }[];
   limits: string[];
 }
+
+// ---- a run of an approved plan (slice AS, docs/runner.md): read-only, every edit kept as a diff and never applied ----
+
+export type TaskRunStatus = "working" | "paused" | "done" | "stopped" | "failed";
+
+export interface TaskRunMeters {
+  /** Estimated tokens of file text shown to the model, against the plan's own reading budget. */
+  reading: { used: number; budget: number; percent: number };
+  /** Tokens the model's provider reported for this run's calls (or an estimate: `basis` says which), against the limit. */
+  model: { used: number; cap: number; percent: number; basis: "" | "reported" | "estimated" | "mixed" };
+}
+
+/** What a paused run waits for: an answer to the model's question, or a decision about a budget that is 80% used. */
+export interface TaskRunPause {
+  kind: "question" | "budget";
+  meter: string;
+  text: string;
+}
+
+export interface TaskRunStep {
+  n: number;
+  action: string;
+  path: string;
+  first_line: number;
+  last_line: number;
+  /** The start of what the step returned (file text is cut short). Text written by the project or the model: shown as plain text only. */
+  result: string;
+  refused: boolean;
+  tokens: number;
+  shown_tokens: number;
+}
+
+export interface TaskRunProposal {
+  path: string;
+  /** A unified diff with three lines of context from the file. Never applied by anything here. */
+  diff: string;
+  added: number;
+  removed: number;
+  new: boolean;
+}
+
+export interface TaskRunSummary {
+  id: string;
+  plan_id: string;
+  status: TaskRunStatus;
+  /** The code the verdict is written from: finished, stopped_budget, stopped_steps, stopped_refusals, stopped_repeat, stopped_by_person, failed, waiting_question, waiting_budget, or empty while working. */
+  outcome: string;
+  /** Written by code from the outcome. It never says a run was right or safe. */
+  verdict: string;
+  rev: number;
+  repo: string;
+  task: string;
+  tier: number;
+  created_at: string;
+  updated_at: string;
+  meters: TaskRunMeters;
+  pause: TaskRunPause | null;
+  error: string;
+  retryable: boolean;
+  /** What the model said when it finished: the model's own words. */
+  summary: string;
+  proposed: number;
+  step_count: number;
+}
+
+export interface TaskRun extends TaskRunSummary {
+  steps: TaskRunStep[];
+  proposals: TaskRunProposal[];
+  answers: { at: string; question: string; answer: string }[];
+  refusals: number;
+  not_run: string[];
+  limits: { max_steps: number; max_refusals: number; max_proposals: number; warn_percent: number };
+}
+
+/** What a run of an approved plan would use and send, before anything is sent. */
+export interface TaskRunPreview {
+  plan_id: string;
+  repo: string;
+  tier: number;
+  reading_budget: number;
+  max_model_tokens: number;
+  allowed: string[];
+  allowed_count: number;
+  left_out: number;
+  limits: { min_model_tokens: number; max_model_tokens: number; max_steps: number; max_refusals: number; max_proposals: number; warn_percent: number };
+  sends: string;
+  refuses: string[];
+  not_run: string[];
+}
+
+export interface TaskRunStart {
+  plan_id: string;
+  repo: string;
+  max_model_tokens: number | null;
+  confirm_contents_sent: boolean;
+}

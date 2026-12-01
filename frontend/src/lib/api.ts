@@ -4,6 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
+import type { TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -196,6 +197,26 @@ export const api = {
   /** Make the plan again from the same request and the answers saved so far, as a NEW kept plan (the earlier one is not touched). Same options as making a plan, never a task. */
   replanPlan: (id: string, body: ReplanRequest) => post<PlanSessionView>(`/api/plans/${encodeURIComponent(id)}/replan`, body),
   deletePlan: async (id: string) => json<{ deleted: boolean }>(await send(`/api/plans/${encodeURIComponent(id)}`, { method: "DELETE" })),
+
+  // ---- a run of an approved plan (slice AS): read-only, every edit kept as a diff and never applied; the hosted version refuses all of these ----
+  /** What a run would use and send, before anything is sent. No model is asked and no folder is read. */
+  taskRunPreview: (plan: string) => get<TaskRunPreview>(`/api/task-runs/preview?plan=${encodeURIComponent(plan)}`),
+  /** Begin a run: the model is asked in the background, so poll it. 409 and 400 carry the reason in words (the plan is not approved, the folder is not the plan's repository). */
+  startTaskRun: (body: TaskRunStart) => post<TaskRun>("/api/task-runs", body),
+  taskRuns: (plan: string) => get<TaskRunSummary[]>(`/api/task-runs?plan=${encodeURIComponent(plan)}`),
+  taskRun: (id: string) => get<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}`),
+  /** Answer the model's question; `rev` is the state the person saw (409 if it moved, or if the plan was reopened or the folder moved). */
+  answerTaskRun: (id: string, rev: number, text: string) => post<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}/answer`, { rev, text }),
+  continueTaskRun: (id: string, rev: number) => post<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}/continue`, { rev }),
+  stopTaskRun: (id: string, rev: number) => post<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}/stop`, { rev }),
+  retryTaskRun: (id: string) => post<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}/retry`, {}),
+  /** The proposed edits as a patch file, fetched here so a refusal is an error the page can show and never a tab replaced by the server's JSON. */
+  async taskRunPatch(id: string): Promise<Blob> {
+    const res = await send(`/api/task-runs/${encodeURIComponent(id)}/patch`);
+    if (!res.ok) await json(res); // throws the server's own words
+    return res.blob();
+  },
+  deleteTaskRun: async (id: string) => json<{ deleted: boolean }>(await send(`/api/task-runs/${encodeURIComponent(id)}`, { method: "DELETE" })),
   startSuggest: (path: string, focus: string | undefined, withIdeas: boolean) =>
     post<SuggestRun>("/api/suggestions", { path, focus: focus || null, with_ideas: withIdeas }),
   suggestRun: (id: string) => get<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}`),

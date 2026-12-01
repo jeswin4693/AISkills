@@ -11,6 +11,7 @@ import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { KeptPlans } from "./KeptPlans";
 import { PlanAnswers } from "./PlanAnswers";
+import { PlanRun } from "./PlanRun";
 import { PlanSuite } from "./PlanSuite";
 import { PlanView } from "./PlanView";
 
@@ -314,6 +315,7 @@ export function PlanPage() {
               <Card className="space-y-6 p-5">
                 <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} />
                 {view.status === "approved" && view.approval && <PlanSuite key={`${view.id}:${view.approval.fingerprint}`} planId={view.id} />}
+                {view.status === "approved" && view.approval && <PlanRun key={`run:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} />}
               </Card>
             </>
           )}

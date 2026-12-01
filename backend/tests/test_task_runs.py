@@ -478,6 +478,16 @@ def test_a_restart_clears_a_stop_that_was_asked_and_a_retry_goes_on(make, root):
     assert lab.runs.retry(view["id"])["status"] == "done"  # the stop that was asked before the restart did not silently cancel the retry
 
 
+def test_a_retry_never_inherits_a_stop_that_was_asked_before(make, root):
+    """Every real path to a retry has already cleared the flag (the failure itself, a restart), so this is the guard for a stale one: a retry that inherited it would cancel itself at once."""
+    lab = Lab(make, root, read("src/util.py", 1, 1), ProviderError("down", kind="auth"), finish("Went on."))
+    failed = lab.start()
+    assert failed["status"] == "failed"
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == failed["id"]).values(stop_requested=True))
+    assert lab.runs.retry(failed["id"])["status"] == "done"
+
+
 def test_a_working_run_cannot_be_deleted_and_the_words_say_to_stop_it_first(make, root):
     lab = Lab(make, root, finish())
     with lab.env.db.session() as s:

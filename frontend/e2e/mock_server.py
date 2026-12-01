@@ -28,6 +28,7 @@ from skillforge.api import create_app
 from skillforge.build.models import Extraction, IOField, SkillDraft, SkillTest, Slot, Step
 from skillforge.canary.runner import Step as ScanStep
 from skillforge.canary.scenarios import Tasks
+from skillforge.conductor.actions import Action
 from skillforge.conductor.models import AssumptionMade, GapAsked, Quoted, RuleSelection, TaskReading
 from skillforge.canary.world import ToolCall
 from skillforge.builder import Builder, JobRunner
@@ -201,8 +202,31 @@ def task_reading() -> TaskReading:
     )
 
 
+def conduct_action(prompt: str) -> Action:
+    """One action of a run of the approved plan (the Task Plan page's section 8, slice AS). A script keyed on the step the run is at, which the model reads from <budget> as a real model would:
+    read api/routes.py; propose an edit to it whose text holds markup, so the page can be seen to show a diff as plain text; ask a question (the run pauses); then, once it is answered, try a
+    file the plan does not allow (code refuses it) and finish."""
+    n = int(re.search(r"Step (\d+) of \d+", prompt).group(1))
+
+    def act(action: str, path: str = "", text: str = "") -> Action:
+        return Action(action=action, path=path, first_line=0, last_line=0, text=text)
+
+    if n == 1:
+        return act("read_file", "api/routes.py")
+    if n == 2:
+        original = "\n".join(re.findall(r"^ *\d+ \| ?(.*)$", prompt, re.MULTILINE)) + "\n"  # the file as the history showed it
+        return act("propose_edit", "api/routes.py", "# <b>bold</b></pre><img src=x onerror=window.__pwned=1>\n" + original)
+    if n == 3:
+        return act("ask", text="Should the tax also appear in the summary line?")
+    if n == 4:
+        return act("propose_edit", "docs/unlisted.md", "text\n")
+    return act("finish", text="Proposed one edit to api/routes.py.")
+
+
 def respond(schema, prompt, system):
     time.sleep(DELAY)
+    if schema is Action:  # one action of a run of an approved plan
+        return conduct_action(prompt)
     if schema is TaskReading:  # the Task Plan page: what the request contains
         return task_reading()
     if schema is RuleSelection:  # ... and which of the repository's rules apply (the browser test's repository has none, so it is rarely asked)

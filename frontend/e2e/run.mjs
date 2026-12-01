@@ -964,10 +964,85 @@ try {
     assert.ok(overflow <= 1, `the suite with the hook makes the page scroll sideways by ${overflow}px`);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+  // Slice AS (Task Conductor step C5, first part): the approved plan can be RUN, read-only. The fake model (mock_server.py, conduct_action) reads api/routes.py, proposes an edit to it whose text
+  // holds markup, asks one question, tries a file the plan does not allow, and finishes. The folder must be exactly as it was at the end.
+  const runBox = () => page.getByRole("region", { name: "Run the plan" });
+  const routesFile = path.join(mapDir, "api", "routes.py");
+  const routesBefore = fs.readFileSync(routesFile, "utf8");
+  await step("an approved plan can be run: the page says what leaves the computer first, offers the folder, and Start waits for the consent", async () => {
+    await runBox().getByRole("heading", { name: "8. Run it (reads only)" }).waitFor();
+    await runBox().getByText("File text leaves this computer", { exact: true }).waitFor(); // the alert's title (its text says it again, in a sentence)
+    await runBox().getByRole("list", { name: "What a run would use" }).waitFor();
+    const start = runBox().getByRole("button", { name: "Start the run" });
+    assert.ok(await start.isDisabled(), "a run must not start before the consent is ticked");
+    await runBox().getByText("Tick the box above: nothing is sent until you do.").waitFor();
+    assert.equal(await runBox().getByLabel("Folder or GitHub link the plan was made for").inputValue(), mapDir, "the folder the plan was made from is offered");
+    await runBox().getByRole("checkbox").check();
+    assert.ok(await start.isEnabled(), "with the folder and the consent a run can start");
+    await shot(page, "35a-plan-run-start");
+  });
+  await step("a run reads, proposes an edit and asks a question: it waits for the person, shows the diff as plain text, and the folder is untouched", async () => {
+    await runBox().getByRole("button", { name: "Start the run" }).click();
+    await runBox().getByText("Paused: the model asked a question that only you can answer.").waitFor({ timeout: 30000 });
+    await runBox().getByLabel("Waiting for you").getByText("Should the tax also appear in the summary line?").waitFor(); // (the step's own result holds it too)
+    const steps = runBox().getByRole("list", { name: "Steps" });
+    await steps.getByText("1. Read api/routes.py").waitFor();
+    await steps.getByText("2. Propose an edit to api/routes.py").waitFor();
+    await runBox().getByRole("meter", { name: "Reading budget" }).waitFor();
+    await runBox().getByRole("meter", { name: "Model tokens" }).waitFor();
+    const diff = runBox().getByLabel("Diff of api/routes.py");
+    assert.ok((await diff.innerText()).includes("# <b>bold</b></pre><img src=x onerror=window.__pwned=1>"), "the diff shows the model's text as characters");
+    assert.equal(await diff.locator("b, img").count(), 0, "a diff must never be rendered as markup");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, "a script in a model's text must never run");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "a run changes nothing in the folder");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a run must not show the folder's path");
+    await shot(page, "35b-plan-run-question");
+  });
+  await step("answering resumes the run: a file the plan does not allow is refused by code, and the run ends in words code wrote, never calling anything right", async () => {
+    await runBox().getByLabel("Your answer (kept in your own words)").fill("No, leave the summary line alone.");
+    await runBox().getByRole("button", { name: "Answer and go on" }).click();
+    const verdict = runBox().getByText(/^The model said it was finished, with 1 file with a proposed edit\./);
+    await verdict.waitFor({ timeout: 30000 });
+    const said = await verdict.innerText();
+    assert.ok(said.includes("Nothing was applied and no test was run"), "the verdict says what was not done");
+    assert.ok(!/\b(safe|correct|right|verified)\b/i.test(said), "a run is never called safe or right");
+    await runBox().getByRole("list", { name: "Steps" }).getByText("4. Propose an edit to docs/unlisted.md (refused)").waitFor();
+    await runBox().getByText("Proposed edits (1)").waitFor();
+    await runBox().getByText("Proposed one edit to api/routes.py.").waitFor();
+    await runBox().getByRole("list", { name: "Your answers" }).getByText("You said: No, leave the summary line alone.").waitFor();
+    await runBox().getByRole("list", { name: "What did not run" }).getByText(/No test was run, and no command\./).waitFor();
+    await runBox().getByRole("list", { name: "Runs of this plan" }).getByText(/Finished · 5 steps · 1 file with a proposed edit$/).waitFor();
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the run is over and the folder is still untouched");
+    await shot(page, "35c-plan-run-done");
+  });
+  await step("the proposed edit downloads as a patch file, and the folder is still untouched", async () => {
+    const [download] = await Promise.all([page.waitForEvent("download"), runBox().getByRole("button", { name: "Download .patch" }).click()]);
+    assert.match(download.suggestedFilename(), /^task-run-[0-9a-f]{8}\.patch$/);
+    const text = fs.readFileSync(await download.path(), "utf8");
+    assert.ok(text.startsWith("diff --git a/api/routes.py b/api/routes.py\n--- a/api/routes.py\n+++ b/api/routes.py\n"), "it is a patch for the one file");
+    assert.ok(text.includes("+# <b>bold</b></pre>"), "it holds the proposed line");
+    assert.ok(!text.includes(scratch), "a patch holds relative paths, never the folder's");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "downloading a patch changes nothing");
+  });
+  await step("the run never makes the page scroll sideways at phone width", async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the run makes the page scroll sideways by ${overflow}px`);
+    await shot(page, "35d-plan-run-phone");
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+  await step("a finished run can be deleted, and the plan stays approved", async () => {
+    await runBox().getByRole("button", { name: "Delete this run" }).click();
+    await runBox().getByRole("list", { name: "Runs of this plan" }).waitFor({ state: "detached" });
+    assert.equal(await runBox().locator('[aria-label="The run"]').count(), 0, "the deleted run is gone from the page");
+    await answers().getByText("Approved", { exact: true }).waitFor();
+  });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
     await answers().getByRole("button", { name: "Reopen to change" }).click();
     await answers().getByText("Not approved yet", { exact: true }).waitFor();
     assert.equal(await suiteBox().count(), 0, "a plan that is not approved has no suite: reopening takes it away");
+    assert.equal(await runBox().count(), 0, "a plan that is not approved cannot be run: reopening takes the section away");
     assert.equal(await answers().getByLabel(BLOCKING_Q).inputValue(), ANSWER_TEXT, "reopening must keep the answers");
     await answers().getByText("History of this plan").click();
     for (const line of [/· Plan made$/, /· Answers saved$/, /· Approved$/, /· Approval withdrawn \(reopened\)$/]) await answers().getByText(line).waitFor();

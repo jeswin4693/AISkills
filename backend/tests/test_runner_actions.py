@@ -7,6 +7,7 @@ is one the runner depends on to keep its promise that nothing in the person's fo
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from skillforge.conductor.actions import (
     list_folder,
     make_proposal,
     patch_text,
+    Unchanged,
     plain_relative,
     read_text,
     replace_in,
@@ -502,6 +504,68 @@ def test_a_patch_of_two_replacements_applies_with_git_apply(tmp_path):
     applied = subprocess.run([*git, "apply", str(patch)], capture_output=True, text=True)
     assert applied.returncode == 0, applied.stderr
     assert (work / "a.py").read_bytes() == b"a = 10\nb = 2\nc = 3\nd = 40\n"
+
+
+# ---- the independent review's findings on slice AT ---------------------------------------------------------------------------------------------
+
+
+def test_matches_that_overlap_count_as_many_and_are_refused(repo):
+    """Found by the review: `str.count` does not count overlapping matches, so `aa` in `aaa` was 'once' and the first was replaced without a word."""
+    root = repo({"a.py": "if a:\n    }\n    }\n    }\nend\n", "b.txt": "aaa\n"})
+    with pytest.raises(Refused, match="2 times"):
+        replace_in(root, "a.py", None, "    }\n    }\n", "X\n")  # lines 2-3 and lines 3-4
+    with pytest.raises(Refused, match="2 times"):
+        replace_in(root, "b.txt", None, "aa", "b")
+    (root / "c.txt").write_bytes(b"x\n\n\n\ny\n")  # three blank lines: "\n\n\n" matches at two positions
+    with pytest.raises(Refused, match="times"):
+        replace_in(root, "c.txt", None, "\n\n\n", "\n")
+
+
+def test_a_replacement_in_a_file_with_mixed_line_endings_changes_one_line_and_leaves_every_other_ending(repo):
+    """Found by the review: the whole file was turned into LF and then every line into CRLF, so one changed line became 100 (and the size meter agreed)."""
+    root = repo({"seed.txt": "s\n"})
+    (root / "mixed.txt").write_bytes(b"".join(f"line {n}".encode() + (b"\r\n" if n == 7 else b"\n") for n in range(1, 101)))  # one CRLF line among LF lines
+    p = replace_in(root, "mixed.txt", None, "line 50\n", "fifty\n")
+    assert (p.added, p.removed) == (1, 1) and p.text.count("\r\n") == 1 and "fifty\n" in p.text
+    q = replace_in(root, "mixed.txt", None, "line 7\n", "seven\n")  # the match spans the one CRLF
+    assert (q.added, q.removed) == (1, 1) and "seven\r\n" in q.text  # the replacement takes the ending of the line it replaces
+    (root / "mostly_crlf.txt").write_bytes(b"".join(f"row {n}".encode() + (b"\n" if n in (3, 4, 5) else b"\r\n") for n in range(1, 101)))
+    r = replace_in(root, "mostly_crlf.txt", None, "row 50\r\n".replace("\r\n", "\n"), "fifty\n")
+    assert (r.added, r.removed) == (1, 1) and len(re.findall(r"(?<!\r)\n", r.text)) == 3 and "fifty\r\n" in r.text
+
+
+def test_a_bare_carriage_return_in_an_unrelated_line_is_left_alone(repo):
+    root = repo({"seed.txt": "s\n"})
+    (root / "cr.txt").write_bytes(b"a = 'x\ry'\nb = 2\nc = 3\n")
+    p = replace_in(root, "cr.txt", None, "c = 3\n", "c = 30\n")
+    assert (p.added, p.removed) == (1, 1) and p.text.startswith("a = 'x\ry'\n")
+
+
+def test_a_file_too_big_to_change_says_so_and_is_not_blamed_on_the_change(repo):
+    """Found by the review: a 600,000-character file was refused with 'the file would be too large with this change', as if the change had grown it."""
+    root = repo({"seed.txt": "s\n"})
+    (root / "big2.txt").write_bytes(b"MARK\n" + b"a\n" * 299_998)  # 599,999 bytes
+    with pytest.raises(Refused, match="too large to change"):
+        replace_in(root, "big2.txt", None, "MARK\n", "x\n")
+
+
+def test_a_change_that_puts_the_file_back_is_unchanged_not_identical_to_something_the_model_cannot_see(repo):
+    root = repo({"a.py": "a = 1\nb = 2\n"})
+    first = replace_in(root, "a.py", None, "a = 1", "a = 10")
+    with pytest.raises(Unchanged) as caught:
+        replace_in(root, "a.py", first.text, "a = 10", "a = 1", first.base)  # back to the file as it is on disk
+    assert caught.value.policy is False and isinstance(caught.value, Refused)
+
+
+def test_a_change_is_not_built_on_a_proposal_when_the_file_has_changed_on_disk_since(repo):
+    """Found by the review: after the person edited the file, a second replacement was still built on the old proposal and its diff undid the person's edit."""
+    root = repo({"a.py": "a = 1\nb = 2\nc = 3\n"})
+    first = replace_in(root, "a.py", None, "a = 1", "a = 10")
+    assert len(first.base) == 16
+    (root / "a.py").write_bytes(b"a = 1\nb = 2\nc = 3\nd = 4\n")  # the person adds a line meanwhile
+    with pytest.raises(Refused, match="changed on disk"):
+        replace_in(root, "a.py", first.text, "b = 2", "b = 20", first.base)
+    assert replace_in(root, "a.py", None, "b = 2", "b = 20").text.count("d = 4") == 1  # from the file as it is now, it works
 
 
 def test_a_byte_order_mark_is_not_shown_and_not_lost_by_an_edit(repo):

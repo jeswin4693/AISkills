@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections.abc import Callable
 
 import pytest
 
@@ -55,10 +56,14 @@ class Script:
         self.items = list(items)
         self.prompts: list[str] = []
         self.systems: list[str] = []
+        self.on_call: dict[int, Callable[[], None]] = {}  # something to do while the model is being asked for call number N, counting from 0 (a person editing a file, say)
 
     def __call__(self, schema, prompt, system):
         self.prompts.append(prompt)
         self.systems.append(system)
+        hook = self.on_call.get(len(self.prompts) - 1)
+        if hook is not None:
+            hook()
         assert self.items, "the script ran out: the run asked for more steps than the test planned"
         return self.items.pop(0)
 
@@ -229,9 +234,56 @@ def test_a_change_that_would_pass_the_limit_is_refused_in_words_and_a_smaller_on
     assert "over the 6" in script.prompts[2] and "Propose a smaller change" in script.prompts[2] and state.proposals["cli.py"]["added"] + state.proposals["cli.py"]["removed"] == 4
 
 
-def test_a_change_that_uses_the_limit_exactly_stops_the_run_and_keeps_it(project):
-    ending, state, _ = go(project, Script(replace("cli.py", "line 3\n", "three\n"), finish()), changed=2)
-    assert (ending.status, ending.outcome) == ("stopped", "stopped_budget") and list(state.proposals) == ["cli.py"]
+def test_a_change_that_uses_the_limit_exactly_pauses_the_run_once_and_the_model_can_still_say_what_it_did(project):
+    """Found by the review: reaching the limit used to end the run at once, before the model could write its summary. Nothing more can be proposed (it is refused), but it can finish."""
+    ending, state, _ = go(project, Script(replace("cli.py", "line 3\n", "three\n"), finish("Done.")), changed=2)
+    assert (ending.status, ending.outcome, ending.pause["meter"]) == ("paused", "waiting_budget", "change") and list(state.proposals) == ["cli.py"]
+    state.acked.append("change")
+    script = Script(replace("cli.py", "line 5\n", "five\n"), finish("Done with what fits."))
+    ending, state, _ = go(project, script, state, changed=2)
+    assert ending.outcome == "finished" and state.summary == "Done with what fits." and state.steps[-2]["refused"] is True  # a second change was refused, and the run ended in the model's own words
+
+
+def test_the_model_is_shown_the_size_of_the_change_and_its_limit(project):
+    script = Script(replace("cli.py", "line 3\n", "three\n"), finish())
+    go(project, script, changed=10)
+    assert "Size of the change: 0 of 10 lines" in script.prompts[0] and "Size of the change: 2 of 10 lines" in script.prompts[1]
+
+
+def test_a_change_that_puts_the_file_back_withdraws_the_proposal_and_says_so(project):
+    """Found by the review: there was no way to withdraw a proposal, and putting the file back was refused as 'identical', while the first proposal stayed kept and counted."""
+    script = Script(replace("cli.py", "line 3\n", "three\n"), replace("cli.py", "three\n", "line 3\n"), finish())
+    ending, state, _ = go(project, script)
+    assert (ending.outcome, state.proposals) == ("finished", {}) and "withdrawn" in script.prompts[2] and state.refusals == 0
+    ending, state, _ = go(project, Script(replace("cli.py", "line 3\n", "line 3\n"), finish()))  # nothing proposed before: this is still a plain refusal
+    assert state.proposals == {} and state.steps[0]["refused"] is True
+
+
+def test_a_change_is_not_built_on_a_proposal_when_the_person_changed_the_file_in_between(project):
+    script = Script(replace("cli.py", "line 3\n", "three\n"), replace("cli.py", "line 4\n", "four\n"), finish())
+
+    def person_edits() -> None:
+        with open(project / "cli.py", "ab") as handle:
+            handle.write(b"added by the person\n")
+
+    script.on_call[1] = person_edits  # while the second change is being asked for
+    ending, state, _ = go(project, script)
+    assert ending.outcome == "finished" and state.steps[1]["refused"] is True and "changed on disk" in script.prompts[2] and state.refusals == 0
+    assert state.proposals == {} and "dropped" in script.prompts[2]  # the proposal was made from a file that is not there any more: a patch of it would undo the person's line
+
+
+def test_a_stop_check_that_fails_does_not_end_the_run(project):
+    def broken() -> bool:
+        raise RuntimeError("the database was busy")
+
+    ending, _, _ = go(project, Script(read("cli.py", 1, 2), finish()), stop=broken)
+    assert ending.outcome == "finished"  # the check is for the person's convenience: a failed look is not a reason to lose the run
+
+
+def test_a_replacement_over_overlapping_text_is_refused_in_words_and_counts_as_no_refusal(project):
+    script = Script(replace("cli.py", "line 1", "x"), finish())  # "line 1" is the start of line 1 and of lines 10 to 19
+    _, state, _ = go(project, script)
+    assert state.refusals == 0 and "times" in script.prompts[1]
 
 
 def test_the_meters_say_how_much_may_still_change(project):
@@ -520,7 +572,7 @@ def test_a_damaged_record_gives_an_empty_state_and_never_a_crash():
 def test_a_state_survives_being_saved_and_read_again():
     state = RunState(
         steps=[{"n": 1, "action": "read_file", "result": "r", "refused": False}], reading_tokens=5, model_tokens=9, model_basis="mixed", refusals=1, acked=["model"],
-        proposals={"a.py": {"path": "a.py", "diff": "d", "added": 1, "removed": 0, "new": False, "text": "t"}}, answers=[{"at": "t", "question": "q", "answer": "a"}], pending_answer="a", summary="s",
+        proposals={"a.py": {"path": "a.py", "diff": "d", "added": 1, "removed": 0, "new": False, "text": "t", "base": "b"}}, answers=[{"at": "t", "question": "q", "answer": "a"}], pending_answer="a", summary="s",
     )
     assert RunState.from_json(json.loads(json.dumps(state.as_json()))) == state
 

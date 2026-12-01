@@ -29,7 +29,7 @@ function Meter({ label, percent, text }: { label: string; percent: number; text:
 }
 
 /**
- * A run of an approved plan as it stands (slice AS): what it says about itself in words made by code, the two budgets, what it waits for, every step, and every edit it proposed as a diff.
+ * A run of an approved plan as it stands (slice AS): what it says about itself in words made by code, the three budgets (reading, model tokens, the size of the change), what it waits for, every step, and every edit it proposed as a diff.
  * Everything the model or the project wrote (a step's result, a diff, a question, a summary, a path) is shown as plain text and never as markup. The page never says a run was right or safe:
  * nothing was applied and no test was run, and the list at the end says so.
  */
@@ -119,7 +119,7 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
           <Button busy={busy === "stop"} disabled={stopping === "stopping" || busy !== null} onClick={() => void act("stop", () => api.stopTaskRun(run.id, run.rev))}>
             {stopping === "stopping" ? "Stopping after this step…" : "Stop after this step"}
           </Button>
-          <p className="text-xs text-muted">The model call that is going on cannot be taken back, but nothing it asks for is carried out. What was proposed so far is kept.</p>
+          <p className="text-xs text-muted">The run ends at the next step. The model call that is going on cannot be taken back, and what it asks for is not carried out unless it had already begun. What was proposed so far is kept.</p>
         </div>
       )}
 

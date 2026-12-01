@@ -87,7 +87,7 @@ def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
     }
     if full:
         view["steps"] = [{k: v for k, v in step.items() if k != "key"} for step in state.steps]
-        view["proposals"] = [{k: v for k, v in state.proposals[path].items() if k != "text"} for path in sorted(state.proposals)]  # the proposed text stays in the row: it can be big
+        view["proposals"] = [{k: v for k, v in state.proposals[path].items() if k not in ("text", "base")} for path in sorted(state.proposals)]  # the proposed text stays in the row: it can be big
         view["answers"] = state.answers
         view["refusals"] = state.refusals
         view["not_run"] = list(NOT_RUN)
@@ -276,8 +276,13 @@ class TaskRuns:
             status = self._row(s, rid, user).status
         if status == "working":
             with self.db.session() as s:
-                s.execute(update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "working", TaskRun.user_id == user).values(stop_requested=True, updated_at=_stamp()))
-            return self.get(rid, user)
+                asked = s.execute(
+                    update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "working", TaskRun.user_id == user).values(stop_requested=True, updated_at=_stamp())
+                ).rowcount == 1
+            if asked:
+                return self.get(rid, user)
+            with self.db.session() as s:  # the run changed under us (it paused or ended between the look and the update): look again and stop it the way its new state needs (found by the review)
+                status = self._row(s, rid, user).status
         if status != "paused":
             raise WrongState("This run is not going or waiting, so there is nothing to stop.")
         self._waiting(rid, rev, user, None)
@@ -325,14 +330,18 @@ class TaskRuns:
             return bool(s.execute(select(TaskRun.stop_requested).where(TaskRun.id == rid)).scalar_one_or_none())
 
     def _settle(self, rid: str, state: RunState, ending: Ending) -> None:
-        status, outcome, pause = {"paused": "paused", "finished": "done", "stopped": "stopped"}[ending.status], ending.outcome, ending.pause
+        status = {"paused": "paused", "finished": "done", "stopped": "stopped"}[ending.status]
+        values: dict[str, Any] = {
+            "status": status, "outcome": ending.outcome, "state": state.as_json(), "pause": ending.pause, "error": "", "retryable": False, "updated_at": _stamp(), "stop_requested": False,
+        }
         with self.db.session() as s:
-            asked = bool(s.execute(select(TaskRun.stop_requested).where(TaskRun.id == rid)).scalar_one_or_none())
-            if ending.status == "paused" and asked:  # a stop that came just as the run paused wins: the person asked for the run to end, not to wait
-                status, outcome, pause = "stopped", "stopped_by_person", None
-            values: dict[str, Any] = {"status": status, "outcome": outcome, "state": state.as_json(), "pause": pause, "error": "", "retryable": False, "updated_at": _stamp(), "stop_requested": False}
             if status == "paused":
-                values["rev"] = TaskRun.rev + 1  # a new pause is a new state for the person to have seen
+                # ONE statement that pauses the run only if no stop has been asked: a stop that lands between a separate look and a separate update would be lost (found by the review).
+                pausing = {**values, "rev": TaskRun.rev + 1}  # a new pause is a new state for the person to have seen
+                if s.execute(update(TaskRun).where(TaskRun.id == rid, TaskRun.stop_requested.is_(False)).values(**pausing)).rowcount == 1:
+                    return
+                # a stop was asked, so it wins: the person asked for the run to end, not to wait
+                values.update(status="stopped", outcome="stopped_by_person", pause=None)
             s.execute(update(TaskRun).where(TaskRun.id == rid).values(**values))
 
     def _fail(self, rid: str, message: str, retryable: bool) -> None:

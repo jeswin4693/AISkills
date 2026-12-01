@@ -24,7 +24,7 @@ from typing import Any
 from ..ai.tasks import Task
 from ..providers.base import LLMProvider, ProviderError
 from ..providers.retry import generate_with_retry
-from .actions import MAX_PROPOSALS, PROPOSED_MAX_CHARS, Action, Refused, check_edit, list_folder, make_proposal, plain_relative, read_text, replace_in
+from .actions import MAX_PROPOSALS, PROPOSED_MAX_CHARS, Action, Refused, Stale, Unchanged, check_edit, list_folder, make_proposal, plain_relative, read_text, replace_in
 from .tokens import estimate_tokens
 
 log = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ SYSTEM = (
     "- propose_edit: path of a file listed in <allowed_files>, and text = the WHOLE new text of the file. A file that does not exist yet may be proposed if it is listed. Nothing is written: "
     "your text is kept as a diff. Use it for a small file or a new one.\n"
     "- replace_text: path of a file listed in <allowed_files>, old_text = the exact text to replace (copied from a read: the same spaces and indentation; it must occur EXACTLY ONCE in the file as it "
-    "stands now, counting your earlier changes to it), and text = what to put there (empty to delete it). It works for a file of any size, so prefer it for a small change. Nothing is written.\n"
+    "stands now, counting your earlier changes to it), and text = what to put there (empty to delete it). It works for a file of up to 400,000 characters, so prefer it for a small change. Nothing is written.\n"
     "- ask: text = a question only the person can answer. The run pauses until they answer.\n"
     "- finish: text = a short summary of what you found and what you proposed.\n"
     "A field an action does not use is an empty string or 0. An action the rules refuse is not run and you are told why; keep within the rules and the budget shown in <budget>. "
@@ -95,7 +95,7 @@ class RunSetup:
     allowed: tuple[str, ...]
     reading_budget: int  # estimated tokens of file text the model may be shown: the plan's own budget
     max_model_tokens: int  # tokens the provider reports for this run's calls (estimated when it reports none)
-    max_changed_lines: int = 1_000_000  # lines added plus removed across the proposals (`change_cap`); a caller that does not say gets no limit that matters
+    max_changed_lines: int  # lines added plus removed across the proposals (`change_cap`): REQUIRED, so a caller that forgets it fails loudly and never runs with no limit
 
 
 @dataclass
@@ -130,7 +130,7 @@ class RunState:
         try:
             steps = [dict(s) for s in data["steps"]]
             proposals = {  # a missing key or a value of the wrong kind is a damaged record
-                str(k): {"path": str(v["path"]), "diff": str(v["diff"]), "added": int(v["added"]), "removed": int(v["removed"]), "new": bool(v["new"]), "text": str(v.get("text", ""))}
+                str(k): {"path": str(v["path"]), "diff": str(v["diff"]), "added": int(v["added"]), "removed": int(v["removed"]), "new": bool(v["new"]), "text": str(v.get("text", "")), "base": str(v.get("base", ""))}
                 for k, v in data["proposals"].items()
             }
             answers = [{"at": str(a["at"]), "question": str(a["question"]), "answer": str(a["answer"])} for a in data["answers"]]
@@ -259,6 +259,7 @@ def _prompt(setup: RunSetup, state: RunState, full: dict[int, str]) -> str:
     budget = (
         f"Reading: {m[READING]['used']:,} of {m[READING]['budget']:,} estimated tokens of file text used.\n"
         f"Model use: {m[MODEL]['used']:,} of {m[MODEL]['cap']:,} tokens.\n"
+        f"Size of the change: {m[CHANGE]['used']:,} of {m[CHANGE]['cap']:,} lines changed (added plus removed); a proposal that would pass it is refused.\n"
         f"Step {len(state.steps) + 1} of {MAX_STEPS}. Files with a proposed edit so far: {len(state.proposals)}."
     )
     return f"<plan>\n{plan}\n</plan>\n\n<allowed_files>\n{shown}\n</allowed_files>\n\n<budget>\n{budget}\n</budget>\n\n{_history(state, full)}{answer}Give your next action."
@@ -330,16 +331,25 @@ def _act(action: Action, setup: RunSetup, state: RunState) -> _Done:
             rel = check_edit(setup.root, action.path, setup.allowed)
             if rel not in state.proposals and len(state.proposals) >= MAX_PROPOSALS:
                 raise Refused(f"At most {MAX_PROPOSALS} files may have a proposed edit in one run.", policy=False)
-            if action.action == "propose_edit":
-                proposal = make_proposal(setup.root, rel, action.text)
-            else:
-                kept = state.proposals.get(rel)
-                if kept is not None and not kept.get("text"):
-                    raise Refused(
-                        f"The earlier proposal for '{rel}' has no saved text to build on (it was made before replace_text existed, or it emptied the file). Propose the whole file again with propose_edit.",
-                        policy=False,
-                    )
-                proposal = replace_in(setup.root, rel, kept["text"] if kept is not None else None, action.old_text, action.text)
+            kept = state.proposals.get(rel)
+            if action.action == "replace_text" and kept is not None and not kept.get("text"):
+                raise Refused(
+                    f"The earlier proposal for '{rel}' has no saved text to build on (it was made before replace_text existed, or it emptied the file). Propose the whole file again with propose_edit.",
+                    policy=False,
+                )
+            try:
+                if action.action == "propose_edit":
+                    proposal = make_proposal(setup.root, rel, action.text)
+                else:
+                    proposal = replace_in(setup.root, rel, kept["text"] if kept is not None else None, action.old_text, action.text, kept.get("base", "") if kept is not None else "")
+            except Unchanged:
+                if kept is None:
+                    raise  # nothing was proposed for the file: a plain refusal
+                del state.proposals[rel]  # putting the file back is how a proposal is withdrawn
+                return _Done(f"Your earlier proposal for {rel} is withdrawn: this leaves the file exactly as it is on disk. Nothing is proposed for it now.")
+            except Stale:
+                state.proposals.pop(rel, None)  # it was made from a file that is not there any more, and a patch of it would undo what the person changed
+                raise
             others = sum(len(p.get("text", "")) for path, p in state.proposals.items() if path != rel)
             if others + len(proposal.text) > PROPOSED_MAX_CHARS:
                 raise Refused(f"This run holds too much proposed text ({others + len(proposal.text):,} characters; the most is {PROPOSED_MAX_CHARS:,}). Finish, or propose less.", policy=False)
@@ -372,7 +382,8 @@ def _before(setup: RunSetup, state: RunState) -> Ending | None:
     meters_now = (
         (READING, state.reading_tokens, setup.reading_budget), (MODEL, state.model_tokens, setup.max_model_tokens), (CHANGE, changed_lines(state), setup.max_changed_lines),
     )
-    if any(used >= cap for _, used, cap in meters_now):
+    # A budget used up ends the run, except the size of the change: once it is reached every further proposal is refused in words, but the model can still say what it did (found by the review).
+    if any(used >= cap for name, used, cap in meters_now if name != CHANGE):
         return Ending("stopped", "stopped_budget")
     for name, used, cap in meters_now:
         if used >= cap * WARN and name not in state.acked:
@@ -384,6 +395,17 @@ def _before(setup: RunSetup, state: RunState) -> Ending | None:
                 text = f"The {label} budget is {_percent(used, cap)}% used: {used:,} of {cap:,} tokens{estimated}."
             return Ending("paused", "waiting_budget", {"kind": "budget", "meter": name, "text": text})
     return None
+
+
+def _stopping(should_stop: Callable[[], bool] | None) -> bool:
+    """Whether a person asked the run to stop. A check that fails (a busy database) is not a reason to lose the run, so it counts as "no": the person can press Stop again."""
+    if should_stop is None:
+        return False
+    try:
+        return bool(should_stop())
+    except Exception:  # noqa: BLE001
+        log.warning("could not look for a stop request", exc_info=True)
+        return False
 
 
 def _save(save: Callable[[RunState], None] | None, state: RunState) -> None:
@@ -402,7 +424,7 @@ def run_until_pause(
     A model that cannot be asked raises its `ProviderError`; the steps before it were saved and a pending answer is still pending, so a retry continues."""
     full: dict[int, str] = {}  # the whole result of each step of THIS stretch; an earlier stretch's results are only what was saved
     while True:
-        if should_stop is not None and should_stop():  # a person asked to stop: at a step boundary, before the model is asked again
+        if _stopping(should_stop):  # a person asked to stop: at a step boundary, before the model is asked again
             return Ending("stopped", "stopped_by_person")
         ending = _before(setup, state)
         if ending is not None:
@@ -427,7 +449,7 @@ def run_until_pause(
         state.model_tokens += spent
         state.model_basis = basis if state.model_basis in ("", basis) else "mixed"
         state.pending_answer = None  # the model has now been shown it
-        if should_stop is not None and should_stop():  # a stop that came while the model was answering: the call cannot be taken back (its tokens count), but its action is not carried out
+        if _stopping(should_stop):  # a stop that came while the model was answering: the call cannot be taken back (its tokens count), but its action is not carried out
             _save(save, state)
             return Ending("stopped", "stopped_by_person")
         number = len(state.steps) + 1

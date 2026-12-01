@@ -14,6 +14,7 @@ tested for being a link, every operating-system error is a refusal, and a name t
 from __future__ import annotations
 
 import difflib
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Sequence
@@ -65,7 +66,7 @@ class Action(BaseModel):
     action: Literal["read_file", "list_folder", "propose_edit", "replace_text", "ask", "finish"] = Field(
         description="read_file: show a file or some lines of it. list_folder: show the names in a folder. propose_edit: keep the WHOLE new text of one allowed file as a diff for the person (nothing is "
         "changed; for a small file or a new one). replace_text: change PART of one allowed file: old_text is the exact text to replace, which must occur exactly once in the file as it stands now "
-        "(including your earlier changes to it), and text is what to put there (an empty string deletes it); this works for a file of any size. ask: pause and ask the person a question. "
+        "(including your earlier changes to it), and text is what to put there (an empty string deletes it); this works for a file of up to 400,000 characters. ask: pause and ask the person a question. "
         "finish: end the run with a summary."
     )
     path: str = Field(description="For read_file, list_folder and propose_edit: a path inside the project folder, written relative to it, like src/app.py. Otherwise an empty string.")
@@ -320,9 +321,10 @@ class Proposal:
     removed: int
     new: bool
     text: str = ""  # the whole proposed text of the file (kept in the run's row, never returned by a view)
+    base: str = ""  # a fingerprint of the file as it was on disk when this was proposed: a later change refuses to build on it when the file has moved on
 
     def as_dict(self) -> dict:
-        return {"path": self.path, "diff": self.diff, "added": self.added, "removed": self.removed, "new": self.new, "text": self.text}
+        return {"path": self.path, "diff": self.diff, "added": self.added, "removed": self.removed, "new": self.new, "text": self.text, "base": self.base}
 
 
 def _keep_ends(text: str) -> list[str]:
@@ -353,38 +355,105 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
     return _build(clean, before, new_text)
 
 
-def _build(clean: str, before: str | None, new_text: str) -> Proposal:
+def _build(clean: str, before: str | None, new_text: str, *, keep_endings: bool = False) -> Proposal:
     """The proposal that turns `before` (the file as it is, or None for a new file) into `new_text`: the file's own line endings and byte-order mark put back, nothing-to-propose refused,
-    and the diff and its counts made. `text` keeps the whole proposed text so that a later replacement can build on it."""
-    after = new_text.replace("\r\n", "\n").replace("\r", "\n")
-    if before is not None and "\r\n" in before:
+    and the diff and its counts made. `text` keeps the whole proposed text so that a later replacement can build on it. `keep_endings` says `new_text` already has the right ending on every
+    line (a replacement is spliced into the file's own text), so they are left as they are; a whole new text from a model is all line feeds and gets the file's CRLF."""
+    after = new_text if keep_endings else new_text.replace("\r\n", "\n").replace("\r", "\n")
+    if not keep_endings and before is not None and "\r\n" in before:
         after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
     if before is not None and before.startswith("\ufeff") and not after.startswith("\ufeff"):
         after = "\ufeff" + after  # the file's own byte-order mark: the model was not shown it, so an edit must not lose it
     if before is None and after == "":
         raise Refused("An empty new file is not proposed.", policy=False)
     if after == before:
-        raise Refused(f"The new text is identical to '{clean}' as it is, so there is nothing to propose.", policy=False)
+        raise Unchanged(f"The new text is identical to '{clean}' as it is, so there is nothing to propose.")
     rows: list[str] = []
     for line in difflib.unified_diff(_keep_ends(before or ""), _keep_ends(after), "/dev/null" if before is None else f"a/{clean}", f"b/{clean}", n=3):
         rows.append(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
     body = rows[2:]
     added = sum(1 for r in body if r.startswith("+"))
     removed = sum(1 for r in body if r.startswith("-"))
-    return Proposal(clean, "".join(rows), added, removed, before is None, after)
+    return Proposal(clean, "".join(rows), added, removed, before is None, after, _digest(before))
 
 
-def replace_in(root: Path, rel: str, current: str | None, old: str, new: str) -> Proposal:
-    """Change PART of a file: replace `old` with `new`, where `old` must occur exactly once in the file as it stands. `current` is the text this run has already proposed for the file (so a second
-    replacement builds on the first), or None for the file on disk. The model writes and matches line feeds, as a read shows them; the file's own line endings and byte-order mark come back in
-    `_build`. A file of any size can be changed this way. Nothing is written: the result is a diff against the file on disk."""
+class Unchanged(Refused):
+    """A change that leaves the file exactly as it is on disk. The runner reads it as "withdraw my earlier proposal for this file" when there is one."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, policy=False)
+
+
+class Stale(Refused):
+    """A change that cannot be built on the run's earlier proposal for the file, because the file changed on disk after that proposal was made."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, policy=False)
+
+
+_BREAK = re.compile(r"\r\n|\n|\r")
+
+
+def _digest(text: str | None) -> str:
+    """A short fingerprint of a file's text, kept with a proposal so that a later change can tell the file moved on."""
+    return hashlib.sha256((text or "").encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _occurrences(text: str, needle: str) -> int:
+    """How many times `needle` occurs in `text`, overlapping ones included (`str.count` skips them: `aa` in `aaa` is twice, and replacing the first of two would be a guess)."""
+    count, start = 0, 0
+    while (found := text.find(needle, start)) != -1:
+        count += 1
+        start = found + 1
+    return count
+
+
+def _flatten(text: str) -> tuple[str, list[int]]:
+    """`text` with every line break as one line feed (as a read shows it), and, for each index of that, the index in `text` it came from (one more entry for the end). A text with no carriage
+    return is its own flat form and needs no map (the list is empty)."""
+    if "\r" not in text:
+        return text, []
+    flat: list[str] = []
+    came_from: list[int] = []
+    i, size = 0, len(text)
+    while i < size:
+        came_from.append(i)
+        if text[i] == "\r":
+            flat.append("\n")
+            i += 2 if text[i + 1 : i + 2] == "\n" else 1
+        else:
+            flat.append(text[i])
+            i += 1
+    came_from.append(size)
+    return "".join(flat), came_from
+
+
+def _break_near(text: str, start: int, end: int) -> str:
+    """The line ending to give text written in place of `text[start:end]`: the first line break inside it, else the first after it, else the last before it, else a line feed."""
+    found = _BREAK.search(text, start, end) or _BREAK.search(text, end)
+    if found:
+        return found.group(0)
+    last = None
+    for last in _BREAK.finditer(text, 0, start):
+        pass
+    return last.group(0) if last else "\n"
+
+
+def replace_in(root: Path, rel: str, current: str | None, old: str, new: str, current_base: str = "") -> Proposal:
+    """Change PART of a file: replace `old` with `new`, where `old` must occur exactly once in the file as it stands (overlapping matches count). `current` is the text this run has already
+    proposed for the file (so a second replacement builds on the first), or None for the file on disk; `current_base` is the fingerprint of the file that proposal was made from, and a file that
+    changed on disk since is refused (`Stale`). The model writes and matches line feeds, as a read shows them; the change is spliced into the text at the matched place and takes the line ending of
+    the line it replaces, so every other line keeps its own ending (a file with mixed endings, or a bare carriage return, is not rewritten). A file up to `AFTER_MAX_CHARS` can be changed this
+    way. Nothing is written: the result is a diff against the file on disk."""
     clean, before = _load(root, rel)
     if current is None and before is None:
         raise Refused(f"'{clean}' does not exist yet: use propose_edit to create it.", policy=False)
+    if current is not None and current_base and _digest(before) != current_base:
+        raise Stale(f"'{clean}' changed on disk after your earlier proposal for it, so this change cannot be built on that proposal, which is dropped. Read the file again and make your changes again.")
     base = current if current is not None else (before or "")
-    text = base.replace("\r\n", "\n").replace("\r", "\n")
-    if text.startswith(chr(0xFEFF)):
-        text = text[1:]  # the byte-order mark is not part of the text a read showed
+    bom = chr(0xFEFF)
+    text = base[1:] if base.startswith(bom) else base  # the byte-order mark is not part of the text a read showed; `_build` puts it back
+    flat, came_from = _flatten(text)
     needle = old.replace("\r\n", "\n").replace("\r", "\n")
     replacement = new.replace("\r\n", "\n").replace("\r", "\n")
     if not needle:
@@ -393,17 +462,21 @@ def replace_in(root: Path, rel: str, current: str | None, old: str, new: str) ->
         raise Refused(f"old_text is too long ({len(needle):,} characters; the most is {OLD_MAX_CHARS:,}). Replace a smaller piece.", policy=False)
     if len(replacement) > EDIT_MAX_CHARS:
         raise Refused(f"The replacement is too large ({len(replacement):,} characters; the most is {EDIT_MAX_CHARS:,}). Replace in smaller pieces.", policy=False)
-    found = text.count(needle)
+    if len(text) > AFTER_MAX_CHARS:
+        raise Refused(f"'{clean}' is too large to change by replacement ({len(text):,} characters; the most is {AFTER_MAX_CHARS:,}).", policy=False)
+    found = _occurrences(flat, needle)
     if found == 0:
         raise Refused(
             f"old_text was not found in '{clean}' as it stands now (your earlier changes to it count). Copy it exactly from a read, with the same spaces and indentation.", policy=False,
         )
     if found > 1:
         raise Refused(f"old_text occurs {found} times in '{clean}'. Include more of the lines around it, so that it occurs once.", policy=False)
-    result = text.replace(needle, replacement, 1)
+    at = flat.find(needle)
+    start, end = (came_from[at], came_from[at + len(needle)]) if came_from else (at, at + len(needle))
+    result = text[:start] + replacement.replace("\n", _break_near(text, start, end)) + text[end:]
     if len(result) > AFTER_MAX_CHARS:
         raise Refused(f"The file would be too large with this change ({len(result):,} characters; the most is {AFTER_MAX_CHARS:,}).", policy=False)
-    return _build(clean, before, result)
+    return _build(clean, before, result, keep_endings=True)
 
 
 def patch_text(proposals: Iterable[Proposal]) -> str:

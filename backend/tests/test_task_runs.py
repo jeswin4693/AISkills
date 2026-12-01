@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Callable
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import inspect, select, update
@@ -223,7 +224,7 @@ def test_a_change_by_replacement_is_in_the_view_as_a_diff_and_the_proposed_text_
     lab = Lab(make, root, replace("src/util.py", "return open(path).read()", "return open(path).read().strip()"), finish())
     view = lab.start()
     (proposal,) = view["proposals"]
-    assert proposal["path"] == "src/util.py" and (proposal["added"], proposal["removed"]) == (1, 1) and "text" not in proposal and ".strip()" in proposal["diff"]
+    assert proposal["path"] == "src/util.py" and (proposal["added"], proposal["removed"]) == (1, 1) and "text" not in proposal and "base" not in proposal and ".strip()" in proposal["diff"]
     assert ".strip()" in lab.row(view["id"]).state["proposals"]["src/util.py"]["text"]
     assert ".strip()" in lab.runs.patch(view["id"])
 
@@ -477,6 +478,33 @@ def test_a_restart_clears_a_stop_that_was_asked_and_a_retry_goes_on(make, root):
     failed = lab.runs.get(view["id"])
     assert (failed["status"], failed["stopping"]) == ("failed", False) and lab.row(view["id"]).stop_requested is False
     assert lab.runs.retry(view["id"])["status"] == "done"  # the stop that was asked before the restart did not silently cancel the retry
+
+
+def test_a_stop_that_finds_the_run_already_paused_stops_it_and_is_not_lost(make, root):
+    """Found by the review: stop() read 'working', the run paused before its update, the update matched no row and the call returned as if the stop had been taken."""
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()  # paused
+    real, looks = lab.runs._row, {"n": 0}
+
+    def a_moment_too_early(s, rid, user):
+        looks["n"] += 1
+        row = real(s, rid, user)
+        return SimpleNamespace(status="working") if looks["n"] == 1 else row  # the first look sees the run still working
+
+    lab.runs._row = a_moment_too_early
+    stopped = lab.runs.stop(view["id"], view["rev"])
+    assert (stopped["status"], stopped["outcome"], stopped["pause"]) == ("stopped", "stopped_by_person", None)
+
+
+def test_the_background_job_enforces_the_stored_limit_on_changed_lines(make, root):
+    """Found by the review: nothing proved the job gave the loop the limit; with it dropped the page would show 'x of 40 lines' while nothing was limited."""
+    lab = Lab(make, root, ask("Which function?"), replace("src/util.py", "return open(path).read()", "return open(path).read().strip()"), finish("never reached"))
+    view = lab.start()
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == view["id"]).values(max_changed_lines=2))
+    done = lab.runs.answer(view["id"], view["rev"], "parse_config")
+    assert (done["status"], done["pause"]["meter"], done["meters"]["change"]) == ("paused", "change", {"used": 2, "cap": 2, "percent": 100})
+    assert len(lab.brain.actions) == 1  # the run did not go on to the last action
 
 
 def test_a_retry_never_inherits_a_stop_that_was_asked_before(make, root):

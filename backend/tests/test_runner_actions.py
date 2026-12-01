@@ -481,9 +481,10 @@ def test_a_replacement_cannot_create_a_file_and_a_change_that_changes_nothing_is
 
 
 def test_the_sizes_of_a_replacement_are_bounded(repo):
-    root = repo({"a.py": "MARK\n" + "a\n" * 199_990})  # 399,985 characters
-    with pytest.raises(Refused, match="too large"):
-        replace_in(root, "a.py", None, "MARK\n", "M" * 50 + "\n")  # the result would pass 400,000
+    root = repo({"seed.txt": "s\n"})
+    (root / "a.py").write_bytes(b"MARK\n" + b"a\n" * 199_990)  # exactly 399,985 characters, in line feeds (the fixture helper writes CRLF on Windows, which would double it past the limit before the change is looked at)
+    with pytest.raises(Refused, match="would be too large with this change"):
+        replace_in(root, "a.py", None, "MARK\n", "M" * 50 + "\n")  # the file is under 400,000 but the result would pass it
     with pytest.raises(Refused, match="too long"):
         replace_in(root, "a.py", None, "MARK\n" + "a\n" * 10_001, "x")  # old_text over 20,000
     with pytest.raises(Refused, match="too large"):

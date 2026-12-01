@@ -360,6 +360,64 @@ def test_a_retry_is_refused_while_the_plan_is_not_approved(make, root):
     assert lab.runs.get(view["id"])["status"] == "failed"
 
 
+# ---- the independent review's findings (slice AS) -------------------------------------------------------------------------------------------
+
+
+def reapprove(lab: Lab, answer: str) -> None:
+    """Reopen the plan, change its blocking answer and approve it again: a different approval of the same request."""
+    c = lab.env.client
+    assert c.post(f"/api/plans/{lab.pid}/reopen").status_code == 200
+    view = c.get(f"/api/plans/{lab.pid}").json()
+    saved = c.post(f"/api/plans/{lab.pid}/answers", json={"rev": view["rev"], "questions": {"0": answer}, "assumptions": {}})
+    assert saved.status_code == 200, saved.text
+    assert c.post(f"/api/plans/{lab.pid}/approve", json={"rev": saved.json()["rev"]}).status_code == 200
+
+
+def test_a_paused_run_does_not_go_on_under_a_different_approval_and_can_still_be_stopped(make, root):
+    """Found by the independent review: reopening stopped a waiting run only until the plan was approved again, and then it went on with the new text."""
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()
+    reapprove(lab, "A different answer, approved later.")
+    with pytest.raises(WrongState, match="approved again"):
+        lab.runs.answer(view["id"], view["rev"], "parse_config")
+    assert lab.row(view["id"]).status == "paused" and len(lab.brain.prompts) == 1  # the model was not asked
+    with pytest.raises(WrongState, match="earlier approval"):
+        lab.start()  # the waiting run is not handed out as if it belonged to this approval
+    assert lab.runs.stop(view["id"], view["rev"])["outcome"] == "stopped_by_person"
+    assert lab.start()["status"] == "done"  # and with it out of the way a run of the new approval starts
+
+
+def test_a_failed_run_cannot_be_retried_while_another_run_of_the_plan_is_live(make, root):
+    """Found by the independent review: a retry could bring a second live run of one plan, which the design forbids."""
+    lab = Lab(make, root, read("src/util.py", 1, 1), ProviderError("down", kind="auth"), ask("Which function?"))
+    failed = lab.start()
+    assert failed["status"] == "failed"
+    live = lab.start()
+    assert live["status"] == "paused" and live["id"] != failed["id"]
+    with pytest.raises(WrongState, match="already going or waiting"):
+        lab.runs.retry(failed["id"])
+    assert lab.runs.get(failed["id"])["status"] == "failed"
+
+
+def test_a_run_whose_saved_record_is_damaged_does_not_start_again_from_nothing(make, root):
+    """Found by the independent review: a damaged record used to be read as an empty one, so a resume began again with both meters at zero and said nothing."""
+    lab = Lab(make, root, ask("Which function?"), read("src/util.py", 1, 1), ProviderError("down", kind="auth"), finish())
+    paused = lab.start()
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == paused["id"]).values(state={"steps": "damaged"}))
+    with pytest.raises(WrongState, match="damaged"):
+        lab.runs.answer(paused["id"], paused["rev"], "parse_config")
+    assert lab.row(paused["id"]).status == "paused" and len(lab.brain.prompts) == 1  # the model was not asked
+    lab.runs.stop(paused["id"], paused["rev"])
+    lab.runs.delete(paused["id"])  # a person can still end it and remove it
+    failed = lab.start()
+    assert failed["status"] == "failed"
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == failed["id"]).values(state={"proposals": 3}))
+    with pytest.raises(WrongState, match="damaged"):
+        lab.runs.retry(failed["id"])
+
+
 # ---- the record -----------------------------------------------------------------------------------------------------------------------------
 
 

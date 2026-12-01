@@ -54,7 +54,7 @@ SENDS = (
 REFUSES = (
     "Files and folders outside the project folder, and anything reached through a link or a junction.",
     "Names that look like keys or secrets (.env, *.pem, *.key, id_rsa, credentials and secrets data files) and the folders .git, node_modules, .venv and similar.",
-    "Binary files, files that are not UTF-8 text, and files over 1,000,000 bytes.",
+    "Binary files, files that are not UTF-8 text, files over 1,000,000 bytes, and files with more than one name on disk (a hard link may be a file from outside the folder).",
     "An edit to any file that the plan's allowed list does not name exactly (the list the plan's rules show).",
 )
 
@@ -137,10 +137,19 @@ class TaskRuns:
     def _ready(self, row: TaskRun) -> tuple[TaskPlan, str, Path]:
         """Everything a run needs before it goes on: its plan is still approved and intact, and its folder is still there. Raised in the caller's own request, so a refusal reaches them."""
         try:
-            plan, markdown, _ = self.plans.run_source(row.plan_id, user=row.user_id)
+            plan, markdown, approval = self.plans.run_source(row.plan_id, user=row.user_id)
         except SessionNotFound as exc:
             raise WrongState("The plan this run was made from has been deleted, so the run cannot go on.") from exc
+        if approval["fingerprint"] != row.plan_fingerprint:  # approved, but not the approval this run began under (found by the independent review): reopening and approving again must not let it go on
+            raise WrongState("The plan was approved again after this run started (its approval is a different one), so this run cannot go on. Stop it and start a new run.")
         return plan, markdown, self._folder(row.repo_ref, plan)
+
+    def _state_of(self, row: TaskRun) -> RunState:
+        """The saved state to go on from. A damaged record is not read as an empty one: a run that began again from nothing, with both meters at zero, would be a different run in the same row."""
+        try:
+            return RunState.parse(row.state)
+        except ValueError as exc:
+            raise WrongState("The saved record of this run is damaged, so it cannot go on from where it was. Stop it or delete it, and start a new run.") from exc
 
     def start(
         self, plan_id: str, repo: str, *, max_model_tokens: int | None = None, confirm_contents_sent: bool = False, user: str = LOCAL_USER_ID,
@@ -170,6 +179,8 @@ class TaskRuns:
                 select(TaskRun).where(TaskRun.plan_id == plan_id, TaskRun.user_id == user, TaskRun.status.in_(("working", "paused"))).order_by(TaskRun.created_at.desc())
             ).scalars().first()
             if going is not None:
+                if going.plan_fingerprint != approval["fingerprint"]:  # waiting under an approval that was withdrawn: it is not this approval's run, and it cannot be handed out as one
+                    raise WrongState("A run of this plan is still waiting under an earlier approval of it. Stop it (or delete it), then start again.")
                 return run_view(going)
             s.add(TaskRun(
                 id=rid, created_at=stamp, updated_at=stamp, user_id=user, plan_id=plan_id, plan_fingerprint=approval["fingerprint"], tier=plan.tier.tier, task=plan.prompt,
@@ -241,7 +252,7 @@ class TaskRuns:
         row = self._waiting(rid, rev, user, "question")
         self._ready(row)
         stamp = _stamp()
-        state = RunState.from_json(row.state)
+        state = self._state_of(row)
         state.answers.append({"at": stamp, "question": str((row.pause or {}).get("text", "")), "answer": words})
         state.pending_answer = words
         self._resume(rid, rev, state, user, stamp)
@@ -251,7 +262,7 @@ class TaskRuns:
         """Let a run that is 80% through a budget go on, up to the limit. That budget does not pause the run again."""
         row = self._waiting(rid, rev, user, "budget")
         self._ready(row)
-        state = RunState.from_json(row.state)
+        state = self._state_of(row)
         meter = str((row.pause or {}).get("meter", ""))
         if meter in (READING, MODEL) and meter not in state.acked:
             state.acked.append(meter)
@@ -277,7 +288,13 @@ class TaskRuns:
         if row.status != "failed":
             raise WrongState("Only a run that failed can be tried again.")
         self._ready(row)
-        with self.db.session() as s:
+        self._state_of(row)
+        with _START, self.db.session() as s:  # the same lock as start(): a retry is a run too, and one plan has one live run at a time
+            other = s.execute(
+                select(TaskRun).where(TaskRun.plan_id == row.plan_id, TaskRun.user_id == user, TaskRun.id != rid, TaskRun.status.in_(("working", "paused")))
+            ).scalars().first()
+            if other is not None:
+                raise WrongState("Another run of this plan is already going or waiting for you. Finish or stop it first.")
             claimed = s.execute(
                 update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "failed", TaskRun.user_id == user)
                 .values(status="working", outcome="", error="", retryable=False, rev=TaskRun.rev + 1, updated_at=_stamp())
@@ -315,7 +332,11 @@ class TaskRuns:
             plan, markdown, root = self._ready(row)
             allowed, _ = allowed_files(plan)
             setup = RunSetup(root=root, plan_markdown=markdown, allowed=tuple(allowed), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens)
-            state = RunState.from_json(row.state)
+            try:
+                state = RunState.parse(row.state)  # never an empty run made from a damaged record
+            except ValueError:  # trying again cannot help
+                self._fail(rid, "The saved record of this run is damaged, so it cannot go on. Delete it and start a new run.", retryable=False)
+                return
             provider = self.provider_for(row.user_id)  # whose spending this is: the person the run belongs to
             ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st))
             self._settle(rid, state, ending)

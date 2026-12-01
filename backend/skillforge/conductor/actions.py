@@ -35,10 +35,11 @@ MAX_PATH = 300  # characters of a path the model may name
 NAME_SHOWN = 120  # a longer file name is not shown in a listing
 
 # Folders of the tool, of installed packages and of keys: never read, never listed.
-SKIPPED_DIRS = frozenset({".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", ".next"})
+SKIPPED_DIRS = frozenset({".git", ".hg", ".svn", ".ssh", ".aws", ".gnupg", ".docker", ".kube", ".secrets", ".terraform", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", ".next"})
 _ENV_SAFE = frozenset({"example", "sample", "template", "dist"})  # `.env.example` holds no secret by design
-_DATA_EXTENSIONS = frozenset({"json", "yml", "yaml", "toml", "txt", "ini", "cfg", "conf", "env", "properties", "xml", "csv"})
-_KEY_FILE = re.compile(r"(?i)^(\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|.*\.(pem|key|p12|pfx|jks|keystore|ppk))$")
+_DATA_EXTENSIONS = frozenset({"json", "yml", "yaml", "toml", "txt", "ini", "cfg", "conf", "env", "properties", "xml", "csv", "bak", "old", "orig"})
+_KEY_FILE = re.compile(r"(?i)^(\.npmrc|\.pypirc|\.netrc|\.pgpass|\.git-credentials|\.htpasswd|\.envrc|.*\.(pem|key|p12|pfx|jks|keystore|ppk|tfvars|tfstate|env))$")
+_SECRET_DIRS = frozenset({"secret", "secrets", "credential", "credentials"})  # a data file inside a folder with one of these names
 _PRIVATE_KEY = re.compile(r"(?i)^id_(rsa|dsa|ecdsa|ed25519)")
 _SECRETISH = re.compile(r"(?i)^(credentials?|secrets?)(\.(.*))?$")
 _RESERVED = frozenset({"CON", "PRN", "AUX", "NUL", *(f"COM{n}" for n in range(1, 10)), *(f"LPT{n}" for n in range(1, 10))})  # a Windows device, not a file
@@ -128,10 +129,13 @@ def check_inside(root: Path, rel: str) -> Path:
             if _is_link(walked):
                 raise Refused(f"'{rel}' goes through a link (a shortcut to somewhere else). Links are never followed.")
         target = os.path.realpath(os.path.join(base, *parts)) if parts else base
+        if not _within(target, base):
+            raise Refused("That path is outside the project folder.")
+        real = os.path.relpath(target, base).replace("\\", "/")
     except (OSError, ValueError) as exc:
         raise Refused("That path could not be checked, so it was not used.", policy=False) from exc
-    if not _within(target, base):
-        raise Refused("That path is outside the project folder.")
+    if real != ".":
+        check_name(real)  # what the path REALLY is: Windows spells a long name a second way (ENV~1 for .env), and the rule on names must judge the real one
     return Path(base, *parts)
 
 
@@ -149,7 +153,10 @@ def check_name(rel: str) -> None:
     elif _KEY_FILE.match(name) or (_PRIVATE_KEY.match(name) and not low.endswith(".pub")):
         secret = True
     elif m := _SECRETISH.match(name):
-        extension = (m.group(3) or "").lower()
+        extension = (m.group(3) or "").lower().split(".")[0]  # `secrets.yaml.bak` is a yaml file
+        secret = extension == "" or extension in _DATA_EXTENSIONS
+    if not secret and any(part.lower() in _SECRET_DIRS for part in parts[:-1]):  # `secrets/prod.json`: a data file in a folder named for secrets
+        extension = low.rsplit(".", 1)[-1] if "." in low else ""
         secret = extension == "" or extension in _DATA_EXTENSIONS
     if secret:
         raise Refused(f"'{name}' looks like a file that holds a key or a secret, so it is not read and not edited.")
@@ -173,7 +180,10 @@ class Shown:
 def _file_text(path: Path, rel: str) -> str:
     """The text of a file, or a refusal in words: too large, binary, not UTF-8, unreadable."""
     try:
-        size = os.stat(path).st_size
+        info = os.stat(path)
+        if info.st_nlink > 1:  # a hard link looks like any file and no link check can see it; a second name on disk may be a file from outside the folder
+            raise Refused(f"'{rel}' has more than one name on disk (a hard link), so it may be a file from outside the folder and is not read.")
+        size = info.st_size
         if size > FILE_MAX_BYTES:
             raise Refused(f"'{rel}' is too large to read ({size:,} bytes; the most is {FILE_MAX_BYTES:,}).", policy=False)
         with open(path, "rb") as handle:
@@ -214,8 +224,12 @@ def read_text(root: Path, rel: str, first: int = 0, last: int = 0) -> Shown:
     there was more in the range that was asked for."""
     clean, path = _existing_file(root, rel)
     lines = _lines(_file_text(path, clean))
+    if lines and lines[0].startswith("﻿"):
+        lines[0] = lines[0][1:]  # a byte-order mark is not text: it is not shown, and an edit keeps it (see make_proposal)
     total = len(lines)
     start = first if first > 0 else 1
+    if last > 0 and last < start:
+        raise Refused(f"last_line ({last}) is before first_line ({start}).", policy=False)
     if total and start > total:
         raise Refused(f"'{clean}' has only {total} lines.", policy=False)
     want_end = min(last if last > 0 else total, total)
@@ -324,6 +338,8 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
     after = new_text.replace("\r\n", "\n").replace("\r", "\n")
     if before is not None and "\r\n" in before:
         after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
+    if before is not None and before.startswith("﻿") and not after.startswith("﻿"):
+        after = "﻿" + after  # the file's own byte-order mark: the model was not shown it, so an edit must not lose it
     if before is None and after == "":
         raise Refused("An empty new file is not proposed.", policy=False)
     if after == before:

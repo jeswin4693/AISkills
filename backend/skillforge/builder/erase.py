@@ -85,7 +85,7 @@ def erase_person(builder: "Builder", user_id: str) -> EraseReport:
         labs = s.execute(delete(EvalRun).where(EvalRun.user_id == user_id)).rowcount
         scans = s.execute(delete(ScanRun).where(ScanRun.user_id == user_id)).rowcount
         s.execute(delete(TaskRun).where(TaskRun.user_id == user_id))  # (a task run is off in the hosted version, so a person has none; a row that exists is theirs and goes with them)
-        key =s.execute(delete(UserModelRow).where(UserModelRow.user_id == user_id)).rowcount == 1
+        key = s.execute(delete(UserModelRow).where(UserModelRow.user_id == user_id)).rowcount == 1
 
     if builder.library_for is not None:
         try:

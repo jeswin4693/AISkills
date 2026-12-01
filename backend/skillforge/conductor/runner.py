@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..ai.tasks import Task
-from ..providers.base import LLMProvider
+from ..providers.base import LLMProvider, ProviderError
 from ..providers.retry import generate_with_retry
 from .actions import MAX_PROPOSALS, Action, Refused, check_edit, list_folder, make_proposal, plain_relative, read_text
 from .tokens import estimate_tokens
@@ -57,7 +57,12 @@ SYSTEM = (
     "Read only what the task needs. When the work is done, or you cannot go on, use finish."
 )
 
-_OWN_TAGS = re.compile(r"<\s*/?\s*(?:plan|allowed_files|budget|history|person_answer)\s*>", re.IGNORECASE)
+_ZW = "​‌‍‎‏⁠﻿­"  # characters that show nothing: a tag with one inside its name is still a tag to a reader
+_TAG_NAMES = ("plan", "allowed_files", "budget", "history", "person_answer")
+# A tag of ours in any spelling: spaces or invisible characters inside, attributes, a self-closing slash, a line break before the `>`.
+_OWN_TAGS = re.compile(
+    rf"<[\s{_ZW}]*/?[\s{_ZW}]*(?:" + "|".join(f"[{_ZW}]*".join(re.escape(c) for c in name) for name in _TAG_NAMES) + rf")[{_ZW}]*(?![A-Za-z0-9_])[^>]{{0,200}}>", re.IGNORECASE,
+)
 
 NOT_RUN = (
     "No edit was applied: every proposal is a diff for a person to apply.",
@@ -101,6 +106,15 @@ class RunState:
 
     @classmethod
     def from_json(cls, data: Any) -> RunState:
+        """What a record holds for showing it: a damaged record reads as an empty run. To go on from a record, use `parse`: starting again from nothing is not "going on"."""
+        try:
+            return cls.parse(data)
+        except ValueError:
+            return cls()
+
+    @classmethod
+    def parse(cls, data: Any) -> RunState:
+        """The state a record holds, or ValueError when it is damaged (a missing key, a value of the wrong kind)."""
         try:
             steps = [dict(s) for s in data["steps"]]
             proposals = {  # a missing key or a value of the wrong kind is a damaged record
@@ -114,8 +128,8 @@ class RunState:
                 answers=answers, refusals=int(data["refusals"]), acked=[str(m) for m in data["acked"]], pending_answer=None if pending is None else str(pending),
                 summary=str(data["summary"]),
             )
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return cls()
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("The saved record of this run is damaged.") from exc
 
 
 @dataclass(frozen=True)
@@ -169,7 +183,11 @@ def verdict(outcome: str, state: RunState) -> str:
 
 def _clean(text: str) -> str:
     """Text from a person, a file or a model with anything that looks like one of our tags taken out, in any spelling, so it can never open or close the block it sits in."""
-    return _OWN_TAGS.sub("", text)
+    while True:  # again until nothing is left to remove: taking one tag out can leave the pieces of another next to each other (`</his</history>tory>`)
+        cleaned = _OWN_TAGS.sub("", text)
+        if cleaned == text:
+            return text
+        text = cleaned
 
 
 def _cut(text: str, limit: int) -> str:
@@ -260,20 +278,34 @@ class _Done:
     ending: Ending | None = None
 
 
+def _must_fit(state: RunState, setup: RunSetup, tokens: int) -> None:
+    """Text that would pass the reading budget is not shown: it is refused in words (a plain failure, not a refusal of the rules) and the model can ask for less, read something else or finish.
+    The run is not ended by it: at 80% the person is asked, and a run ends when the budget is used up exactly or the model meter is."""
+    if state.reading_tokens + tokens > setup.reading_budget:
+        left = max(0, setup.reading_budget - state.reading_tokens)
+        raise Refused(
+            f"Not shown: this would pass the reading budget ({state.reading_tokens:,} of {setup.reading_budget:,} estimated tokens used, about {left:,} left). "
+            "Ask for fewer lines, read something else, or finish.", policy=False,
+        )
+
+
 def _act(action: Action, setup: RunSetup, state: RunState) -> _Done:
     """Judge one action and, if the rules allow it, do it. Reads and listings only look; an edit only makes text."""
     try:
         if action.action == "read_file":
             shown = read_text(setup.root, action.path, action.first_line, action.last_line)
-            if state.reading_tokens + shown.tokens > setup.reading_budget:
-                return _Done("Not shown: reading it would pass the reading budget, so the run is stopped.", refused=True, ending=Ending("stopped", "stopped_budget"))
+            _must_fit(state, setup, shown.tokens)
             state.reading_tokens += shown.tokens
             where = plain_relative(action.path)
             more = " (more follows: ask for the next lines with first_line)" if shown.cut else ""
             return _Done(f"{where}: lines {shown.first}-{shown.last} of {shown.total}{more}\n{shown.text}", shown=shown.tokens)
         if action.action == "list_folder":
             names = list_folder(setup.root, action.path)
-            return _Done(names if names else "(empty)")
+            text = names if names else "(empty)"
+            tokens = estimate_tokens(text)  # a listing is project text in the prompt too, so it costs reading budget
+            _must_fit(state, setup, tokens)
+            state.reading_tokens += tokens
+            return _Done(text, shown=tokens)
         if action.action == "propose_edit":
             rel = check_edit(setup.root, action.path, setup.allowed)
             if rel not in state.proposals and len(state.proposals) >= MAX_PROPOSALS:
@@ -328,7 +360,15 @@ def run_until_pause(provider: LLMProvider, setup: RunSetup, state: RunState, *, 
             return ending
         system, prompt = SYSTEM, _prompt(setup, state, full)
         before = _usage_total(provider)
-        action, _ = generate_with_retry(provider, Action, prompt, system, task=Task.CONDUCT)
+        try:
+            action, _ = generate_with_retry(provider, Action, prompt, system, task=Task.CONDUCT)
+        except ProviderError:
+            lost = (_usage_total(provider) or 0) - (before or 0)  # a call that failed may still have used tokens (answers that did not fit the format): they count, or Retry could go past the cap
+            if lost > 0:
+                state.model_tokens += lost
+                state.model_basis = "reported" if state.model_basis in ("", "reported") else "mixed"
+                _save(save, state)
+            raise
         after = _usage_total(provider)
         reported = after - before if before is not None and after is not None else 0
         if reported > 0:
@@ -340,7 +380,9 @@ def run_until_pause(provider: LLMProvider, setup: RunSetup, state: RunState, *, 
         state.pending_answer = None  # the model has now been shown it
         number = len(state.steps) + 1
         key = _key(action)
-        repeated = bool(state.steps) and state.steps[-1].get("key") == key
+        # The same action twice in a row, within one stretch. A step from an EARLIER stretch (before a pause or a restart) only has its result cut short and the model is told to read it again,
+        # so reading it again must not be called a repeat (found by the independent review).
+        repeated = bool(state.steps) and state.steps[-1].get("key") == key and state.steps[-1]["n"] in full
         done = _Done("Refused: that is the same action as the step before. Nothing was done.", refused=True, ending=Ending("stopped", "stopped_repeat")) if repeated else _act(action, setup, state)
         if done.refused and done.policy:
             state.refusals += 1

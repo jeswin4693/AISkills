@@ -339,3 +339,92 @@ def test_the_patch_lists_files_in_path_order_and_marks_a_new_file(repo):
     assert heads == ["diff --git a/a.py b/a.py", "diff --git a/b.py b/b.py", "diff --git a/c.py b/c.py"]
     assert "new file mode 100644" in text.split("diff --git a/c.py")[1]
     assert "new file mode" not in text.split("diff --git a/c.py")[0]
+
+
+# ---- the independent review's findings (slice AS) -------------------------------------------------------------------------------------------
+
+
+def test_a_name_the_operating_system_spells_differently_is_judged_by_its_real_name(repo, monkeypatch):
+    """Windows gives a long name a second, short spelling (ENV~1 for .env, GIT~1 for .git). The rule on names must judge what the path REALLY is, not only what was typed."""
+    root = repo({".env": "KEY=v\n", "ok.txt": "fine\n", ".git/config": "c\n"})
+    real = os.path.realpath
+    spellings = {"ENV~1": ".env", "GIT~1": ".git"}
+
+    def fake(p, *a, **k):
+        text = str(p)
+        for short, long in spellings.items():
+            if text.endswith(os.sep + short) or (os.sep + short + os.sep) in text:
+                return real(text.replace(short, long), *a, **k)
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os.path, "realpath", fake)
+    for rel in ("ENV~1", "GIT~1/config"):
+        with pytest.raises(Refused):
+            read_text(root, rel)
+    with pytest.raises(Refused):
+        list_folder(root, "GIT~1")
+    assert read_text(root, "ok.txt").text.endswith("fine")  # an ordinary name is still read
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="short names are a Windows thing")
+def test_the_real_short_name_of_a_secret_file_or_folder_is_refused_on_windows(repo):
+    import ctypes
+
+    root = repo({".env": "KEY=v\n", "credentials.json": "{}\n", ".git/config": "c\n"})
+
+    def short(rel: str) -> str:
+        buffer = ctypes.create_unicode_buffer(520)
+        return Path(buffer.value).name if ctypes.windll.kernel32.GetShortPathNameW(str(root / rel), buffer, 520) else rel
+
+    tried = 0
+    for rel, is_folder in ((".env", False), ("credentials.json", False), (".git", True)):
+        name = short(rel)
+        if name.lower() == rel.lower():
+            continue  # this volume has short names turned off
+        tried += 1
+        with pytest.raises(Refused):
+            (list_folder if is_folder else read_text)(root, name)
+    if not tried:
+        pytest.skip("this volume has short names turned off")
+
+
+@pytest.mark.parametrize("rel", ["prod.env", ".envrc", "secrets.yaml.bak", "secrets.bak", "secrets/prod.json", ".docker/config.json", "terraform.tfvars", ".htpasswd", "credentials.json.bak", "a/credentials/aws.yml"])
+def test_more_names_of_files_that_hold_secrets_are_refused(rel):
+    with pytest.raises(Refused):
+        check_name(rel)
+
+
+@pytest.mark.parametrize("rel", ["src/environment.py", "docs/secrets/README.md", "dev.env.example", "src/secretsmanager.py"])
+def test_names_that_only_look_like_the_new_secret_names_are_not_refused(rel):
+    check_name(rel)
+
+
+def test_a_file_with_a_second_name_may_be_one_from_outside_and_is_not_read(repo, tmp_path):
+    """A hard link looks like an ordinary file: no link check can see it, but it has more than one name on disk."""
+    outside = tmp_path / "outside-file.txt"
+    outside.write_text("not yours\n", encoding="utf-8")
+    root = repo({"a.py": "x\n"})
+    try:
+        os.link(outside, root / "hl.txt")
+    except (OSError, NotImplementedError):
+        pytest.skip("this system will not make a hard link")
+    with pytest.raises(Refused, match="more than one name"):
+        read_text(root, "hl.txt")
+    with pytest.raises(Refused):
+        make_proposal(root, "hl.txt", "changed\n")
+    assert read_text(root, "a.py").text.endswith("x")
+
+
+def test_a_read_that_ends_before_it_starts_is_refused_in_words(repo):
+    root = repo({"a.txt": "one\ntwo\nthree\nfour\nfive\n"})
+    with pytest.raises(Refused, match="before") as caught:
+        read_text(root, "a.txt", 5, 3)
+    assert caught.value.policy is False
+
+
+def test_a_byte_order_mark_is_not_shown_and_not_lost_by_an_edit(repo):
+    root = repo({"seed.txt": "s\n"})
+    (root / "bom.txt").write_bytes(b"\xef\xbb\xbfone\ntwo\n")
+    assert read_text(root, "bom.txt").text.splitlines()[0] == "    1 | one"
+    p = make_proposal(root, "bom.txt", "ONE\ntwo\n")
+    assert "+﻿ONE" in p.diff and (p.added, p.removed) == (1, 1)

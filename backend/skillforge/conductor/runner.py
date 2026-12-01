@@ -57,7 +57,7 @@ SYSTEM = (
     "Read only what the task needs. When the work is done, or you cannot go on, use finish."
 )
 
-_ZW = "​‌‍‎‏⁠﻿­"  # characters that show nothing: a tag with one inside its name is still a tag to a reader
+_ZW = "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad"  # characters that show nothing: a tag with one inside its name is still a tag to a reader
 _TAG_NAMES = ("plan", "allowed_files", "budget", "history", "person_answer")
 # A tag of ours in any spelling: spaces or invisible characters inside, attributes, a self-closing slash, a line break before the `>`.
 _OWN_TAGS = re.compile(

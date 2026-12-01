@@ -224,7 +224,7 @@ def read_text(root: Path, rel: str, first: int = 0, last: int = 0) -> Shown:
     there was more in the range that was asked for."""
     clean, path = _existing_file(root, rel)
     lines = _lines(_file_text(path, clean))
-    if lines and lines[0].startswith("﻿"):
+    if lines and lines[0].startswith("\ufeff"):
         lines[0] = lines[0][1:]  # a byte-order mark is not text: it is not shown, and an edit keeps it (see make_proposal)
     total = len(lines)
     start = first if first > 0 else 1
@@ -338,8 +338,8 @@ def make_proposal(root: Path, rel: str, new_text: str) -> Proposal:
     after = new_text.replace("\r\n", "\n").replace("\r", "\n")
     if before is not None and "\r\n" in before:
         after = after.replace("\n", "\r\n")  # the file's own line endings, so a changed line is one changed line and not the whole file
-    if before is not None and before.startswith("﻿") and not after.startswith("﻿"):
-        after = "﻿" + after  # the file's own byte-order mark: the model was not shown it, so an edit must not lose it
+    if before is not None and before.startswith("\ufeff") and not after.startswith("\ufeff"):
+        after = "\ufeff" + after  # the file's own byte-order mark: the model was not shown it, so an edit must not lose it
     if before is None and after == "":
         raise Refused("An empty new file is not proposed.", policy=False)
     if after == before:

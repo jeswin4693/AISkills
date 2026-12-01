@@ -24,7 +24,7 @@ from sqlalchemy import delete, select, update
 
 from ..conductor import TaskPlan
 from ..conductor.actions import MAX_PROPOSALS, Proposal, patch_text
-from ..conductor.runner import ANSWER_MAX, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, meters, run_until_pause, verdict
+from ..conductor.runner import ANSWER_MAX, CHANGE, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, change_cap, meters, run_until_pause, verdict
 from ..conductor.suite import allowed_files
 from ..db import LOCAL_USER_ID, Database, TaskRun
 from ..providers import LLMProvider, ProviderError
@@ -73,7 +73,7 @@ def default_cap(reading_budget: int) -> int:
 
 
 def _setup_for_meters(row: TaskRun) -> RunSetup:
-    return RunSetup(root=Path("."), plan_markdown="", allowed=(), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens)
+    return RunSetup(root=Path("."), plan_markdown="", allowed=(), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens, max_changed_lines=change_cap(row.tier, row.max_changed_lines))
 
 
 def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
@@ -83,7 +83,7 @@ def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
         "id": row.id, "plan_id": row.plan_id, "status": row.status, "outcome": row.outcome, "verdict": verdict(row.outcome, state), "rev": row.rev, "repo": row.repo_name,
         "task": _cut(row.task, TASK_SHOWN if not full else 2000), "tier": row.tier, "created_at": row.created_at, "updated_at": row.updated_at,
         "meters": meters(_setup_for_meters(row), state), "pause": row.pause, "error": row.error, "retryable": row.retryable, "summary": state.summary,
-        "proposed": len(state.proposals), "step_count": len(state.steps),
+        "proposed": len(state.proposals), "step_count": len(state.steps), "stopping": bool(row.stop_requested and row.status == "working"),
     }
     if full:
         view["steps"] = [{k: v for k, v in step.items() if k != "key"} for step in state.steps]
@@ -110,7 +110,7 @@ class TaskRuns:
         allowed, left_out = allowed_files(plan)
         budget = plan.token_plan.budget
         return {
-            "plan_id": plan_id, "repo": plan.repo, "tier": plan.tier.tier, "reading_budget": budget, "max_model_tokens": default_cap(budget),
+            "plan_id": plan_id, "repo": plan.repo, "tier": plan.tier.tier, "reading_budget": budget, "max_model_tokens": default_cap(budget), "max_changed_lines": change_cap(plan.tier.tier),
             "allowed": allowed[:ALLOWED_SHOWN], "allowed_count": len(allowed), "left_out": left_out,
             "limits": {"min_model_tokens": MIN_MODEL_CAP, "max_model_tokens": MAX_MODEL_CAP, "max_steps": MAX_STEPS, "max_refusals": MAX_REFUSALS, "max_proposals": MAX_PROPOSALS, "warn_percent": int(WARN * 100)},
             "sends": SENDS, "refuses": list(REFUSES), "not_run": list(NOT_RUN),
@@ -184,7 +184,7 @@ class TaskRuns:
                 return run_view(going)
             s.add(TaskRun(
                 id=rid, created_at=stamp, updated_at=stamp, user_id=user, plan_id=plan_id, plan_fingerprint=approval["fingerprint"], tier=plan.tier.tier, task=plan.prompt,
-                repo_name=plan.repo, repo_ref=source_of(found), status="working", outcome="", rev=0, reading_budget=budget, max_model_tokens=cap, state=RunState().as_json(),
+                repo_name=plan.repo, repo_ref=source_of(found), status="working", outcome="", rev=0, reading_budget=budget, max_model_tokens=cap, max_changed_lines=change_cap(plan.tier.tier), state=RunState().as_json(),
                 pause=None, error="", retryable=False,
             ))
         self.runner.submit(self._execute, rid)
@@ -214,7 +214,7 @@ class TaskRuns:
         with self.db.session() as s:
             row = self._row(s, rid, user)
             if row.status == "working":
-                raise WrongState("This run is still going. Wait for it to pause or end, then delete it.")
+                raise WrongState("This run is still going. Stop it first, or wait for it to pause or end, then delete it.")
             s.delete(row)
 
     # ---- what a person can do to a run that waits --------------------------------------------------------------------
@@ -264,13 +264,22 @@ class TaskRuns:
         self._ready(row)
         state = self._state_of(row)
         meter = str((row.pause or {}).get("meter", ""))
-        if meter in (READING, MODEL) and meter not in state.acked:
+        if meter in (READING, MODEL, CHANGE) and meter not in state.acked:
             state.acked.append(meter)
         self._resume(rid, rev, state, user, _stamp())
         return self.get(rid, user)
 
     def stop(self, rid: str, rev: int, user: str = LOCAL_USER_ID) -> dict[str, Any]:
-        """End a run that waits. What it proposed so far is kept."""
+        """End a run that waits, or ask one that is WORKING to stop: it ends at the next step boundary (at most one model call later) and nothing the model last asked for is carried out.
+        What it proposed so far is kept. Asking twice changes nothing."""
+        with self.db.session() as s:
+            status = self._row(s, rid, user).status
+        if status == "working":
+            with self.db.session() as s:
+                s.execute(update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "working", TaskRun.user_id == user).values(stop_requested=True, updated_at=_stamp()))
+            return self.get(rid, user)
+        if status != "paused":
+            raise WrongState("This run is not going or waiting, so there is nothing to stop.")
         self._waiting(rid, rev, user, None)
         with self.db.session() as s:
             claimed = s.execute(
@@ -297,7 +306,7 @@ class TaskRuns:
                 raise WrongState("Another run of this plan is already going or waiting for you. Finish or stop it first.")
             claimed = s.execute(
                 update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "failed", TaskRun.user_id == user)
-                .values(status="working", outcome="", error="", retryable=False, rev=TaskRun.rev + 1, updated_at=_stamp())
+                .values(status="working", outcome="", error="", retryable=False, rev=TaskRun.rev + 1, updated_at=_stamp(), stop_requested=False)
             ).rowcount == 1
         if not claimed:
             raise WrongState("Only a run that failed can be tried again.")
@@ -310,19 +319,27 @@ class TaskRuns:
         with self.db.session() as s:
             s.execute(update(TaskRun).where(TaskRun.id == rid).values(state=state.as_json(), updated_at=_stamp()))
 
-    def _settle(self, rid: str, state: RunState, ending: Ending) -> None:
-        values: dict[str, Any] = {
-            "status": {"paused": "paused", "finished": "done", "stopped": "stopped"}[ending.status], "outcome": ending.outcome, "state": state.as_json(), "pause": ending.pause,
-            "error": "", "retryable": False, "updated_at": _stamp(),
-        }
-        if ending.status == "paused":
-            values["rev"] = TaskRun.rev + 1  # a new pause is a new state for the person to have seen
+    def _stop_requested(self, rid: str) -> bool:
+        """Whether a person asked this run to stop. The loop asks between steps, so a stop is seen within one model call."""
         with self.db.session() as s:
+            return bool(s.execute(select(TaskRun.stop_requested).where(TaskRun.id == rid)).scalar_one_or_none())
+
+    def _settle(self, rid: str, state: RunState, ending: Ending) -> None:
+        status, outcome, pause = {"paused": "paused", "finished": "done", "stopped": "stopped"}[ending.status], ending.outcome, ending.pause
+        with self.db.session() as s:
+            asked = bool(s.execute(select(TaskRun.stop_requested).where(TaskRun.id == rid)).scalar_one_or_none())
+            if ending.status == "paused" and asked:  # a stop that came just as the run paused wins: the person asked for the run to end, not to wait
+                status, outcome, pause = "stopped", "stopped_by_person", None
+            values: dict[str, Any] = {"status": status, "outcome": outcome, "state": state.as_json(), "pause": pause, "error": "", "retryable": False, "updated_at": _stamp(), "stop_requested": False}
+            if status == "paused":
+                values["rev"] = TaskRun.rev + 1  # a new pause is a new state for the person to have seen
             s.execute(update(TaskRun).where(TaskRun.id == rid).values(**values))
 
     def _fail(self, rid: str, message: str, retryable: bool) -> None:
         with self.db.session() as s:
-            s.execute(update(TaskRun).where(TaskRun.id == rid).values(status="failed", outcome="failed", pause=None, error=message, retryable=retryable, updated_at=_stamp()))
+            s.execute(
+                update(TaskRun).where(TaskRun.id == rid).values(status="failed", outcome="failed", pause=None, error=message, retryable=retryable, updated_at=_stamp(), stop_requested=False)
+            )
 
     def _execute(self, rid: str) -> None:
         """Run from the saved state until the next pause or the end, and record how it ended. Never raises: a thread pool would swallow it."""
@@ -331,14 +348,17 @@ class TaskRuns:
                 row = self._row(s, rid, None)  # a background job acts for the run's own owner
             plan, markdown, root = self._ready(row)
             allowed, _ = allowed_files(plan)
-            setup = RunSetup(root=root, plan_markdown=markdown, allowed=tuple(allowed), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens)
+            setup = RunSetup(
+                root=root, plan_markdown=markdown, allowed=tuple(allowed), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens,
+                max_changed_lines=change_cap(row.tier, row.max_changed_lines),
+            )
             try:
                 state = RunState.parse(row.state)  # never an empty run made from a damaged record
             except ValueError:  # trying again cannot help
                 self._fail(rid, "The saved record of this run is damaged, so it cannot go on. Delete it and start a new run.", retryable=False)
                 return
             provider = self.provider_for(row.user_id)  # whose spending this is: the person the run belongs to
-            ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st))
+            ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st), should_stop=lambda: self._stop_requested(rid))
             self._settle(rid, state, ending)
         except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and trying again can help; a refusal cannot
             self._fail(rid, str(exc), retryable=exc.kind not in NOT_RETRYABLE)

@@ -226,6 +226,9 @@ class TaskRun(Base):
     pause: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"kind": "question" | "budget", "meter", "text"} while paused
     error: Mapped[str] = mapped_column(Text, default="")
     retryable: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Slice AT: a person asked a run that is working to stop (the loop looks at it between steps and ends the run), and the most lines the run may change (0: the tier's default).
+    stop_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    max_changed_lines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
 class ModelCall(Base):

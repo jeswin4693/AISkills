@@ -79,15 +79,15 @@ class Metered(MockProvider):
         return UsageTotals(n, n * self.per_call[0], n * self.per_call[1])
 
 
-def setup(root, *, plan: str = PLAN, allowed=("cli.py",), reading: int = 10_000, cap: int = 1_000_000) -> RunSetup:
-    return RunSetup(root=root, plan_markdown=plan, allowed=tuple(allowed), reading_budget=reading, max_model_tokens=cap)
+def setup(root, *, plan: str = PLAN, allowed=("cli.py",), reading: int = 10_000, cap: int = 1_000_000, changed: int = 1_000_000) -> RunSetup:
+    return RunSetup(root=root, plan_markdown=plan, allowed=tuple(allowed), reading_budget=reading, max_model_tokens=cap, max_changed_lines=changed)
 
 
-def go(root, script, state: RunState | None = None, provider=None, **kw) -> tuple[Ending, RunState, list[RunState]]:
-    """Run one stretch. Returns how it ended, the state it changed, and a copy of the state as saved after each step."""
+def go(root, script, state: RunState | None = None, provider=None, stop=None, **kw) -> tuple[Ending, RunState, list[RunState]]:
+    """Run one stretch. Returns how it ended, the state it changed, and a copy of the state as saved after each step. `stop` is the runner's `should_stop`."""
     current = state if state is not None else RunState()
     saved: list[RunState] = []
-    ending = run_until_pause(provider or script.provider(), setup(root, **kw), current, save=lambda s: saved.append(RunState.from_json(s.as_json())))
+    ending = run_until_pause(provider or script.provider(), setup(root, **kw), current, save=lambda s: saved.append(RunState.from_json(s.as_json())), should_stop=stop)
     return ending, current, saved
 
 
@@ -166,6 +166,77 @@ def test_two_replacements_that_differ_only_in_what_they_replace_are_not_the_same
     assert ending.outcome == "finished"
     ending, _, _ = go(project, Script(replace("cli.py", "line 3\n", "a\n"), replace("cli.py", "line 3\n", "a\n"), finish()))
     assert ending.outcome == "stopped_repeat"
+
+
+# ---- slice AT: stop a run that is working, and the size of the change ------------------------------------------------------------------------
+
+
+def test_a_stop_asked_before_the_run_starts_asks_no_model(project):
+    script = Script(read("cli.py", 1, 2), finish())
+    ending, state, _ = go(project, script, stop=lambda: True)
+    assert (ending.status, ending.outcome, len(state.steps)) == ("stopped", "stopped_by_person", 0) and script.prompts == []
+
+
+def test_a_stop_that_arrives_while_the_model_is_answering_means_its_action_is_not_carried_out(project):
+    """The call cannot be taken back (its tokens are spent and counted), but what it asked for must not happen."""
+    script = Script(replace("cli.py", "line 3\n", "x\n"), finish())
+    before = tree(project)
+    ending, state, _ = go(project, script, stop=lambda: len(script.prompts) >= 1)  # false at the top of the first step, true once the model has been asked
+    assert (ending.outcome, len(state.steps), state.proposals) == ("stopped_by_person", 0, {}) and state.model_tokens > 0 and tree(project) == before
+
+
+def test_a_stop_after_a_step_ends_the_run_at_that_boundary_and_keeps_what_was_proposed(project):
+    state = RunState()
+    script = Script(replace("cli.py", "line 3\n", "three\n"), read("cli.py", 1, 5), finish())
+    ending, state, _ = go(project, script, state, stop=lambda: len(state.steps) >= 1)
+    assert (ending.status, ending.outcome, len(state.steps)) == ("stopped", "stopped_by_person", 1) and list(state.proposals) == ["cli.py"]
+    assert len(script.prompts) == 1  # the model was not asked again
+
+
+def test_a_run_that_is_not_stopped_is_not_changed_by_having_a_stop_check(project):
+    ending, _, _ = go(project, Script(read("cli.py", 1, 2), finish()), stop=lambda: False)
+    assert ending.outcome == "finished"
+
+
+def test_the_size_of_the_change_is_the_lines_added_and_removed_in_all_the_proposals_and_a_replaced_proposal_counts_once(project):
+    first = "".join(f"line {n}\n" for n in range(1, 11)).replace("line 1\n", "one\n")
+    script = Script(edit("cli.py", first + "".join(f"line {n}\n" for n in range(11, 41))), edit("cli.py", "".join(f"line {n}\n" for n in range(1, 40)).replace("line 2\n", "two\n") + "x\n"), finish())
+    _, state, _ = go(project, script)
+    last = state.proposals["cli.py"]
+    assert meters(setup(project), state)["change"]["used"] == last["added"] + last["removed"]  # the earlier whole-file proposal was replaced, not added to it
+
+
+def test_the_size_of_the_change_pauses_at_80_percent_once_and_not_again_after_continue(project):
+    lines = ("line 3\n", "line 4\n", "line 5\n", "line 6\n")
+    script = Script(*[replace("cli.py", old, f"changed {old}") for old in lines], finish())
+    ending, state, _ = go(project, script, changed=10)  # each change is +1 -1: four of them are 8 of 10 lines
+    assert (ending.status, ending.outcome, ending.pause["kind"], ending.pause["meter"]) == ("paused", "waiting_budget", "budget", "change") and "8 of 10 lines" in ending.pause["text"]
+    assert meters(setup(project, changed=10), state)["change"] == {"used": 8, "cap": 10, "percent": 80}
+    state.acked.append("change")
+    ending, _, _ = go(project, Script(finish("Done.")), state, changed=10)
+    assert ending.outcome == "finished"
+
+
+def test_a_change_that_would_pass_the_limit_is_refused_in_words_and_a_smaller_one_still_works(project):
+    script = Script(
+        replace("cli.py", "line 3\n", "three\n"),  # 2 lines
+        replace("cli.py", "line 5\nline 6\nline 7\n", "a\nb\nc\n"),  # 6 more: 8 in all, over 6
+        replace("cli.py", "line 9\n", "nine\n"),  # 2 more: 4 in all
+        finish("Done with less."),
+    )
+    ending, state, _ = go(project, script, changed=6)
+    assert (ending.outcome, state.refusals) == ("finished", 0) and [s["refused"] for s in state.steps] == [False, True, False, False]
+    assert "over the 6" in script.prompts[2] and "Propose a smaller change" in script.prompts[2] and state.proposals["cli.py"]["added"] + state.proposals["cli.py"]["removed"] == 4
+
+
+def test_a_change_that_uses_the_limit_exactly_stops_the_run_and_keeps_it(project):
+    ending, state, _ = go(project, Script(replace("cli.py", "line 3\n", "three\n"), finish()), changed=2)
+    assert (ending.status, ending.outcome) == ("stopped", "stopped_budget") and list(state.proposals) == ["cli.py"]
+
+
+def test_the_meters_say_how_much_may_still_change(project):
+    assert set(meters(setup(project, changed=40), RunState())) == {"reading", "model", "change"}
+    assert meters(setup(project, changed=0), RunState())["change"]["percent"] == 100  # a limit of nothing is already used up
 
 
 def test_a_listing_is_an_action_too(project):
@@ -467,5 +538,7 @@ def test_the_verdict_comes_from_the_code_and_never_calls_a_run_safe_or_right():
 def test_the_meters_say_how_far_each_budget_has_gone():
     state = RunState(reading_tokens=500, model_tokens=3_000, model_basis="reported")
     m = meters(setup(None, reading=1_000, cap=12_000), state)  # type: ignore[arg-type]
-    assert m == {"reading": {"used": 500, "budget": 1_000, "percent": 50}, "model": {"used": 3_000, "cap": 12_000, "percent": 25, "basis": "reported"}}
+    assert m == {
+        "reading": {"used": 500, "budget": 1_000, "percent": 50}, "model": {"used": 3_000, "cap": 12_000, "percent": 25, "basis": "reported"}, "change": {"used": 0, "cap": 1_000_000, "percent": 0},
+    }
     assert math.isclose(50, m["reading"]["percent"])

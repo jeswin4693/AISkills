@@ -100,7 +100,7 @@ class Database:
             )
             task_runs = s.execute(  # a run that was WAITING for a person (paused) is still waiting: only one that was in the middle of a step is lost, and its saved steps stay
                 update(TaskRun).where(TaskRun.status == "working").values(
-                    status="failed", retryable=True, updated_at=stamp,
+                    status="failed", retryable=True, updated_at=stamp, stop_requested=False,  # a stop asked before the restart must not silently cancel the retry
                     error="The server stopped while this was running. Retry to go on from the saved steps.",
                 )
             )

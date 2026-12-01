@@ -41,6 +41,15 @@ WARN = 0.8  # a budget this far used pauses the run for the person
 
 READING = "reading"
 MODEL = "model"
+CHANGE = "change"
+# Lines a run may change (added plus removed, across all its proposals), by the plan's tier: the plan says no size, so the tier (code's measure of how much a task can reach) stands in for it.
+# Defaults, not rules: the Conductor's stop "the change grows much larger than the plan said".
+CHANGE_LINES = {0: 40, 1: 150, 2: 600, 3: 1500}
+
+
+def change_cap(tier: int, stored: int = 0) -> int:
+    """The limit on changed lines for a run: what its row stored, or the tier's default (a row made before the limit existed stores 0)."""
+    return stored if stored > 0 else CHANGE_LINES.get(tier, CHANGE_LINES[2])
 
 SYSTEM = (
     "You are carrying out a task plan that a person approved, in the project folder they chose. You cannot change anything: you can only read, and keep the text you propose for a file as a diff "
@@ -86,6 +95,7 @@ class RunSetup:
     allowed: tuple[str, ...]
     reading_budget: int  # estimated tokens of file text the model may be shown: the plan's own budget
     max_model_tokens: int  # tokens the provider reports for this run's calls (estimated when it reports none)
+    max_changed_lines: int = 1_000_000  # lines added plus removed across the proposals (`change_cap`); a caller that does not say gets no limit that matters
 
 
 @dataclass
@@ -147,11 +157,19 @@ def _percent(used: int, cap: int) -> int:
     return int(100 * used / cap) if cap > 0 else 100
 
 
+def changed_lines(state: RunState) -> int:
+    """Lines added plus removed across the run's proposals. A file's later proposal replaces its earlier one, so each file counts once."""
+    return sum(int(p["added"]) + int(p["removed"]) for p in state.proposals.values())
+
+
 def meters(setup: RunSetup, state: RunState) -> dict[str, dict[str, Any]]:
-    """How far each budget has gone. The reading meter is an estimate (about 4 characters a token, the plan's own unit); the model meter is what the provider reported, or an estimate, and says which."""
+    """How far each budget has gone. The reading meter is an estimate (about 4 characters a token, the plan's own unit); the model meter is what the provider reported, or an estimate, and says which;
+    the change meter counts lines changed against the limit for the plan's tier."""
+    changed = changed_lines(state)
     return {
         READING: {"used": state.reading_tokens, "budget": setup.reading_budget, "percent": _percent(state.reading_tokens, setup.reading_budget)},
         MODEL: {"used": state.model_tokens, "cap": setup.max_model_tokens, "percent": _percent(state.model_tokens, setup.max_model_tokens), "basis": state.model_basis},
+        CHANGE: {"used": changed, "cap": setup.max_changed_lines, "percent": _percent(changed, setup.max_changed_lines)},
     }
 
 
@@ -325,6 +343,12 @@ def _act(action: Action, setup: RunSetup, state: RunState) -> _Done:
             others = sum(len(p.get("text", "")) for path, p in state.proposals.items() if path != rel)
             if others + len(proposal.text) > PROPOSED_MAX_CHARS:
                 raise Refused(f"This run holds too much proposed text ({others + len(proposal.text):,} characters; the most is {PROPOSED_MAX_CHARS:,}). Finish, or propose less.", policy=False)
+            others_lines = sum(int(p["added"]) + int(p["removed"]) for path, p in state.proposals.items() if path != rel)  # a file's new proposal replaces its old one, so only the others count
+            total_lines = others_lines + proposal.added + proposal.removed
+            if total_lines > setup.max_changed_lines:
+                raise Refused(
+                    f"This would make the change {total_lines:,} lines (added plus removed), over the {setup.max_changed_lines:,} the plan's tier allows. Propose a smaller change, or finish.", policy=False,
+                )
             state.proposals[rel] = proposal.as_dict()
             what = "proposal for" if action.action == "propose_edit" else "change to"
             return _Done(f"Kept your {what} {rel} (+{proposal.added} -{proposal.removed} lines in all). Nothing was changed: the person applies it later. A later whole-file proposal for the same file replaces this one.")
@@ -345,14 +369,20 @@ def _before(setup: RunSetup, state: RunState) -> Ending | None:
     """What must happen before the model is asked again: a limit that stops the run, or a budget at 80% that waits for the person."""
     if len(state.steps) >= MAX_STEPS:
         return Ending("stopped", "stopped_steps")
-    meters_now = ((READING, state.reading_tokens, setup.reading_budget), (MODEL, state.model_tokens, setup.max_model_tokens))
+    meters_now = (
+        (READING, state.reading_tokens, setup.reading_budget), (MODEL, state.model_tokens, setup.max_model_tokens), (CHANGE, changed_lines(state), setup.max_changed_lines),
+    )
     if any(used >= cap for _, used, cap in meters_now):
         return Ending("stopped", "stopped_budget")
     for name, used, cap in meters_now:
         if used >= cap * WARN and name not in state.acked:
-            label = "reading" if name == READING else "model-token"
-            estimated = " (estimated)" if name == READING or state.model_basis != "reported" else ""
-            return Ending("paused", "waiting_budget", {"kind": "budget", "meter": name, "text": f"The {label} budget is {_percent(used, cap)}% used: {used:,} of {cap:,} tokens{estimated}."})
+            if name == CHANGE:
+                text = f"The change is {_percent(used, cap)}% of what the plan's tier allows: {used:,} of {cap:,} lines changed (added plus removed)."
+            else:
+                label = "reading" if name == READING else "model-token"
+                estimated = " (estimated)" if name == READING or state.model_basis != "reported" else ""
+                text = f"The {label} budget is {_percent(used, cap)}% used: {used:,} of {cap:,} tokens{estimated}."
+            return Ending("paused", "waiting_budget", {"kind": "budget", "meter": name, "text": text})
     return None
 
 
@@ -365,11 +395,15 @@ def _save(save: Callable[[RunState], None] | None, state: RunState) -> None:
         log.warning("could not save the state of a run", exc_info=True)
 
 
-def run_until_pause(provider: LLMProvider, setup: RunSetup, state: RunState, *, save: Callable[[RunState], None] | None = None) -> Ending:
+def run_until_pause(
+    provider: LLMProvider, setup: RunSetup, state: RunState, *, save: Callable[[RunState], None] | None = None, should_stop: Callable[[], bool] | None = None,
+) -> Ending:
     """Run from `state` until the model finishes, a question or a budget waits for the person, or a limit stops it. `state` is changed as it goes and `save` is called after every step.
     A model that cannot be asked raises its `ProviderError`; the steps before it were saved and a pending answer is still pending, so a retry continues."""
     full: dict[int, str] = {}  # the whole result of each step of THIS stretch; an earlier stretch's results are only what was saved
     while True:
+        if should_stop is not None and should_stop():  # a person asked to stop: at a step boundary, before the model is asked again
+            return Ending("stopped", "stopped_by_person")
         ending = _before(setup, state)
         if ending is not None:
             return ending
@@ -393,6 +427,9 @@ def run_until_pause(provider: LLMProvider, setup: RunSetup, state: RunState, *, 
         state.model_tokens += spent
         state.model_basis = basis if state.model_basis in ("", basis) else "mixed"
         state.pending_answer = None  # the model has now been shown it
+        if should_stop is not None and should_stop():  # a stop that came while the model was answering: the call cannot be taken back (its tokens count), but its action is not carried out
+            _save(save, state)
+            return Ending("stopped", "stopped_by_person")
         number = len(state.steps) + 1
         key = _key(action)
         # The same action twice in a row, within one stretch. A step from an EARLIER stretch (before a pause or a restart) only has its result cut short and the model is told to read it again,
@@ -414,4 +451,7 @@ def run_until_pause(provider: LLMProvider, setup: RunSetup, state: RunState, *, 
             return Ending("stopped", "stopped_refusals")
 
 
-__all__ = ["ANSWER_MAX", "ASK_MAX", "Ending", "MAX_REFUSALS", "MAX_STEPS", "MODEL", "NOT_RUN", "PLAN_CHARS", "READING", "RunSetup", "RunState", "SYSTEM", "WARN", "meters", "run_until_pause", "verdict"]
+__all__ = [
+    "ANSWER_MAX", "ASK_MAX", "CHANGE", "CHANGE_LINES", "Ending", "MAX_REFUSALS", "MAX_STEPS", "MODEL", "NOT_RUN", "PLAN_CHARS", "READING", "RunSetup", "RunState", "SYSTEM", "WARN", "change_cap",
+    "changed_lines", "meters", "run_until_pause", "verdict",
+]

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 
 import pytest
 from sqlalchemy import inspect, select, update
@@ -21,7 +22,7 @@ from skillforge.builder import BadRequest, SessionNotFound, WrongState
 from skillforge.builder.task_runs import MAX_MODEL_CAP, MIN_MODEL_CAP, default_cap
 from skillforge.conductor.actions import Action
 from skillforge.conductor.models import GapAsked, RuleSelection, TaskReading
-from skillforge.conductor.runner import MAX_STEPS, NOT_RUN, RunState
+from skillforge.conductor.runner import CHANGE_LINES, MAX_STEPS, NOT_RUN, Ending, RunState
 from skillforge.db import Database, ModelCall, PlanSession, TaskRun
 from skillforge.providers import ProviderError
 
@@ -63,10 +64,14 @@ class Brain:
     def __init__(self, *actions) -> None:
         self.actions = list(actions)
         self.prompts: list[str] = []
+        self.on_call: dict[int, Callable[[], None]] = {}  # something to do while the model is being asked for call number N (counting from 0): a person pressing Stop, say
 
     def __call__(self, schema, prompt, system):
         if schema is Action:
             self.prompts.append(prompt)
+            hook = self.on_call.get(len(self.prompts) - 1)
+            if hook is not None:
+                hook()
             assert self.actions, "the script ran out: the run asked for more steps than the test planned"
             return self.actions.pop(0)
         if schema is TaskReading:
@@ -399,6 +404,125 @@ def test_a_paused_run_does_not_go_on_under_a_different_approval_and_can_still_be
         lab.start()  # the waiting run is not handed out as if it belonged to this approval
     assert lab.runs.stop(view["id"], view["rev"])["outcome"] == "stopped_by_person"
     assert lab.start()["status"] == "done"  # and with it out of the way a run of the new approval starts
+
+
+# ---- slice AT: stop a run that is working, and the size of the change -------------------------------------------------------------------------
+
+
+def as_if_working(lab: Lab, rid: str, **more) -> None:
+    """Put a run into the state a background job would have it in (the inline job runner finishes before a test can look)."""
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == rid).values(status="working", pause=None, **more))
+
+
+def test_a_run_that_is_working_can_be_asked_to_stop_and_says_it_is_stopping(make, root):
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()
+    as_if_working(lab, view["id"])
+    asked = lab.runs.stop(view["id"], view["rev"])
+    assert (asked["status"], asked["stopping"]) == ("working", True) and lab.row(view["id"]).stop_requested is True
+    assert lab.runs.stop(view["id"], view["rev"])["stopping"] is True  # asking twice changes nothing
+
+
+def test_the_job_that_finds_the_stop_flag_ends_the_run_without_asking_the_model(make, root):
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()
+    as_if_working(lab, view["id"], stop_requested=True)
+    asked_before = len(lab.brain.prompts)
+    lab.runs._execute(view["id"])
+    done = lab.runs.get(view["id"])
+    assert (done["status"], done["outcome"], done["stopping"]) == ("stopped", "stopped_by_person", False) and "You stopped the run" in done["verdict"]
+    assert len(lab.brain.prompts) == asked_before and lab.row(view["id"]).stop_requested is False
+
+
+def test_a_stop_that_comes_while_the_model_is_answering_ends_the_run_and_keeps_the_earlier_proposals(make, root):
+    lab = Lab(make, root, replace("src/util.py", "return open(path).read()", "return open(path).read().strip()"), read("src/util.py", 1, 2), finish())
+
+    def press_stop() -> None:
+        with lab.env.db.session() as s:
+            s.execute(update(TaskRun).where(TaskRun.status == "working").values(stop_requested=True))
+
+    lab.brain.on_call[1] = press_stop  # while the second action is being asked for
+    view = lab.start()
+    assert (view["status"], view["outcome"], view["step_count"], view["proposed"]) == ("stopped", "stopped_by_person", 1, 1)
+    assert len(lab.brain.prompts) == 2  # the model was not asked a third time, and its second answer was not carried out
+
+
+def test_a_stop_that_arrives_just_as_the_run_pauses_wins_over_the_pause(make, root):
+    lab = Lab(make, root, ask("Which function?"), finish())
+    view = lab.start()
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == view["id"]).values(status="working", stop_requested=True))
+    state = RunState.from_json(lab.row(view["id"]).state)
+    lab.runs._settle(view["id"], state, Ending("paused", "waiting_question", {"kind": "question", "meter": "", "text": "Which function?"}))
+    done = lab.runs.get(view["id"])
+    assert (done["status"], done["outcome"], done["pause"], done["stopping"]) == ("stopped", "stopped_by_person", None, False)
+
+
+def test_a_stop_of_a_run_that_has_ended_or_is_not_yours_is_refused(make, root):
+    lab = Lab(make, root, finish())
+    view = lab.start()
+    with pytest.raises(WrongState, match="nothing to stop"):
+        lab.runs.stop(view["id"], view["rev"])
+    with pytest.raises(SessionNotFound):
+        lab.runs.stop(view["id"], view["rev"], user="c" * 32)
+
+
+def test_a_restart_clears_a_stop_that_was_asked_and_a_retry_goes_on(make, root):
+    lab = Lab(make, root, ask("Which function?"), finish("Went on after the retry."))
+    view = lab.start()
+    as_if_working(lab, view["id"], stop_requested=True)
+    assert lab.env.db.recover_interrupted() >= 1
+    failed = lab.runs.get(view["id"])
+    assert (failed["status"], failed["stopping"]) == ("failed", False) and lab.row(view["id"]).stop_requested is False
+    assert lab.runs.retry(view["id"])["status"] == "done"  # the stop that was asked before the restart did not silently cancel the retry
+
+
+def test_a_working_run_cannot_be_deleted_and_the_words_say_to_stop_it_first(make, root):
+    lab = Lab(make, root, finish())
+    with lab.env.db.session() as s:
+        s.add(raw_row(id="b" * 32, status="working"))
+    with pytest.raises(WrongState, match="Stop it first"):
+        lab.runs.delete("b" * 32)
+
+
+def test_a_run_starts_with_the_changed_lines_limit_of_its_plans_tier(make, root):
+    lab = Lab(make, root, finish())
+    view = lab.start()
+    assert view["meters"]["change"] == {"used": 0, "cap": CHANGE_LINES[view["tier"]], "percent": 0} and lab.row(view["id"]).max_changed_lines == CHANGE_LINES[view["tier"]]
+    assert lab.runs.preview(lab.pid)["max_changed_lines"] == CHANGE_LINES[view["tier"]]
+
+
+def test_a_run_made_before_the_limit_existed_uses_its_tiers_default(make, root):
+    lab = Lab(make, root)
+    with lab.env.db.session() as s:
+        s.add(raw_row(id="d" * 32, status="done", tier=1, max_changed_lines=0, state=RunState().as_json()))
+    assert lab.runs.get("d" * 32)["meters"]["change"]["cap"] == CHANGE_LINES[1] == 150
+
+
+def test_continuing_past_the_size_of_the_change_is_allowed_once_like_the_other_meters(make, root):
+    lab = Lab(make, root, ask("Which function?"), finish("Went on."))
+    view = lab.start()
+    with lab.env.db.session() as s:  # the pause a change at 80% of its limit would have made
+        s.execute(update(TaskRun).where(TaskRun.id == view["id"]).values(pause={"kind": "budget", "meter": "change", "text": "The change is 80% of what the plan's tier allows."}))
+    done = lab.runs.proceed(view["id"], view["rev"])
+    assert done["status"] == "done" and "change" in RunState.from_json(lab.row(view["id"]).state).acked
+
+
+def test_the_database_gets_the_stop_flag_and_the_limit_on_upgrade(tmp_path):
+    db = Database(f"sqlite:///{(tmp_path / 'u.db').as_posix()}")
+    db.migrate("0013")
+    with db.engine.connect() as c:
+        assert not {"stop_requested", "max_changed_lines"} & {col["name"] for col in inspect(c).get_columns("task_runs")}
+    db.migrate()
+    with db.engine.connect() as c:
+        assert {"stop_requested", "max_changed_lines"} <= {col["name"] for col in inspect(c).get_columns("task_runs")}
+    with db.session() as s:
+        s.add(raw_row())
+    with db.session() as s:
+        row = s.execute(select(TaskRun)).scalars().first()
+        assert (row.stop_requested, row.max_changed_lines) == (False, 0)
+    db.close()
 
 
 def test_a_failed_run_cannot_be_retried_while_another_run_of_the_plan_is_live(make, root):

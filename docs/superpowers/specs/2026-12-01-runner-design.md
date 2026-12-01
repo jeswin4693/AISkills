@@ -71,3 +71,13 @@ Offline tests driven by a **scripted model** (a provider that returns the next a
 ## Left to the builder
 
 The exact secret-name list, the size caps (a read, a proposal, the history, the number of proposals), the prompt wording, and the page's layout. They are written down in the plan and in `docs/runner.md`, each with its reason.
+
+## Changed after the independent review (2026-12-01)
+
+The decisions table above is the design as approved. The review found that four of its calls were wrong or incomplete, so the code now differs from the table in these places (each fixed test-first; the reasons are in `docs/runner.md`, "What was checked"):
+
+- **A read that would pass the reading budget is refused in words; it does not end the run.** The table said it "is not shown" and the run stops at 100%. From 52% used, a read worth 48% more ended the whole run with no pause at 80%. Now the model is told how much is left and can ask for less. A run stops when the budget is used up exactly or the model meter reaches 100%.
+- **The reading meter counts folder listings too**, not only files: a listing is project text in the prompt.
+- **A resume checks the approval's fingerprint**, not only that the plan is approved now. The table said "approved and intact, and again at every resume"; reopening, changing an answer and approving again let a waiting run go on with the new text. `plan_fingerprint` is now read.
+- **The rules judge a path's real name**, and refuse a file with more than one name on disk (a hard link). The table's path rules judged only the spelling typed, which Windows short names (`ENV~1`) get around.
+- Also: tag-shaped text is removed until nothing is left; a failed call's tokens are counted; a damaged record is refused and not read as an empty run; a Retry may not bring a second live run of one plan.

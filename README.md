@@ -462,6 +462,18 @@ An agent that carries out an approved plan writes four files: requirements, desi
 - **Tests:** backend **4,703 passed / 6 skipped** (154 new), web 593 and a clean typecheck, browser **146 of 146**; **77 deliberate breaks, 74 caught** (3 weak tests strengthened, 2 dead code deleted, 1 untestable equivalent); **one independent review: 2 Critical** (a mere mention of `R1.1` counted as a criterion; a junction let it read outside the repository), **10 Important and a dozen Minor, all fixed test-first.**
 - **Limits, plainly:** it checks references, **not truth** ("passed" is the agent's word; a "found" test is a name that appears in its file); it reads a strict format and says which line to write when it does not match; no script for tiers 0 and 1; no page or API yet; one model and one toy task. The suite's token costs grew a little (phase skills 242 to 377, whole suites 1,329 to 4,175). Details: [docs/traceability.md](docs/traceability.md).
 
+## Run an approved plan, read-only (slice AS, Task Conductor step C5)
+
+An approved Task Plan can now be **run**. A model works through it on your folder, **one action at a time**, and code judges every action first ([doc](docs/runner.md), [the design](docs/superpowers/specs/2026-12-01-runner-design.md)). **Nothing in your folder is changed**: every edit the model proposes is kept as a diff you read and can download as a `.patch` file.
+
+- **Where:** the Task Plan page, section **8. Run it (reads only)**, once a plan is approved. Routes: `/api/task-runs` (off in the hosted version).
+- **What leaves your computer:** this is the first thing on the page that sends **file contents** to a model. The page says so first, and **Start** stays off until you tick the box. Names that look like keys or secrets, `.git`, dependency folders, links, binary, huge and hard-linked files are not read; **a secret in a file with an ordinary name would be sent**.
+- **The model's five actions:** read a file, list a folder, propose an edit (the whole new text of one file the plan allows), ask you a question, finish. Code refuses anything outside the folder (links and junctions are never followed, and a Windows short name such as `ENV~1` is judged by its real name), any file the plan does not list, and anything that looks like a secret.
+- **Two budgets:** the plan's reading budget, and a cap on the tokens the provider reports. At **80%** the run pauses and asks you; a read that would pass the reading budget is refused in words; a run stops when a budget is used up.
+- **Pauses wait as long as you take**, even across a restart. Every resume re-checks that the plan is still approved **under the same approval** and that the folder is the plan's repository.
+- **Checked:** backend **4,864 passed**, web 608, browser **152 of 152**, **62 deliberate breaks all caught**, one real run with Gemini (3 steps, 8 seconds, a one-line proposal that `git apply --check` accepted), and **one independent review: 1 Critical (a Windows short name read `.env`), 4 Important and 9 Minor, all fixed test-first** except one that is slice AT's work.
+- **Limits, plainly:** it applies nothing and runs no test (`finished` means the model said it was finished, not that the work is right); a whole file is proposed at a time, so a file over 60,000 characters can be read but not edited; a run that is working cannot be stopped; the secret-name list is a net, not a guarantee.
+
 ## Run the local API (the web UI talks to it)
 
 ```powershell

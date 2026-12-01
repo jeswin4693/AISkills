@@ -64,6 +64,7 @@ Tiers are named by the kind of work, never by a model. The mapping lives in code
 | `design`, `suggest` | `design` | skill drafts, suggest review and ideas |
 | `code` | `code` | helper scripts (later: MCP tool bodies, hook scripts) |
 | `act` | `actor` | `eval` replies (a model standing in for an agent) |
+| `conduct` | `code` | the runner (slice AS, [runner.md](runner.md)): one structured action at a time on a real folder, each judged by code first |
 
 ### Settings
 

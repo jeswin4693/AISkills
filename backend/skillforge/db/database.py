@@ -19,7 +19,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..graph.store import data_dir
-from .models import BuildSession, EvalRun, Job, ScanRun, SuggestRun
+from .models import BuildSession, EvalRun, Job, ScanRun, SuggestRun, TaskRun
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 
@@ -98,7 +98,13 @@ class Database:
                     error="The server stopped while this was running. Retry to run it again.",
                 )
             )
-            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount
+            task_runs = s.execute(  # a run that was WAITING for a person (paused) is still waiting: only one that was in the middle of a step is lost, and its saved steps stay
+                update(TaskRun).where(TaskRun.status == "working").values(
+                    status="failed", retryable=True, updated_at=stamp,
+                    error="The server stopped while this was running. Retry to go on from the saved steps.",
+                )
+            )
+            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount + task_runs.rowcount
 
     def close(self) -> None:
         self.engine.dispose()

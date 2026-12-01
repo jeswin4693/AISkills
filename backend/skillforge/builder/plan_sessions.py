@@ -192,19 +192,33 @@ class PlanSessions:
                 raise BadRequest("Answer at least one question first: there is nothing to plan again from.")
             return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=earlier_pairs(plan, answers))
 
-    def suite_source(self, pid: str, user: str = LOCAL_USER_ID) -> tuple[TaskPlan, str, dict[str, Any]]:
-        """What a suite is made from (slice AP): the plan, its approved Markdown (with the answers and the approval) and the approval. Only an APPROVED plan whose record is
-        still INTACT: a plan that is not approved has nothing a person has agreed to, and a record that no longer makes its fingerprint cannot be trusted."""
+    def _approved(self, pid: str, user: str, not_approved: str, changed: str) -> tuple[TaskPlan, str, dict[str, Any]]:
+        """The plan, its approved Markdown (with the answers and the approval) and the approval, only for an APPROVED plan whose record is still INTACT: a plan that is not approved has
+        nothing a person has agreed to, and a record that no longer makes its fingerprint cannot be trusted. The two sentences say what could not be done, for whoever asked."""
         with self.db.session() as s:
             row = self._row(s, pid, user)
             plan = _plan_of(row)
             if row.status != "approved":
-                raise WrongState("Approve the plan first: a suite is made from a plan a person approved.")
+                raise WrongState(not_approved)
             answers = Answers.from_json(row.answers)
             approval = _approval_view(row, answers)
             if approval is None or not approval["intact"]:
-                raise BadRequest("This plan's record changed after it was approved (it no longer makes the fingerprint that was approved), so no suite is made from it. Make the plan again.")
+                raise BadRequest(changed)
             return plan, render_approved(plan, answers, approval, _carried_now(row, answers)), approval
+
+    def suite_source(self, pid: str, user: str = LOCAL_USER_ID) -> tuple[TaskPlan, str, dict[str, Any]]:
+        """What a suite is made from (slice AP): an approved plan whose record is intact (see `_approved`)."""
+        return self._approved(
+            pid, user, "Approve the plan first: a suite is made from a plan a person approved.",
+            "This plan's record changed after it was approved (it no longer makes the fingerprint that was approved), so no suite is made from it. Make the plan again.",
+        )
+
+    def run_source(self, pid: str, user: str = LOCAL_USER_ID) -> tuple[TaskPlan, str, dict[str, Any]]:
+        """What a run is made from (slice AS): an approved plan whose record is intact, checked again at every start, resume and retry, so reopening a plan stops a run that waits for it."""
+        return self._approved(
+            pid, user, "Approve the plan first: a run only goes on while the plan is approved (it may have been reopened).",
+            "This plan's record changed after it was approved (it no longer makes the fingerprint that was approved), so it cannot be run. Make the plan again.",
+        )
 
     def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:
         """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers). With `source`, the plan was made again

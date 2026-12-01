@@ -1,0 +1,123 @@
+"""Runs of an approved Task Plan over HTTP (slice AS, docs/runner.md): read-only, a model answers one action at a time and code judges each, every edit is kept as a diff and never applied.
+
+A run reads a folder on the machine the server runs on, sends the text of the files it reads to that machine's model, and keeps the folder the person gave so a paused run can resume. So it is
+off in the hosted version, like every route that reads a folder. The person's own folder path is never sent back: a run names the folder by its name, and a GitHub link as `owner/repo`.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from ..builder.task_runs import MAX_MODEL_CAP, MIN_MODEL_CAP
+from .builds import get_builder
+from .scope import user_id
+
+HOSTED_OFF = (
+    "Task runs are turned off in the hosted version: a run reads a folder on the server, not on your computer, and it would use the server's model. "
+    "Use the local app on your own computer."
+)
+
+
+class StartBody(BaseModel):
+    """Starting a run. A body with a field that is not listed is refused, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str = Field(max_length=64)  # a kept plan that is approved
+    repo: str = Field(max_length=4096)  # the folder, or public GitHub link, the plan was made for: a plan never keeps one
+    max_model_tokens: int | None = Field(default=None, ge=MIN_MODEL_CAP, le=MAX_MODEL_CAP)  # none: the default, shown by the preview
+    confirm_contents_sent: bool = False  # must be true: the page sends it only after the person ticked that file contents are sent to the model
+
+
+class AnswerBody(BaseModel):
+    """The person's answer to the model's question. What an answer may be is decided (and said in words) by the service; the limit here only keeps a request small."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rev: int = Field(ge=0, le=1_000_000)  # the state the person was looking at
+    text: Annotated[str, Field(max_length=20_000)]
+
+
+class RevBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    rev: int = Field(ge=0, le=1_000_000)
+
+
+def _off(request: Request) -> None:
+    if request.app.state.hosted is not None:
+        raise HTTPException(403, HOSTED_OFF)
+
+
+def task_runs_router() -> APIRouter:
+    r = APIRouter()
+
+    # The static path is registered before /task-runs/{rid}, or "preview" would be read as a run id.
+    @r.get("/task-runs/preview")
+    def preview(request: Request, plan: str = Query(max_length=64)) -> dict:
+        """What a run of this approved plan would use and what it would send. No model is asked and no folder is read."""
+        _off(request)
+        return get_builder(request.app).task_runs.preview(plan, user=user_id(request))
+
+    @r.post("/task-runs", status_code=201)
+    def start(body: StartBody, request: Request) -> dict:
+        """Begin a run. Refused before anything is sent unless the plan is approved and intact, the consent is given and the folder is the plan's own repository. The model is asked in the
+        background: poll the run. A second start of the same plan while one is going or paused returns that run."""
+        _off(request)
+        return get_builder(request.app).task_runs.start(
+            body.plan_id, body.repo, max_model_tokens=body.max_model_tokens, confirm_contents_sent=body.confirm_contents_sent, user=user_id(request),
+        )
+
+    @r.get("/task-runs")
+    def list_runs(request: Request, plan: str | None = Query(default=None, max_length=64)) -> list[dict]:
+        """This person's runs, newest first, each without its steps and diffs. `plan` keeps the runs of one plan."""
+        _off(request)
+        return get_builder(request.app).task_runs.list(plan, user=user_id(request))
+
+    @r.get("/task-runs/{rid}")
+    def get_run(rid: str, request: Request) -> dict:
+        _off(request)
+        return get_builder(request.app).task_runs.get(rid, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/answer")
+    def answer(rid: str, body: AnswerBody, request: Request) -> dict:
+        """Answer the model's question in your own words and let the run go on. `rev` is the state you saw; 409 if it moved, or if the plan was reopened or the folder moved."""
+        _off(request)
+        return get_builder(request.app).task_runs.answer(rid, body.rev, body.text, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/continue")
+    def proceed(rid: str, body: RevBody, request: Request) -> dict:
+        """Let a run that is 80% through a budget go on up to its limit."""
+        _off(request)
+        return get_builder(request.app).task_runs.proceed(rid, body.rev, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/stop")
+    def stop(rid: str, body: RevBody, request: Request) -> dict:
+        """End a run that waits. What it proposed so far is kept."""
+        _off(request)
+        return get_builder(request.app).task_runs.stop(rid, body.rev, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/retry")
+    def retry(rid: str, request: Request) -> dict:
+        """Go on from the saved steps after the model could not be asked or the server stopped."""
+        _off(request)
+        return get_builder(request.app).task_runs.retry(rid, user=user_id(request))
+
+    @r.get("/task-runs/{rid}/patch")
+    def patch(rid: str, request: Request) -> Response:
+        """Every proposed edit as one patch file, for `git apply`. Nothing is applied by this route. 400 when the run proposed no edit."""
+        _off(request)
+        text = get_builder(request.app).task_runs.patch(rid, user=user_id(request))
+        return Response(text.encode("utf-8"), media_type="text/x-diff; charset=utf-8", headers={"Content-Disposition": f'attachment; filename="task-run-{rid[:8]}.patch"'})
+
+    @r.delete("/task-runs/{rid}")
+    def delete(rid: str, request: Request) -> dict:
+        _off(request)
+        get_builder(request.app).task_runs.delete(rid, user=user_id(request))
+        return {"deleted": True}
+
+    return r

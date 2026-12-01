@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, select, update
 
-from ..db import LOCAL_USER_ID, BuildSession, EvalRun, Job, ModelCall, ScanRun, SuggestRun
+from ..db import LOCAL_USER_ID, BuildSession, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskRun
 from ..db.models import UserModelRow
 from ..db.users import UserStore
 from ..library.package import LibraryError
@@ -84,7 +84,8 @@ def erase_person(builder: "Builder", user_id: str) -> EraseReport:
         suggestions = s.execute(delete(SuggestRun).where(SuggestRun.user_id == user_id)).rowcount
         labs = s.execute(delete(EvalRun).where(EvalRun.user_id == user_id)).rowcount
         scans = s.execute(delete(ScanRun).where(ScanRun.user_id == user_id)).rowcount
-        key = s.execute(delete(UserModelRow).where(UserModelRow.user_id == user_id)).rowcount == 1
+        s.execute(delete(TaskRun).where(TaskRun.user_id == user_id))  # (a task run is off in the hosted version, so a person has none; a row that exists is theirs and goes with them)
+        key =s.execute(delete(UserModelRow).where(UserModelRow.user_id == user_id)).rowcount == 1
 
     if builder.library_for is not None:
         try:

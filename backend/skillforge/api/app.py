@@ -47,6 +47,7 @@ from .quality import quality_router
 from .plan import plan_router, plans_router
 from .repos import repos_router
 from .scans import scans_router
+from .task_runs import task_runs_router
 from .scope import user_id, user_library
 from .settings import settings_router
 from .security import LocalOnlyMiddleware, allowed_origins
@@ -367,6 +368,7 @@ def create_app(
     api.include_router(repos_router())
     api.include_router(plan_router())
     api.include_router(plans_router())
+    api.include_router(task_runs_router())
     api.include_router(settings_router())
     api.include_router(plugins_router())
     app.include_router(api)

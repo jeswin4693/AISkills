@@ -28,7 +28,7 @@ from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
 from ..build.requirements import Question
 from ..build.scripts import ScriptRunner
-from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, now_text
+from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskRun, now_text
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
 from ..library import ImportReport, Library, LibraryError, import_skill
@@ -44,6 +44,7 @@ from .provider import env_provider
 from .repository import check_seed, record_evidence, seed_view
 from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
+from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
 from .usage import usage_summary
 
@@ -118,13 +119,13 @@ class Builder:
         return folders + [self.builds_root / sid for sid in ids if _ID.match(sid)]
 
     def working_for(self, user_id: str) -> int:
-        """How many things of this person are working right now: builds, Testing Lab runs, suggestion runs and behaviour scans. Deleting a library entry, or erasing a person,
-        waits until this is 0 (a plugin build reads the library while it works, and a run that writes its result after its rows are gone would leave a stray one).
-        This is not the limits' `active` count, which is about how many a person may run at once and does not include suggestion runs."""
+        """How many things of this person are working right now: builds, Testing Lab runs, suggestion runs, behaviour scans and task runs (a task run that waits for a person is paused, not
+        working). Deleting a library entry, or erasing a person, waits until this is 0 (a plugin build reads the library while it works, and a run that writes its result after its rows are gone
+        would leave a stray one). This is not the limits' `active` count, which is about how many a person may run at once and does not include suggestion runs."""
         with self.db.session() as s:
             return sum(
                 s.execute(select(func.count()).select_from(model).where(model.user_id == user_id, model.status == "working")).scalar_one()
-                for model in (BuildSession, EvalRun, SuggestRun, ScanRun)
+                for model in (BuildSession, EvalRun, SuggestRun, ScanRun, TaskRun)
             )
 
     def drop_runs_of(self, user_id: str, kind: str, name: str) -> int:
@@ -158,6 +159,12 @@ class Builder:
     def scans(self) -> ScanRuns:
         """Behaviour scans of a skill or agent: its instructions run in a simulated agent loop in the background, sharing this builder's database, job runner, model and each person's library."""
         return ScanRuns(self.db, self.runner, self.access.provider_for, self.library, self._library, self.space)
+
+    @property
+    def task_runs(self) -> TaskRuns:
+        """Runs of an approved Task Plan (slice AS): read-only, a model answers one action at a time and code judges each, edits are kept as diffs and never applied. It shares this builder's
+        database, job runner, model and kept plans; it is off in the hosted version (the routes say so)."""
+        return TaskRuns(self.db, self.runner, self.access.provider_for, self.plans)
 
     @property
     def evals(self) -> EvalRuns:

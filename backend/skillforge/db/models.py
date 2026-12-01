@@ -197,6 +197,37 @@ class PlanSession(Base):
     user_id: Mapped[str] = mapped_column(String(32), default=LOCAL_USER_ID, server_default=LOCAL_USER_ID, index=True)
 
 
+class TaskRun(Base):
+    """One run of an approved Task Plan (slice AS, docs/runner.md): a model answers one action at a time and code judges each, with every edit kept as a diff and never applied.
+
+    The whole record of what happened is `state` (`conductor.runner.RunState` as plain data), so a run can wait for a person as long as it takes and a server restart loses only the step
+    that was going on. `repo_ref` is the folder (or GitHub link) the person gave, kept ONLY so a paused run can find it again: no view ever returns it, and a run is shown by `repo_name`.
+    `plan_id` is a plain id and not a foreign key: deleting the plan leaves the run whole. Like a build, a scan and a Lab run, a run is running work while it is `working`; a `paused` run
+    waits for a person and is not."""
+
+    __tablename__ = "task_runs"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[str] = mapped_column(String(32))
+    user_id: Mapped[str] = mapped_column(String(32), default=LOCAL_USER_ID, server_default=LOCAL_USER_ID, index=True)
+    plan_id: Mapped[str] = mapped_column(String(32), index=True)
+    plan_fingerprint: Mapped[str] = mapped_column(String(64))  # the approval this run was started from
+    tier: Mapped[int] = mapped_column(Integer)
+    task: Mapped[str] = mapped_column(Text)  # the request, as the plan has it
+    repo_name: Mapped[str] = mapped_column(String(200), default="")
+    repo_ref: Mapped[str] = mapped_column(Text, default="")  # never returned
+    status: Mapped[str] = mapped_column(String(16), index=True)  # working, paused, done, stopped, failed
+    outcome: Mapped[str] = mapped_column(String(24), default="")  # the code the verdict is written from
+    rev: Mapped[int] = mapped_column(Integer, default=0)  # moves on every person action and every pause, so a click can only act on the state the person saw
+    reading_budget: Mapped[int] = mapped_column(Integer)
+    max_model_tokens: Mapped[int] = mapped_column(Integer)
+    state: Mapped[dict] = mapped_column(JSON, default=dict)
+    pause: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # {"kind": "question" | "budget", "meter", "text"} while paused
+    error: Mapped[str] = mapped_column(Text, default="")
+    retryable: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class ModelCall(Base):
     """One HTTP attempt at a model, for the session that asked for it. Counts and timings only: never a prompt or a reply."""
 

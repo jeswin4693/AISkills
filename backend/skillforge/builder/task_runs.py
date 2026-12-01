@@ -1,0 +1,333 @@
+"""Task runs: an approved Task Plan carried out read-only, kept as a row, polled, paused for a person and resumed (slice AS, docs/runner.md).
+
+The loop and every rule about what a model may do are in `conductor/runner.py` and `conductor/actions.py`: a model answers one action at a time, code judges each, an edit is only ever kept as a
+diff. What is new here is the bookkeeping, the same shape as the behaviour scans (`scans.py`): a run is a row, so the result survives a reload and a second click cannot start a second run of the same
+plan; one request thread checks (the plan is still approved and intact, the folder is still there and is the repository the plan was made for) BEFORE a pause is resumed, so a refusal reaches the person
+who clicked and the run stays paused; and the background job never raises.
+
+A run belongs to one person (another person's is "no such run"). It is off in the hosted version (the routes say so): it reads a folder on the server and spends the server's model. The folder the person
+gave is kept in the row only so a paused run can find it again, and no view ever returns it.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import delete, select, update
+
+from ..conductor import TaskPlan
+from ..conductor.actions import MAX_PROPOSALS, Proposal, patch_text
+from ..conductor.runner import ANSWER_MAX, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, meters, run_until_pause, verdict
+from ..conductor.suite import allowed_files
+from ..db import LOCAL_USER_ID, Database, TaskRun
+from ..providers import LLMProvider, ProviderError
+from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
+from .evals import NOT_RETRYABLE
+from .jobs import JobRunner
+from .plan_sessions import PlanSessions
+from .repository import display_name, resolve_repo, source_of
+
+MIN_MODEL_CAP = 10_000  # the fewest model tokens a run may be given
+MAX_MODEL_CAP = 2_000_000
+CAP_FACTOR = 3  # the default cap is this many times the plan's reading budget: each step sends the history again, so the model costs more than the reading does
+CAP_FLOOR = 40_000
+LIST_MAX = 50  # runs one list shows
+ALLOWED_SHOWN = 200
+TASK_SHOWN = 300
+_ID = re.compile(r"^[0-9a-f]{32}\Z")
+_START = threading.Lock()  # one check-then-add at a time: two clicks cannot both start a run of the same plan
+log = logging.getLogger(__name__)
+
+CHANGED = "This run was changed in another window. Reload it to see where it stands."
+SENDS = (
+    "File text leaves this computer. Every file the model asks to read (a few hundred lines at a time) is sent to your model provider, together with the approved plan and any answer you give. "
+    "Names that look like keys or secrets, the folders of the tool and of installed packages, links, binary files and very large files are not read, but a secret inside a file with an ordinary name "
+    "would be sent."
+)
+REFUSES = (
+    "Files and folders outside the project folder, and anything reached through a link or a junction.",
+    "Names that look like keys or secrets (.env, *.pem, *.key, id_rsa, credentials and secrets data files) and the folders .git, node_modules, .venv and similar.",
+    "Binary files, files that are not UTF-8 text, and files over 1,000,000 bytes.",
+    "An edit to any file that the plan's allowed list does not name exactly (the list the plan's rules show).",
+)
+
+
+def _stamp() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")  # to the microsecond, so two runs started together still sort in the order they started
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def default_cap(reading_budget: int) -> int:
+    """The model-token cap a run gets when the person sets none: a guess, shown before a run starts and measured on real runs (docs/runner.md)."""
+    return max(CAP_FLOOR, min(MAX_MODEL_CAP, CAP_FACTOR * reading_budget))
+
+
+def _setup_for_meters(row: TaskRun) -> RunSetup:
+    return RunSetup(root=Path("."), plan_markdown="", allowed=(), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens)
+
+
+def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
+    """A run as a page reads it. Never the folder's path and never a file's text (only the model's own proposals, as diffs, and the start of each step's result)."""
+    state = RunState.from_json(row.state)
+    view: dict[str, Any] = {
+        "id": row.id, "plan_id": row.plan_id, "status": row.status, "outcome": row.outcome, "verdict": verdict(row.outcome, state), "rev": row.rev, "repo": row.repo_name,
+        "task": _cut(row.task, TASK_SHOWN if not full else 2000), "tier": row.tier, "created_at": row.created_at, "updated_at": row.updated_at,
+        "meters": meters(_setup_for_meters(row), state), "pause": row.pause, "error": row.error, "retryable": row.retryable, "summary": state.summary,
+        "proposed": len(state.proposals), "step_count": len(state.steps),
+    }
+    if full:
+        view["steps"] = [{k: v for k, v in step.items() if k != "key"} for step in state.steps]
+        view["proposals"] = [{**state.proposals[path]} for path in sorted(state.proposals)]
+        view["answers"] = state.answers
+        view["refusals"] = state.refusals
+        view["not_run"] = list(NOT_RUN)
+        view["limits"] = {"max_steps": MAX_STEPS, "max_refusals": MAX_REFUSALS, "max_proposals": MAX_PROPOSALS, "warn_percent": int(WARN * 100)}
+    return view
+
+
+class TaskRuns:
+    def __init__(self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider], plans: PlanSessions) -> None:
+        self.db = db
+        self.runner = runner
+        self.provider_for = provider_for  # the model for a person's run, by their id (ModelAccess.provider_for)
+        self.plans = plans
+
+    # ---- what would run ---------------------------------------------------------------------------------------------
+
+    def preview(self, plan_id: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """What a run of this plan would use and what it would send, before anything is sent. No model is asked and no folder is read."""
+        plan, _, _ = self.plans.run_source(plan_id, user=user)
+        allowed, left_out = allowed_files(plan)
+        budget = plan.token_plan.budget
+        return {
+            "plan_id": plan_id, "repo": plan.repo, "tier": plan.tier.tier, "reading_budget": budget, "max_model_tokens": default_cap(budget),
+            "allowed": allowed[:ALLOWED_SHOWN], "allowed_count": len(allowed), "left_out": left_out,
+            "limits": {"min_model_tokens": MIN_MODEL_CAP, "max_model_tokens": MAX_MODEL_CAP, "max_steps": MAX_STEPS, "max_refusals": MAX_REFUSALS, "max_proposals": MAX_PROPOSALS, "warn_percent": int(WARN * 100)},
+            "sends": SENDS, "refuses": list(REFUSES), "not_run": list(NOT_RUN),
+        }
+
+    # ---- runs -------------------------------------------------------------------------------------------------------
+
+    def _row(self, s, rid: str, user: str | None) -> TaskRun:
+        """A run, if it is `user`'s. Someone else's is "no such run", the very answer for one that never existed. `user` has no default so a caller cannot forget it; only the
+        background job passes None (it acts for the run's own owner)."""
+        row = s.get(TaskRun, rid) if _ID.match(rid or "") else None
+        if row is None or (user is not None and row.user_id != user):
+            raise SessionNotFound("There is no such run.")
+        return row
+
+    def _folder(self, repo_ref: str, plan: TaskPlan) -> Path:
+        """The folder a run reads, found again from what the person gave: it must still be there and still be the repository the plan was made for."""
+        found = resolve_repo(repo_ref)  # a folder that moved is a BadRequest in words; a link not used for a while is downloaded again
+        given = display_name(source_of(found))
+        if given != plan.repo:
+            raise BadRequest(f'This plan was made for "{plan.repo}", not "{given}". Put the repository back, or make a new plan.')
+        return found.folder
+
+    def _ready(self, row: TaskRun) -> tuple[TaskPlan, str, Path]:
+        """Everything a run needs before it goes on: its plan is still approved and intact, and its folder is still there. Raised in the caller's own request, so a refusal reaches them."""
+        try:
+            plan, markdown, _ = self.plans.run_source(row.plan_id, user=row.user_id)
+        except SessionNotFound as exc:
+            raise WrongState("The plan this run was made from has been deleted, so the run cannot go on.") from exc
+        return plan, markdown, self._folder(row.repo_ref, plan)
+
+    def start(
+        self, plan_id: str, repo: str, *, max_model_tokens: int | None = None, confirm_contents_sent: bool = False, user: str = LOCAL_USER_ID,
+    ) -> dict[str, Any]:
+        if confirm_contents_sent is not True:
+            raise BadRequest("Confirm that the contents of the files the model reads will be sent to your model provider. Nothing is sent until you do.")
+        plan, _, approval = self.plans.run_source(plan_id, user=user)
+        if not plan.repo:
+            raise BadRequest("This plan was made without a repository, so there is nothing to run it on. Make a plan with the repository.")
+        text = repo.strip() if isinstance(repo, str) else ""
+        if not text:
+            raise BadRequest("Give the folder (or the public GitHub link) the plan was made for.")
+        found = resolve_repo(text)  # a bad path is a BadRequest; a link is downloaded here, before any model is asked
+        given = display_name(source_of(found))
+        if given != plan.repo:
+            raise BadRequest(f'This plan was made for "{plan.repo}", not "{given}". Give the same repository, or make a new plan.')
+        budget = plan.token_plan.budget
+        if max_model_tokens is None:
+            cap = default_cap(budget)
+        elif isinstance(max_model_tokens, int) and not isinstance(max_model_tokens, bool) and MIN_MODEL_CAP <= max_model_tokens <= MAX_MODEL_CAP:
+            cap = max_model_tokens
+        else:
+            raise BadRequest(f"The model-token limit must be a whole number of tokens between {MIN_MODEL_CAP:,} and {MAX_MODEL_CAP:,}.")
+        rid, stamp = uuid.uuid4().hex, _stamp()
+        with _START, self.db.session() as s:
+            going = s.execute(  # this person's own run of this plan: a second click gets that run, not another
+                select(TaskRun).where(TaskRun.plan_id == plan_id, TaskRun.user_id == user, TaskRun.status.in_(("working", "paused"))).order_by(TaskRun.created_at.desc())
+            ).scalars().first()
+            if going is not None:
+                return run_view(going)
+            s.add(TaskRun(
+                id=rid, created_at=stamp, updated_at=stamp, user_id=user, plan_id=plan_id, plan_fingerprint=approval["fingerprint"], tier=plan.tier.tier, task=plan.prompt,
+                repo_name=plan.repo, repo_ref=source_of(found), status="working", outcome="", rev=0, reading_budget=budget, max_model_tokens=cap, state=RunState().as_json(),
+                pause=None, error="", retryable=False,
+            ))
+        self.runner.submit(self._execute, rid)
+        return self.get(rid, user)
+
+    def get(self, rid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        with self.db.session() as s:
+            return run_view(self._row(s, rid, user))
+
+    def list(self, plan_id: str | None = None, user: str = LOCAL_USER_ID) -> list[dict[str, Any]]:
+        """This person's runs, newest first, each without its steps and diffs. With `plan_id`, the runs of that plan."""
+        query = select(TaskRun).where(TaskRun.user_id == user).order_by(TaskRun.created_at.desc(), TaskRun.id.desc()).limit(LIST_MAX)
+        if plan_id is not None:
+            query = query.where(TaskRun.plan_id == plan_id)
+        with self.db.session() as s:
+            return [run_view(r, full=False) for r in s.execute(query).scalars().all()]
+
+    def patch(self, rid: str, user: str = LOCAL_USER_ID) -> str:
+        """Every proposed edit as one patch file. Nothing is applied by this: the person (or `git apply`) does that."""
+        with self.db.session() as s:
+            state = RunState.from_json(self._row(s, rid, user).state)
+        if not state.proposals:
+            raise BadRequest("This run proposed no edit, so there is no patch.")
+        return patch_text(Proposal(**p) for p in state.proposals.values())
+
+    def delete(self, rid: str, user: str = LOCAL_USER_ID) -> None:
+        with self.db.session() as s:
+            row = self._row(s, rid, user)
+            if row.status == "working":
+                raise WrongState("This run is still going. Wait for it to pause or end, then delete it.")
+            s.delete(row)
+
+    # ---- what a person can do to a run that waits --------------------------------------------------------------------
+
+    def _waiting(self, rid: str, rev: int, user: str, kind: str | None) -> TaskRun:
+        """The run, if it is waiting for exactly this kind of answer and the person saw its current state. `kind` None: either kind (a person may stop a run at any pause)."""
+        with self.db.session() as s:
+            row = self._row(s, rid, user)
+        if row.status != "paused" or not row.pause:
+            raise WrongState("This run is not waiting for you.")
+        if kind is not None and row.pause.get("kind") != kind:
+            raise WrongState("This run is waiting for a question to be answered." if row.pause.get("kind") == "question" else "This run is waiting for a decision about its budget.")
+        if rev != row.rev:
+            raise WrongState(CHANGED)
+        return row
+
+    def _resume(self, rid: str, rev: int, state: RunState, user: str, stamp: str) -> None:
+        """Hand the run back to the background: only if it is still the state the person saw, so a double click starts one step and not two."""
+        with self.db.session() as s:
+            claimed = s.execute(
+                update(TaskRun).where(TaskRun.id == rid, TaskRun.rev == rev, TaskRun.status == "paused", TaskRun.user_id == user)
+                .values(status="working", outcome="", state=state.as_json(), pause=None, error="", retryable=False, rev=rev + 1, updated_at=stamp)
+            ).rowcount == 1
+        if not claimed:
+            raise WrongState(CHANGED)
+        self.runner.submit(self._execute, rid)
+
+    def answer(self, rid: str, rev: int, text: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """Answer the model's question, in the person's own words (kept word for word), and let the run go on."""
+        words = text.strip() if isinstance(text, str) else ""
+        if not words:
+            raise BadRequest("Write your answer first.")
+        if len(words) > ANSWER_MAX:
+            raise BadRequest(f"An answer may be at most {ANSWER_MAX:,} characters.")
+        row = self._waiting(rid, rev, user, "question")
+        self._ready(row)
+        stamp = _stamp()
+        state = RunState.from_json(row.state)
+        state.answers.append({"at": stamp, "question": str((row.pause or {}).get("text", "")), "answer": words})
+        state.pending_answer = words
+        self._resume(rid, rev, state, user, stamp)
+        return self.get(rid, user)
+
+    def proceed(self, rid: str, rev: int, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """Let a run that is 80% through a budget go on, up to the limit. That budget does not pause the run again."""
+        row = self._waiting(rid, rev, user, "budget")
+        self._ready(row)
+        state = RunState.from_json(row.state)
+        meter = str((row.pause or {}).get("meter", ""))
+        if meter in (READING, MODEL) and meter not in state.acked:
+            state.acked.append(meter)
+        self._resume(rid, rev, state, user, _stamp())
+        return self.get(rid, user)
+
+    def stop(self, rid: str, rev: int, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """End a run that waits. What it proposed so far is kept."""
+        self._waiting(rid, rev, user, None)
+        with self.db.session() as s:
+            claimed = s.execute(
+                update(TaskRun).where(TaskRun.id == rid, TaskRun.rev == rev, TaskRun.status == "paused", TaskRun.user_id == user)
+                .values(status="stopped", outcome="stopped_by_person", pause=None, rev=rev + 1, updated_at=_stamp())
+            ).rowcount == 1
+        if not claimed:
+            raise WrongState(CHANGED)
+        return self.get(rid, user)
+
+    def retry(self, rid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """Go on from the saved steps after the model could not be asked or the server stopped. The steps already taken are not asked for again."""
+        with self.db.session() as s:
+            row = self._row(s, rid, user)
+        if row.status != "failed":
+            raise WrongState("Only a run that failed can be tried again.")
+        self._ready(row)
+        with self.db.session() as s:
+            claimed = s.execute(
+                update(TaskRun).where(TaskRun.id == rid, TaskRun.status == "failed", TaskRun.user_id == user)
+                .values(status="working", outcome="", error="", retryable=False, rev=TaskRun.rev + 1, updated_at=_stamp())
+            ).rowcount == 1
+        if not claimed:
+            raise WrongState("Only a run that failed can be tried again.")
+        self.runner.submit(self._execute, rid)
+        return self.get(rid, user)
+
+    # ---- the background run ----------------------------------------------------------------------------------------
+
+    def _save(self, rid: str, state: RunState) -> None:
+        with self.db.session() as s:
+            s.execute(update(TaskRun).where(TaskRun.id == rid).values(state=state.as_json(), updated_at=_stamp()))
+
+    def _settle(self, rid: str, state: RunState, ending: Ending) -> None:
+        values: dict[str, Any] = {
+            "status": {"paused": "paused", "finished": "done", "stopped": "stopped"}[ending.status], "outcome": ending.outcome, "state": state.as_json(), "pause": ending.pause,
+            "error": "", "retryable": False, "updated_at": _stamp(),
+        }
+        if ending.status == "paused":
+            values["rev"] = TaskRun.rev + 1  # a new pause is a new state for the person to have seen
+        with self.db.session() as s:
+            s.execute(update(TaskRun).where(TaskRun.id == rid).values(**values))
+
+    def _fail(self, rid: str, message: str, retryable: bool) -> None:
+        with self.db.session() as s:
+            s.execute(update(TaskRun).where(TaskRun.id == rid).values(status="failed", outcome="failed", pause=None, error=message, retryable=retryable, updated_at=_stamp()))
+
+    def _execute(self, rid: str) -> None:
+        """Run from the saved state until the next pause or the end, and record how it ended. Never raises: a thread pool would swallow it."""
+        try:
+            with self.db.session() as s:
+                row = self._row(s, rid, None)  # a background job acts for the run's own owner
+            plan, markdown, root = self._ready(row)
+            allowed, _ = allowed_files(plan)
+            setup = RunSetup(root=root, plan_markdown=markdown, allowed=tuple(allowed), reading_budget=row.reading_budget, max_model_tokens=row.max_model_tokens)
+            state = RunState.from_json(row.state)
+            provider = self.provider_for(row.user_id)  # whose spending this is: the person the run belongs to
+            ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st))
+            self._settle(rid, state, ending)
+        except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and trying again can help; a refusal cannot
+            self._fail(rid, str(exc), retryable=exc.kind not in NOT_RETRYABLE)
+        except BuilderError as exc:  # the plan was reopened or deleted, or the folder moved, while a step was going on: said in words, and trying again after fixing it can help
+            self._fail(rid, str(exc), retryable=True)
+        except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
+            log.exception("task run %s failed", rid)
+            self._fail(rid, f"Unexpected error ({type(exc).__name__}). The server's log has the details.", retryable=False)
+
+    def drop_runs_of(self, user: str) -> int:
+        """Delete every run of a person (erasing them)."""
+        with self.db.session() as s:
+            return s.execute(delete(TaskRun).where(TaskRun.user_id == user)).rowcount

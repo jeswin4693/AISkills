@@ -112,7 +112,7 @@ budget, then runs it. That fits our rule, works with every provider we support, 
 |---|---|---|
 | **C1 Task Plan (read-only)** | Prompt (and optionally a repo) in; scope ledger, tier, rule ledger and token plan out; the UI shows it for approval. Writes nothing to the repository | Offline with a mock model; once live with a real model |
 | C2 The suite | Phase skills, artifact contracts, the token-plan script and the rule ledger file, built by the existing Builder, saved as one suite | The existing checks; each phase tried alone |
-| C3 Enforcement export | Hooks and permission suggestions, gate scripts proven in the sandbox. Installing them changes the person's settings, so it asks first | Hook behaviour checked against the docs and a real run |
+| C3 Enforcement export | **Built in part (slice AQ, [enforcement.md](enforcement.md)):** one hook in the suite plugin that keeps Claude's file tools to the plan's allowed files and writes the phase files in order, only when the person ticks it (the hook runs on their machine: it is inside the plugin, so no setting is written). **Not built:** permission suggestions, a budget stop, a test-failure stop, a diff-size stop, an approval marker | Hook behaviour checked against the docs and **real Claude Code runs** (blocked, allowed, order, no Python, path tricks, and a shell write that is NOT seen) |
 | C4 Cross-phase traceability | Requirement to design to task to test, verified by code | Offline |
 | C5 Native runner | The structured-action loop, checkpoints in the UI, budget from real usage counts | Offline plus live |
 
@@ -174,8 +174,8 @@ reading in estimated tokens; this repository, one run each):
 The hint is a guess from names, and the savings come from reading less, not from the plan itself costing nothing.
 
 **The web page** is built (slice AM, [task-plan-page.md](task-plan-page.md)), and so is **answering the questions and approving the plan** (slice AN, [plan-approval.md](plan-approval.md)): the page keeps each plan, takes the answers and
-the decisions, and records an approval of exactly what was shown (an answer is recorded, not checked), and **making the plan again from the answers** (slice AO, [plan-approval.md](plan-approval.md)): a new plan from the request plus the answers, measured again, and **turning the approved plan into skills** (C2, slice AP, [suite.md](suite.md)): one skill per phase as a plugin Claude Code loads, with the plan, the rules and the token plan as data. **Not built yet:**
-enforcement by hooks (C3), the checked requirement-to-test chain (C4), and a runner (C5). The token
+the decisions, and records an approval of exactly what was shown (an answer is recorded, not checked), and **making the plan again from the answers** (slice AO, [plan-approval.md](plan-approval.md)): a new plan from the request plus the answers, measured again, and **turning the approved plan into skills** (C2, slice AP, [suite.md](suite.md)): one skill per phase as a plugin Claude Code loads, with the plan, the rules and the token plan as data. **enforcement of the allowed files and of the order of the phase files by one hook** (C3 in part, slice AQ, [enforcement.md](enforcement.md); only for Claude's file tools, and it does not see shell commands). **Not built yet:**
+the rest of C3 (permission suggestions, the budget and test-failure stops), the checked requirement-to-test chain (C4), and a runner (C5). The token
 numbers are estimates, and real token use is not recorded anywhere yet.
 
 ## Reference: Polaris, compared and not adopted (2026-11-25)

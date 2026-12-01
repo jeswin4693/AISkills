@@ -16,6 +16,9 @@ are proven by a test, and whose bytes are pinned by a hash that is a constant in
 | `block-secret-files` | before Read, Write, Edit, NotebookEdit | yes (exit 2) | nothing beyond reading its input | `also`: up to 10 more file names or patterns (`*` and `?`) |
 | `block-force-push` | before Bash, PowerShell | yes (exit 2) | nothing beyond reading its input | none |
 | `log-tool-calls` | after every tool | no | write `tool-calls.log` in the plugin's data folder (`CLAUDE_PLUGIN_DATA`), rotated at 1 MB | none |
+| `enforce-task-files` | before Write, Edit, NotebookEdit | yes (exit 2) | nothing beyond reading its input and its policy file | `task` (required, exactly one): `task-` and 8 lower-case hexadecimal characters, written by the suite and never typed |
+
+**`enforce-task-files` is only for a task suite** (slice AQ, [enforcement.md](enforcement.md)). Its entry says `task_only`: it reads a policy file (`skills/<task>/files/task-policy.json`) that only the suite of an approved plan carries, so **the plugin composer refuses it and `GET /api/hooks` does not list it**: alone it would stop every file change. It is on only while `.skillforge/tasks/<task>/` exists in the project. An option can be `required`: `render_args` and `parse_args` refuse (or do not recognise) a hooks file that names the guard without its task.
 
 An entry fixes the event, the matcher, the timeout (10 s), the script **and its SHA-256**, what the script may do (`powers`), whether it fails closed (`onFailure: block`, for every hook that can block) and the options. `revision` is 2 for the two guards because
 revision 1 failed open (and missed an abbreviated `--forc`) and is deliberately **not** accepted as the catalogue's script any more. An option has a strict pattern (letters, digits and `. _ - * ?`, not starting with a dash, at least one

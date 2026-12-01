@@ -4,12 +4,14 @@ A Task Plan that a person answered and **approved** ([plan-approval.md](plan-app
 
 It is made by **code** from the approved plan and fixed tables. **No model is asked anything**, the same approved plan makes the same bytes, nothing is installed or changed, and nothing is stored: the suite is made again each time. Off in the hosted version, like every plan route.
 
+**Since slice AQ a suite can also carry one enforcement hook** (a guard of Claude's file tools that keeps the work to the allowed files): [enforcement.md](enforcement.md). It is off unless the person ticks **Include the enforcement hook** (or asks for `?hooks=1`), and `suite.json` is `format` 2 (it says which hooks the suite carries). The rest of this page describes the suite without it.
+
 ## What you get
 
 ```
 task-ab12cd34/                               the name is "task-" and the first 8 hex characters of the approval's fingerprint: nothing from the request
   .claude-plugin/plugin.json  marketplace.json
-  README.md                                  how to load it, and that nothing in it enforces anything
+  README.md                                  how to load it, and that nothing in it enforces anything (unless the person asked for the hook: docs/enforcement.md)
   skills/task-ab12cd34/                      the entry skill: set up the task folder, the phases in order, when to stop and ask
     SKILL.md
     files/00-plan.md                         the approved plan, with the answers and the approval (DATA)
@@ -77,7 +79,7 @@ Before anything is shown, code runs **every check the library already runs** on 
 
 ## Limits (said plainly)
 
-- **A skill is guidance.** Nothing in a suite enforces a rule: the ledger says "not enforced yet" for each, and every skill says so. Hooks and permissions that enforce them are step C3 (installing them changes the person's settings, so it will ask first).
+- **A skill is guidance.** Without the hook nothing in a suite enforces anything: the ledger says "not enforced yet" for each rule, and every skill says so. **With the hook** (slice AQ, step C3, [enforcement.md](enforcement.md); only if the person asks for it) the suite also enforces two things, **only for Claude's file tools and only while a task is active**: that a file outside the allowed list is not changed, and that phase files are written in order. It does not see shell commands, and every rule of the repository's `CLAUDE.md` is still "a person must review it". Nothing is written into the person's settings.
 - **The chain of files has the gaps a table with free-text "reads" has, and the guides close them in words:** the plan's table says the review reads "the diff" and the report "the previous phase's file", so the review's guide says to read `test-results.md` and say what it lists as not run, the report's guide says to read every file the earlier phases wrote, and (tier 3) the task list's guide says to read `02a-risk.md` and `02b-decision.md` if they exist. The code check only covers the `.md` files a phase's table row names.
 - **The guidance in each phase is fixed text written once, and has not been tried by an agent carrying out a real task through all its phases** (that is the runner, C5, and real use). Only the format was verified, as above.
 - **Allowed files come from the plan's own measurement:** the files the request names, the files the graph says it reaches by a proven link, the tests tied to them and the files it creates. A plan with no repository, or that names no code, has an empty list, and the ledger says to ask the person.

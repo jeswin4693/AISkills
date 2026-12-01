@@ -37,7 +37,7 @@ from .repository import display_name, resolve_repo, source_of
 MIN_MODEL_CAP = 10_000  # the fewest model tokens a run may be given
 MAX_MODEL_CAP = 2_000_000
 CAP_FACTOR = 3  # the default cap is this many times the plan's reading budget: each step sends the history again, so the model costs more than the reading does
-CAP_FLOOR = 40_000
+CAP_FLOOR = 120_000  # a real run on a plan that lists 73 files cost about 8,000 tokens a call whatever little it read (the plan and the allowed list go with every call): 120,000 is about fifteen calls
 LIST_MAX = 50  # runs one list shows
 ALLOWED_SHOWN = 200
 TASK_SHOWN = 300

@@ -185,7 +185,8 @@ def test_the_model_meter_cap_has_a_default_and_bounds(make, root):
     for bad in (MIN_MODEL_CAP - 1, MAX_MODEL_CAP + 1, 0, -5):
         with pytest.raises(BadRequest, match="tokens"):
             lab.start(max_model_tokens=bad)
-    assert default_cap(1) == 40_000 and default_cap(100_000) == 300_000 and default_cap(10_000_000) == MAX_MODEL_CAP
+    # The floor is 120,000: a real run on a 73-file plan cost about 8,000 tokens a call whatever little it read, so the old floor of 40,000 allowed five calls and paused a tier 0 run at its fourth.
+    assert default_cap(1) == 120_000 and default_cap(100_000) == 300_000 and default_cap(10_000_000) == MAX_MODEL_CAP
     view = lab.start()
     assert view["meters"]["model"]["cap"] == default_cap(view["meters"]["reading"]["budget"])
     assert lab.start(max_model_tokens=MIN_MODEL_CAP)["meters"]["model"]["cap"] == MIN_MODEL_CAP

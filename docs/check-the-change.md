@@ -33,15 +33,16 @@ Each is reported as **passed**, **failed** or **could not run** (with the reason
 | # | Check | What it does | Where it runs |
 |---|---|---|---|
 | 1 | **Same files** | Every file a proposal was made from must still be as the run read it (a new file must not exist yet). If not, the verdict is `stale` and **nothing else is run**: a change built on files that moved is not the change that was proposed. | Code |
-| 2 | **The patch applies** | `git apply --check` of the downloadable patch against the **unchanged** copy. What you will run is the patch, so this is the one that matters. Git is kept from looking above the copy's folder, so it can never find somebody's repository. No `git` means "could not run: git was not found". | The server's own `git` |
+| 2 | **The patch applies** | `git apply --check` of the downloadable patch against the **unchanged** copy. What you will run is the patch, so this is the one that matters. **This is the one step that runs on the host, not in the sandbox**, so git is given only what it needs: an **empty repository of its own** (made for the one call, outside the copy and outside your folder) with the copy as its work tree, **none of anybody's git settings** (not the system's, not yours, not a `HOME` file) and none of the `GIT_*` variables of this process. A project's own files can be laid out like a repository (a `HEAD`, a `config`, an `objects/` folder) and git would take the copy for one and read the project's `config`, where a "filter" is a command git runs: the independent review proved this on the first version, and a test now plants exactly that project and fails if its command runs. No `git` means "could not run: git was not found". | The server's own `git` |
 | 3 | **The changed files compile** | Python: `compile()` of the file in the sandbox. JavaScript (`.js .mjs .cjs`): `node --check`. Any other kind of file: "could not run: no checker for this kind of file" (TypeScript is left out on purpose: a wrong "passed" is worse). | Sandbox |
 | 4 | **Tests, before and after** | You choose a command code **offers** (never typed): *Python unittest* if the copy has `test*.py` or `*_test.py` files, *Node's test runner* if it has `*.test.js/.mjs/.cjs` files or a `test/` folder with scripts, or *none*. It is run on the copy **before** the change and **after**, and the two are compared. | Sandbox |
 
 ### How the tests are compared
 
-- **The "before" run decides whether tests can be compared at all.** A missing module (`ModuleNotFoundError`, `Cannot find module`), no tests found, a timeout, or output that is not the test runner's own: the tests are **could not run**, the "after" run is skipped, and the reason says so. **A project whose packages are missing never looks like a project whose tests failed.**
-- Failing test names are read with strict patterns (`unittest`: `FAIL:` and `ERROR:` lines; TAP: `not ok` lines). When both runs give names, **newly failing = after minus before**: a test that failed before is not the change's fault, and the page says so.
-- When a run fails but no name can be read, the comparison is by exit code only, **and the page says so**. A name is never guessed.
+- **The "before" run decides whether tests can be compared at all.** A missing module (`ModuleNotFoundError`, `Cannot find module`) in a run that failed, no tests found, a timeout, or output that is not the test runner's own: the tests are **could not run**, the "after" run is skipped, and the reason says so. **A project whose packages are missing never looks like a project whose tests failed.** (A run that *passed* is never "missing a module", whatever it printed: a test may assert that an import fails.)
+- Failing test names are read with strict patterns (`unittest`: `FAIL:` and `ERROR:` lines, the id may use letters of any alphabet; TAP: `not ok` lines). When both runs give names, **newly failing = after minus before, counted**: a test that failed before is not the change's fault, and the page says so. They are **counted, not just named**, because node names a test by its title only and two files often share one: a second failure with the same title is a new failure (the independent review's finding).
+- **Names are trusted only when they are the whole list.** If the run's own closing line says more tests went wrong than there were lines to name (`FAILED (failures=2, errors=1)`), if a name had to be left out (control characters, too long), or if the sandbox **cut the output** (it keeps the first 200,000 bytes, so a failure listed at the end can be lost), the comparison falls back to the **exit code only, and the page says so**. Passed before and failing after is then a failure; failing before and after is **could not run** ("whether it got worse cannot be said"), never a pass. A name is never guessed.
+- **A module the tests can no longer import after the change is a failure**, with both ways it can happen in the sentence: the change imports something that does not exist (a typo, or a rename that missed one importer, which is the likely mistake) or it adds a dependency the sandbox does not have. The tests ran before, so the sandbox has everything the project needed; calling this "could not run" (the first version) let a plain break come out as "nothing found".
 - A test that passes before and times out or finds no tests after the change is a **failure**: the change broke something.
 
 ## The verdict
@@ -62,11 +63,16 @@ One code, chosen by code, **worst first**:
 
 ## What the sandbox may do
 
-The sandbox's flags are **not loosened for this**: no network, a read-only root disk, the copy mounted read-only, no capabilities, no new privileges, a non-root user, a small scratch disk that cannot run programs. Only the numbers change for tests: **120 seconds and 512 MB** (compile checks keep the defaults). It is the same container the skill and MCP checks use (`python:3.13-slim` and `node:22-slim`), and **it fails closed**: no Linux container engine, or an image that is not pulled, means the checks that need it say "could not run", and nothing is ever run on the host.
+The sandbox's flags are **not loosened for this**: no network, a read-only root disk, the copy mounted read-only, no capabilities, no new privileges, a non-root user, a small scratch disk that cannot run programs. Only the numbers change for tests: **120 seconds and 512 MB** (compile checks keep the defaults). It is the same container the skill and MCP checks use (`python:3.13-slim` and `node:22-slim`), and **it fails closed**: no Linux container engine, or an image that is not pulled, means the checks that need it say "could not run", and **no project code is ever run on the host** (the one thing that runs on the host is git's own `git apply --check`, with the guard described under check 2).
+
+Two bounds that the container's own flags do not give, added after the independent review:
+
+- **Memory of this server.** The container's 512 MB limit covers the container, not the server's copy of what it prints. A test that printed in a loop for 120 seconds could have grown the server by gigabytes with the standard reader (`subprocess.run` keeps everything until the run ends). The check's runner now reads through `bounded_run` (`sandbox/docker.py`): two reader threads keep only the **first 1,000,000 bytes of each stream** and throw the rest away, so memory is bounded; what is shown is still clipped to 200,000 bytes and the run says it was cut.
+- **Time.** No sandbox call **starts** after **480 seconds** since the check began (`CHECK_DEADLINE_S`); every check after that is "could not run: the checks used up their overall time". The call that was already running can take its 120 seconds and git its 30, so a check ends in **about ten minutes at most** (it used to be the sum of every limit: up to twenty changed files at 30 seconds each, plus two test runs).
 
 ## What is shown from a project's output
 
-The last **4,000 characters** of each run (a test runner prints what failed at the end), as **plain text**: every line ending becomes a line feed, every control and invisible character is removed (except line feed and tab), and nothing is ever shown as markup. A project's output is not more trusted than a model's: the behaviour scan's review once found a forged verdict hidden in terminal escapes.
+The last **4,000 characters** of what the sandbox kept of each run (a test runner prints what failed at the end; the sandbox keeps the **first 200,000 bytes**, so for a run that printed more, this is the end of that first part, and the check says the output was cut instead of letting a missing failure pass), as **plain text**: every line ending becomes a line feed, every control and invisible character is removed (except line feed and tab), and nothing is ever shown as markup. A project's output is not more trusted than a model's: the behaviour scan's review once found a forged verdict hidden in terminal escapes.
 
 ## What is stored
 
@@ -99,9 +105,9 @@ This is the kind of mistake the check exists for: a change that **compiles, appl
 
 ### Tests
 
-- **Backend: 5,057 tests, 5,051 passed, 6 skipped, 0 failed** (138 of them new, in `test_check_copy.py`, `test_check_parse.py`, `test_checks.py`, `test_task_checks.py`, `test_task_checks_api.py` and `test_checks_live.py`; the 10 tests in the last file ran in a real container). Everything else is offline with a scripted runner.
-- **Web: 627 tests** (`taskCheck.test.ts` and friends) and a clean typecheck.
-- **Browser: 158 of 158** (a real Edge against the real API, with the sandbox scripted): five new steps drive the preview and its offered tests ("Nothing leaves this computer"), a check that finds nothing, a change that regresses a test (the project's output `AssertionError: <img src=x onerror=...>` is shown as characters, never run), the section following the run, and a run's delete taking its checks with it.
+- **Backend: 5,079 tests, 5,073 passed, 6 skipped, 0 failed** (160 of them new: 138 when the slice was built and 22 added by the review's fixes, in `test_check_copy.py`, `test_check_parse.py`, `test_checks.py`, `test_task_checks.py`, `test_task_checks_api.py`, `test_sandbox.py` and `test_checks_live.py`; the 10 tests in the live file ran in a real container). Everything else is offline with a scripted runner. Measured again after the review's fixes: the whole suite, 587 seconds.
+- **Web: 627 tests** (`taskCheck.test.ts` and friends) and a clean typecheck, run again after the review.
+- **Browser: 158 of 158**, run again after the review on a fresh build, because the page's exit-code sentence was reworded (a real Edge against the real API, with the sandbox scripted): five new steps drive the preview and its offered tests ("Nothing leaves this computer"), a check that finds nothing, a change that regresses a test (the project's output `AssertionError: <img src=x onerror=...>` is shown as characters, never run), the section following the run, and a run's delete taking its checks with it.
 
 ### Deliberate breaks
 
@@ -111,7 +117,21 @@ A harness substitutes one exact text in the source, runs the tests, and restores
 |---|---|---|---|---|
 | Backend (`check_copy`, `check_parse`, `checks`, `task_checks`, the routes) | 73 | 60 | 12 | 1 (an explicit `check_name` that `check_inside` already does: the line was deleted) |
 | The page's rules (`lib/taskCheck.ts`) | 15 | 14 | 1 | 0 |
+| **The fixes of the independent review** (the git guard, the comparison rules, the bounded reader, the deadline) | 27 | 26 | 1 (the "output was cut" flag was not pinned) | 0 |
 | **In the browser** (`PlanCheck.tsx` shows a tool's output with `dangerouslySetInnerHTML`) | 1 | 1: **157 passed, 1 failed**, the failing step is exactly *"the failing test is named, and the project's own text is shown as plain text"*; the file was restored, rebuilt, and the suite is 158 of 158 again | 0 | 0 |
+
+### The independent review
+
+One fresh reviewer on the most capable model read the whole slice (12 commits, about 160,000 tokens) after everything above was done. **1 Critical, 3 Important and 10 Minor.** Each Critical and Important finding was reproduced as a failing test first, then fixed; the full account is in [the design](superpowers/specs/2026-12-02-check-the-change-design.md) under "Changed after the independent review".
+
+| Finding | What it was | What changed |
+|---|---|---|
+| **Critical** | The host's `git apply --check` took a project laid out like a bare repository (`HEAD`, `config`, `objects/`, `refs/`) for a repository, read its `config`, and ran a **clean filter command the project chose, on the host, outside the sandbox**, then showed a green "nothing found". | Git gets an **empty repository of its own**, none of anybody's settings and none of this process's `GIT_*` variables. A test plants the reviewer's exact project and fails if its command runs. |
+| **Important** | A real regression shown as a pass: failures compared as a set of names (two failures with one title count once), a long output cut after the failure (the sandbox keeps the start), a failure whose name could not be read. | Failures are **counted**; names are trusted only when they are the whole list; otherwise the comparison is by exit code and says so, and "failed before and after, cannot say which is worse" is **could not run**, never a pass. |
+| **Important** | A module the tests can no longer import after the change was "could not run", so a typo or a missed rename came out as "nothing found". | It is now a **failure**, because the tests ran before and so the sandbox had everything the project needs. A passing run that merely prints "No module named" is a pass. |
+| **Important** | The bounds were weaker than this page said: a run's output was held whole by the server, and "about five minutes at most" was a sum of fewer limits than a run can add up to. | The check reads through `bounded_run` (the first 1,000,000 bytes of each stream) and no sandbox call starts after 480 seconds: **about ten minutes at most**. |
+
+**Deliberate breaks of the fixes themselves: 27.** 26 were caught the first time. One survived (the output's "cut" flag was dropped from the record and no test looked), the test was strengthened and the break is caught now. One more is worth saying: removing `GIT_CONFIG_GLOBAL` is caught only by the test that pins the guarded environment's contents, not by the behavioural test, because `HOME`, `USERPROFILE` and `XDG_CONFIG_HOME` already point at an empty folder; it is belt and braces for git versions that read the variable, and the behavioural test for `HOME` does fail when that is removed.
 
 ### A defect the browser suite found
 
@@ -123,7 +143,19 @@ The first version of the page mounted the run's view and the check's section as 
 - **The copy is read-only to the tests.** A test that writes into its own folder fails; the failure is shown, not hidden.
 - **Test names are read for `unittest` and Node's TAP output only.** A project that uses pytest is told, in words, that pytest is not in the sandbox.
 - **A pass means the checks that ran found nothing, never that the change is right.** Tests that exist can pass on a wrong change, and no tests may exist.
-- **A check cannot be stopped once it has started.** It ends within its time limits (about five minutes at most: the "before" and "after" runs of the tests, and one compile per changed file).
+- **A check cannot be stopped once it has started.** It ends within its time limits: **about ten minutes at most** (no sandbox call starts after 480 seconds; see "What the sandbox may do"). It holds one of the server's two background workers while it runs.
+- **Git runs with none of your git settings** (the patch check, on the host). Settings such as `core.autocrlf` or a `.gitattributes` that you rely on in your real repository are read from the project's own files only; a patch that applies in your repository under your settings could differ from what the check says. The check is evidence, as always.
+- **Found by the independent review and left as they are (Minor):**
+  - The output box shows the end of the first 200,000 bytes the sandbox kept, with no "cut" mark of its own (a comparison that depends on the missing end says so in its sentence).
+  - The copy uses `shutil.copyfile`: a file swapped for a link between the scan and the copy (it needs somebody with write access to your folder at that moment) would be followed, and its size is not looked at again.
+  - If the job queue refuses a check after its row was added, the row stays "working" until the next restart and blocks further checks and the deleting of the run.
+  - A proposed file that the copy left out (hard-linked, unreadable) is reported as "changed since the run read them".
+  - A server killed in the middle of a check leaves its container running until the container ends; the copy is swept at the next start, the container is not.
+  - The compile checks also use Python 3.13 and Node 22, so a project written for another version can get a false "does not compile" (this limit was written for the tests only).
+  - A test run that exits 0 and printed nothing of the runner's own is "passed".
+  - The test commands are offered from the project's own folder, not from the copy (the design says the copy; the two differ only by files the copy leaves out).
+  - No live test covers a hanging test (the kill path), an output flood in a real container, or a CRLF/BOM file through real git beside a hostile `.gitattributes`.
+  - A comment in `builder/erase.py` says a person "has none" of something it has.
 - **A GitHub-link project is downloaded again.** If the repository moved on, the check says the files are stale.
 - **The secret-name net is a net.** A secret inside a file with an ordinary name would be in the copy (it stays in a container with no network, and the copy is removed, but it is there while the tests run).
 - **A file over 1,000,000 bytes, a link and a hard link are left out**, which can break a project's tests; that is counted and shown, not hidden.

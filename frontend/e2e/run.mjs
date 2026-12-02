@@ -30,6 +30,7 @@ const shots = process.env.E2E_SHOTS;
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "skillforge-e2e-"));
 const installRoot = path.join(scratch, "project", ".claude", "skills");
 const modelFlag = path.join(scratch, "model-ready"); // the fake model counts as "not set up" until this file exists
+const regressFlag = path.join(scratch, "check-regress"); // while this file exists, the scripted sandbox fails one test of a project that holds a run's change (mock_server.py, ScriptedChecks)
 
 // ---- a store-only zip writer, so the test needs no zip library --------------------------------------
 function makeZip(entries) {
@@ -131,7 +132,7 @@ try {
   api = start(python, [path.join(here, "mock_server.py")], {
     cwd: backend,
     env: {
-      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag,
+      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag,
       E2E_API_PORT: API_PORT, SKILLFORGE_UI_ORIGINS: UI, // the API only accepts changes from origins it was told about
     },
   });
@@ -969,6 +970,9 @@ try {
   const runBox = () => page.getByRole("region", { name: "Run the plan" });
   const routesFile = path.join(mapDir, "api", "routes.py");
   const routesBefore = fs.readFileSync(routesFile, "utf8");
+  // Slice AU: a unittest-style test file, so that the check of a run's change (section 9) has tests to offer. It is written BEFORE the first run (the page asks what a check would do as soon as a run has
+  // proposed something) and taken away again after the checks, so the steps that follow read the folder as it was.
+  writeMap("test_routes.py", "import unittest\n\n\nclass Routes(unittest.TestCase):\n    def test_route(self):\n        self.assertTrue(True)\n");
   await step("an approved plan can be run: the page says what leaves the computer first, offers the folder, and Start waits for the consent", async () => {
     await runBox().getByRole("heading", { name: "8. Run it (reads only)" }).waitFor();
     await runBox().getByText("File text leaves this computer", { exact: true }).waitFor(); // the alert's title (its text says it again, in a sentence)
@@ -988,6 +992,7 @@ try {
     await stop.waitFor({ timeout: 15000 });
     await stop.click();
     await runBox().getByText(/^You stopped the run\./).waitFor({ timeout: 30000 });
+    assert.equal(await page.locator('[aria-label="The run"]').count(), 1, "the run is shown once, however often the page polled it (two siblings sharing a key left a stale copy behind at every poll)");
     assert.equal(await runBox().getByRole("button", { name: /^Stop(ping)? after this step/ }).count(), 0, "a run that has ended has nothing left to stop");
     assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "a stopped run changed nothing in the folder");
     await shot(page, "35e-plan-run-stopped");
@@ -1037,6 +1042,88 @@ try {
     assert.ok(!text.includes(scratch), "a patch holds relative paths, never the folder's");
     assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "downloading a patch changes nothing");
   });
+  // Slice AU (Task Conductor step C5, third part): the finished run's change can be CHECKED, on a throwaway copy, in a sandbox. The browser test's sandbox is scripted (mock_server.py, ScriptedChecks): nothing
+  // is run in a container, but the copy, the patch test (a real `git apply --check`), the parsing of the test output, the verdict and the clean-up are the real code.
+  const checkBox = () => page.getByRole("region", { name: "Check the change" });
+  const treeOf = () => fs.readdirSync(mapDir, { recursive: true }).map(String).sort();
+  const copiesLeft = () => {
+    const dir = path.join(scratch, "data", "checks");
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  };
+  const mapTree = treeOf();
+  let checkedRunId = "";
+  await step("a finished run with a proposed edit offers section 9: what a check would do, that nothing leaves the computer, and the tests the project has", async () => {
+    await checkBox().getByRole("heading", { name: "9. Check the change" }).waitFor();
+    await checkBox().getByText("Nothing leaves this computer", { exact: true }).waitFor(); // the alert's title (its text says it again, in a sentence)
+    const looks = checkBox().getByRole("list", { name: "What a check would do" });
+    await looks.getByText("api/routes.py").first().waitFor();
+    await looks.getByText(/^The copy holds \d+ files? \(/).waitFor();
+    const unittest = checkBox().getByRole("radio", { name: /Python unittest/ });
+    await unittest.waitFor();
+    assert.ok(await unittest.isChecked(), "the tests the project has are chosen to start with");
+    await checkBox().getByRole("radio", { name: "Do not run tests" }).waitFor();
+    await checkBox().getByText("What a check does not do").click();
+    await checkBox().getByRole("list", { name: "What a check does not do" }).getByText(/^Installing the project's packages/).waitFor();
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a check must not show the folder's path");
+    await shot(page, "35f-plan-check-preview");
+  });
+  await step("Check the change runs four checks on a copy: the headline says no problem was found and never that the change works, and nothing is left behind", async () => {
+    const started = page.waitForResponse((r) => /\/api\/task-runs\/[0-9a-f]{32}\/checks$/.test(r.url()) && r.request().method() === "POST");
+    await checkBox().getByRole("button", { name: "Check the change" }).click();
+    checkedRunId = (await (await started).json()).run_id;
+    const headline = checkBox().getByText(/^No problem found by the checks that ran\./);
+    await headline.waitFor({ timeout: 30000 });
+    const said = await headline.innerText();
+    assert.ok(said.includes("evidence, not proof"), "the headline says what a check is worth");
+    assert.ok(!/\b(safe|works?|correct|verified|right)\b/i.test(said), "a check is never said to prove the change fine");
+    const four = checkBox().getByRole("list", { name: "The four checks" });
+    assert.equal(await four.getByRole("listitem").count(), 4, "four checks, each with its own row");
+    for (const title of [/The files are still as the run read them/, /The patch applies cleanly/, /The changed files compile/, /Tests, before and after the change/]) await four.getByText(title).waitFor();
+    assert.equal(await four.getByText("Passed", { exact: true }).count(), 4, "each check ran and passed");
+    await checkBox().getByText("Before the change: 3 tests ran, 0 failed").waitFor();
+    await checkBox().getByText("After the change: 3 tests ran, 0 failed").waitFor();
+    await checkBox().getByLabel("What did not run").getByText("Each of the four checks ran.").waitFor();
+    await checkBox().getByText(/^A check finds the problems it can see\./).waitFor(); // what a check is worth is said again under the result
+    const text = await checkBox().innerText();
+    assert.ok(text.includes("Your folder is never changed"), "the section says the folder is not changed");
+    assert.ok(!/your folder (was|has been|is now) (changed|updated|patched)/i.test(text) && !text.includes(scratch), "nothing says the folder was changed, and no path is shown");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "a check changes nothing in the folder");
+    assert.deepEqual(treeOf(), mapTree, "a check adds no file and removes none (not even a leftover of a patch)");
+    assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
+    await shot(page, "35g-plan-check-done");
+  });
+  await step("a change that breaks a test is shown as tests that now fail: the failing test is named, and the project's own text is shown as plain text", async () => {
+    fs.writeFileSync(regressFlag, "on");
+    await checkBox().getByRole("button", { name: "Check the change" }).click();
+    await checkBox().getByText(/^Tests that did not fail before the change fail after it\./).waitFor({ timeout: 30000 });
+    await checkBox().getByText("Tests that passed now fail", { exact: true }).waitFor();
+    await checkBox().getByRole("list", { name: "Newly failing tests" }).getByText("test_routes.Routes.test_route").waitFor();
+    await checkBox().getByText("After the change: 3 tests ran, 1 failed").waitFor();
+    const four = checkBox().getByRole("list", { name: "The four checks" });
+    assert.equal(await four.getByText("Failed", { exact: true }).count(), 1, "one check failed");
+    assert.equal(await four.getByText("Passed", { exact: true }).count(), 3, "and three passed");
+    await checkBox().getByText("What the tool printed").click();
+    const printed = checkBox().locator("pre");
+    assert.ok((await printed.innerText()).includes("AssertionError: <img src=x onerror=window.__pwned=1>"), "the tool's text is shown as characters");
+    assert.equal(await printed.locator("img").count(), 0, "a tool's text must never be rendered as markup");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, "a script in a project's own output must never run");
+    assert.equal(await checkBox().getByRole("list", { name: "Checks of this run" }).getByRole("listitem").count(), 2, "both checks are kept and listed");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "a check that found a problem still changed nothing in the folder");
+    assert.deepEqual(treeOf(), mapTree);
+    assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
+    fs.rmSync(regressFlag);
+    await shot(page, "35h-plan-check-regressed");
+  });
+  await step("the check section follows the run: one that proposed nothing has none, one that proposed an edit offers it", async () => {
+    const runs = runBox().getByRole("list", { name: "Runs of this plan" });
+    const stopped = runs.getByRole("button", { name: /· Stopped ·/ });
+    await stopped.click();
+    await runBox().getByText(/^You stopped the run\./).waitFor();
+    if (/no proposed edit$/.test(await stopped.innerText())) assert.equal(await checkBox().count(), 0, "a run that proposed nothing has nothing to check");
+    else await checkBox().getByRole("button", { name: "Check the change" }).waitFor(); // the stop came after the model's edit: there is something to check
+    await runs.getByRole("button", { name: /· Finished ·/ }).click();
+    await checkBox().getByRole("list", { name: "Checks of this run" }).waitFor();
+  });
   await step("the run never makes the page scroll sideways at phone width", async () => {
     await page.setViewportSize({ width: 390, height: 800 });
     await page.waitForTimeout(300);
@@ -1050,6 +1137,12 @@ try {
     await runBox().getByRole("list", { name: "Runs of this plan" }).getByText(/Finished · 5 steps/).waitFor({ state: "detached" }); // the stopped run is still listed
     assert.equal(await runBox().locator('[aria-label="The run"]').count(), 0, "the deleted run is gone from the page");
     await answers().getByText("Approved", { exact: true }).waitFor();
+  });
+  await step("deleting the run took its checks with it, and the test file written for them is taken away again", async () => {
+    assert.equal((await fetch(`${API}/api/task-runs/${checkedRunId}/checks`)).status, 404, "the checks of a deleted run are gone with it");
+    assert.deepEqual(copiesLeft(), [], "no copy is left in the data folder");
+    fs.rmSync(path.join(mapDir, "test_routes.py"));
+    assert.deepEqual(treeOf(), mapTree.filter((name) => name !== "test_routes.py"), "the folder is as it was before this slice's steps");
   });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
     await answers().getByRole("button", { name: "Reopen to change" }).click();

@@ -208,7 +208,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
           }}
         />
       )}
-      {run && <PlanCheck key={run.id} run={run} />}
+      {run && <PlanCheck key={`check:${run.id}`} run={run} />}
 
       {earlier && earlier.length > 0 && (
         <div>

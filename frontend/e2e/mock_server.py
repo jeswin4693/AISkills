@@ -8,6 +8,7 @@ Markers in the person's words steer the scenarios:
   [model-down]  the model fails once ("unreachable"), then works: the builder shows a retryable failure
   [draft]       the design has no test covering the acceptance criterion, so the skill is a DRAFT
   [lab-down]    in a Testing Lab test message: the model fails once ("unreachable"), then works
+A check of a run's change (the Task Plan page's section 9) runs in a scripted sandbox (ScriptedChecks): it fails one test while the file named by E2E_CHECK_REGRESS_FLAG exists.
 The model counts as "not set up" until the file named by E2E_MODEL_FLAG exists, like a missing .env.
 Run with PYTHONPATH set to the backend folder and SKILLFORGE_DATA_DIR set to a throwaway folder.
 """
@@ -38,6 +39,7 @@ from skillforge.evaluate import Reply
 from skillforge.guide.models import GuideDraft, JourneyDraft, PartDraft, StepDraft
 from skillforge.library import Library
 from skillforge.providers import MockProvider, ProviderError
+from skillforge.sandbox import RunResult
 from skillforge.settings import EnvSettings
 from skillforge.suggest.models import Suggestion, SuggestionSet
 from skillforge.suggest.prompt import IDEAS_SYSTEM
@@ -249,6 +251,32 @@ def respond(schema, prompt, system):
     raise ProviderError(f"The fake model has no answer for {schema.__name__}.")
 
 
+REGRESS = Path(os.environ.get("E2E_CHECK_REGRESS_FLAG", "no-such-flag"))  # while this file exists, a project that holds the run's change fails one test
+UNITTEST_OK = RunResult(0, "", "...\n----------------------------------------------------------------------\nRan 3 tests in 0.1s\n\nOK\n", False, False)
+UNITTEST_FAIL = RunResult(
+    1, "",
+    "======================================================================\nFAIL: test_route (test_routes.Routes.test_route)\n"
+    "----------------------------------------------------------------------\nAssertionError: <img src=x onerror=window.__pwned=1>\n\n"  # the project's own text holds markup: the page must show it as characters
+    "----------------------------------------------------------------------\nRan 3 tests in 0.1s\n\nFAILED (failures=1)\n",
+    False, False,
+)
+
+
+class ScriptedChecks:
+    """The sandbox of the browser test (slice AU): no container is started and nothing is run. A compile always passes. `python -m unittest` prints three passing tests, except that while the
+    REGRESS file exists a copy that already holds the run's change (its api/routes.py says `bold`) fails one, so the page can be seen to show both outcomes. Everything else about a check
+    (the copy, the stale test, `git apply --check`, the parsing, the verdict, the clean-up) is the real code."""
+
+    def status(self):
+        return True, "The browser test's scripted sandbox: no container is started."
+
+    def __call__(self, image, folder, argv, limits):
+        if "unittest" in argv:
+            changed = "bold" in (Path(folder) / "api" / "routes.py").read_text(encoding="utf-8")
+            return UNITTEST_FAIL if changed and REGRESS.exists() else UNITTEST_OK
+        return RunResult(0, "", "", False, False)
+
+
 def provider():
     if not FLAG.exists():
         raise ProviderError("LLM_PROVIDER is ''. Supported: custom, gemini, groq, mistral, openai, openrouter. Set it in .env.")
@@ -281,7 +309,7 @@ def main() -> None:
     database.migrate()
     builder = Builder(
         database, library, DATA / "builds", provider_factory=provider, runner=JobRunner(),
-        sandbox_note=lambda: "unavailable. (the browser test does not use the sandbox)",
+        sandbox_note=lambda: "unavailable. (the browser test does not use the sandbox)", check_runner=ScriptedChecks(),
     )
     # the Settings page writes this throwaway file, into this server's own empty environment: never the real .env
     settings = EnvSettings(DATA / "e2e.env", {})

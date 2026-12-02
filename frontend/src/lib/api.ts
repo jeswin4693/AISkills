@@ -4,7 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
-import type { TaskCheck, TaskCheckPreview, TaskCheckTests, TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
+import type { TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -222,7 +222,7 @@ export const api = {
   /** What a check would do, before anything is made: the files, what the copy would hold, which test commands the project has tests for, whether the sandbox is there. No model is asked. */
   taskCheckPreview: (run: string) => get<TaskCheckPreview>(`/api/task-runs/${encodeURIComponent(run)}/checks/preview`),
   /** Begin a check: it runs in the background, so poll it. 400 and 409 carry the reason in words (no edit, the folder moved, a check already going). */
-  startTaskCheck: (run: string, tests: TaskCheckTests) => post<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks`, { tests }),
+  startTaskCheck: (run: string, body: TaskCheckStartBody) => post<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks`, body),
   taskChecks: (run: string) => get<TaskCheck[]>(`/api/task-runs/${encodeURIComponent(run)}/checks`),
   taskCheck: (run: string, id: string) => get<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`),
   deleteTaskCheck: async (run: string, id: string) =>

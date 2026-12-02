@@ -1,8 +1,11 @@
 import { formatWhen, plural } from "./format";
-import type { TaskCheck, TaskCheckItemStatus, TaskCheckOutcome, TaskCheckPreview, TaskCheckStatus, TaskCheckSuiteRun, TaskCheckTests, TaskRun } from "./types";
+import type {
+  TaskCheck, TaskCheckInstall, TaskCheckItemStatus, TaskCheckNotOffered, TaskCheckOffer, TaskCheckOutcome, TaskCheckPreview, TaskCheckStartBody, TaskCheckStatus, TaskCheckSuiteRun, TaskRun,
+} from "./types";
 
-// The page's own rules for a check of a run's proposed change (slice AU, docs/check-the-change.md). The SERVER makes the copy, runs the four checks in the sandbox and writes the headline from a
-// code; this only says what it found and which buttons make sense. Nothing here says a change works, is safe or is right: a check finds the problems it can see.
+// The page's own rules for a check of a run's proposed change (slice AU, docs/check-the-change.md) and for installing the project's packages first (slice AV, docs/install-packages.md). The SERVER
+// makes the copy, runs the checks in the sandbox and writes the headline from a code; this only says what it found and which buttons make sense. Nothing here says a change works, is safe or is
+// right, and nothing says an install is safe: a check finds the problems it can see. The component only draws; every rule it follows (what may be started, what is sent) is a function here.
 
 export const LIMITS_SENTENCE =
   "A check finds the problems it can see. That none was found is evidence, not proof: a change can pass every check and still be wrong.";
@@ -51,16 +54,112 @@ export const pollAfterCheck = (status: TaskCheckStatus): number | null => (statu
 const TEST_LABELS: Record<string, string> = {
   none: "Do not run tests",
   "python-unittest": "Python unittest (python -m unittest discover)",
+  "python-pytest": "Python pytest (python -m pytest)",
   "node-test": "Node's test runner (node --test)",
 };
 
 /** A test command in words. One this page has not heard of is shown as it came: never hidden. */
 export const testsLabel = (id: string): string => TEST_LABELS[id] ?? id;
 
-/** What is chosen when the page opens: the first command the project has tests for, else no tests. */
-export const defaultTests = (preview: Pick<TaskCheckPreview, "tests">): TaskCheckTests => preview.tests[0]?.id ?? "none";
+const SHORT_LABELS: Record<string, string> = { "python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node test" };
+const shortName = (id: string): string => SHORT_LABELS[id] ?? id;
 
-export const startBody = (tests: TaskCheckTests): { tests: TaskCheckTests } => ({ tests });
+// ---- a choice is an offer: where the tests start and which command runs them -------------------------------------------------------------------
+
+/** The choice that means "run no tests". Every other choice is an offer's key. */
+export const NONE = "none";
+const ROOT = "(project root)";
+
+/** What tells two offers apart: the command and the folder, and nothing else (the label is words for people). A folder name never holds `|`. */
+export const offerKey = (o: { id: string; folder: string }): string => `${o.id}|${o.folder}`;
+
+/** An offer in words: "backend: Python pytest", "(project root): Python unittest". */
+export const offerLabel = (o: { id: string; folder: string }): string => `${o.folder === "" ? ROOT : o.folder}: ${shortName(o.id)}`;
+
+/** An offer the project does not get, with its reason, as one line of plain text. */
+export const notOfferedLine = (o: TaskCheckNotOffered): string => `${offerLabel(o)}: ${o.reason}`;
+
+/** What is chosen when the page opens: the first offer the project has, else no tests. */
+export const defaultChoice = (preview: Pick<TaskCheckPreview, "tests">): string => (preview.tests[0] ? offerKey(preview.tests[0]) : NONE);
+
+/** The offer a choice names, or null for "do not run tests" and for a choice the project did not offer. */
+export const offerOf = (preview: Pick<TaskCheckPreview, "tests">, choice: string): TaskCheckOffer | null => preview.tests.find((o) => offerKey(o) === choice) ?? null;
+
+/** What the check was asked for, in words: the command, where the tests start and whether the project's packages were installed first. */
+export function requestLine(tests: string, request: { folder: string; install: boolean }): string {
+  if (tests === NONE) return testsLabel(NONE);
+  return `${shortName(tests)} in ${request.folder === "" ? "the project root" : request.folder}${request.install ? ", with the project's packages installed" : ""}`;
+}
+
+// ---- when a check may be started, and what it sends --------------------------------------------------------------------------------------------
+
+const OK = { ok: true, why: "" } as const;
+const no = (why: string) => ({ ok: false, why });
+
+/**
+ * Whether the chosen offer may be started with these two ticks, and if not, why in words (every reason is different, so a person can tell what to do). The server refuses all of this again; this says
+ * so before anyone clicks. The consent rule: an install that would use the network (`needs_network`) waits for the tick that confirms the names and versions are sent; a saved copy sends nothing and
+ * needs none; a list the readers refused is never installed; pytest has to be among the project's packages, so it needs the install.
+ */
+export function canStart(preview: Pick<TaskCheckPreview, "tests" | "copy">, choice: string, install: boolean, confirmed: boolean): { ok: boolean; why: string } {
+  if (preview.copy.refused) return no(preview.copy.refused);
+  if (choice === NONE) return OK;
+  const offer = offerOf(preview, choice);
+  if (!offer) return no("That is not a test command this project offers. Choose one from the list.");
+  if (!install) return offer.id === "python-pytest" ? no("pytest has to be one of the project's packages, so tick \"Install the project's packages first\" to run it.") : OK;
+  if (offer.install.refused.length > 0) return no("The project's packages cannot be installed (see why above). Clear \"Install the project's packages first\" to run the tests without them.");
+  if (offer.install.needs_network && !confirmed) {
+    return no("Installing would send the names and versions of the packages to the registry. Tick the box that confirms it, or clear \"Install the project's packages first\".");
+  }
+  return OK;
+}
+
+/**
+ * Exactly what starting sends. The confirmation travels only with an install that would use the network, so a tick left behind (for another offer, or after the install was cleared) is never
+ * consent, and a saved copy is run with the network off on the server. "Do not run tests" sends no folder and no install.
+ */
+export function startBody(preview: Pick<TaskCheckPreview, "tests">, choice: string, install: boolean, confirmed: boolean): TaskCheckStartBody {
+  const offer = choice === NONE ? null : offerOf(preview, choice);
+  if (!offer) return { tests: "none", folder: "", install: false, confirm_packages_sent: false };
+  return { tests: offer.id, folder: offer.folder, install, confirm_packages_sent: install && offer.install.needs_network && confirmed };
+}
+
+/** The day a saved copy was made, as the server wrote it (so it reads the same in every time zone). Anything that is not a date is shown as it came, as text. */
+const savedDay = (iso: string): string => /^\d{4}-\d{2}-\d{2}/.exec(iso)?.[0] ?? iso;
+
+/** What an install of this list would do, in words. The reasons a list was refused are NOT in it: the page lists each one, as plain text. Nothing here calls an install safe. */
+export function installSentence(install: TaskCheckInstall): string {
+  if (install.refused.length > 0) return "The project's packages cannot be installed (the reasons are below), so tests that need them cannot run.";
+  const listed = `${plural(install.packages, "package")} listed in ${install.files.join(", ")}`;
+  const how =
+    install.kind === "node"
+      ? "installed with npm's install scripts switched off, so no package's script runs"
+      : "installed as prebuilt wheels only, so no package's setup code runs";
+  const scripts =
+    install.install_scripts > 0
+      ? ` ${install.install_scripts === 1 ? "1 package has" : `${install.install_scripts} packages have`} an install script that will not be run, so a package that needs one may not work.`
+      : "";
+  const where = install.cached
+    ? ` A saved copy from ${savedDay(install.cached.installed_at)} is used, so nothing is sent.`
+    : " Nothing is saved yet, so installing takes a few minutes and uses the network.";
+  const floating = install.floating ? " The list does not fix every version, so a saved copy is replaced after 7 days." : "";
+  return `${listed}, ${how}.${scripts}${where}${floating}`;
+}
+
+/** What the page says while a check works: an install comes first and can take minutes, which a plain check never does. */
+export const workingSentence = (check: Pick<TaskCheck, "request">): string =>
+  check.request.install
+    ? "Installing packages first (this can take a few minutes), then the checks run in the sandbox. This page updates by itself."
+    : "Checking: a copy is being made and the checks are running in the sandbox. This page updates by itself.";
+
+const NUMBER_WORDS: Record<number, string> = { 4: "four", 5: "five" };
+const countWord = (count: number): string => NUMBER_WORDS[count] ?? String(count);
+
+/** The heading of the list of checks that ran: four, or five when the project's packages were installed first. */
+export const checksLabel = (count: number): string => `The ${countWord(count)} checks`;
+
+/** What is said when nothing was left unrun. */
+export const allRanSentence = (count: number): string => `Each of the ${countWord(count)} checks ran.`;
 
 const n = (value: number): string => value.toLocaleString("en-US");
 
@@ -89,8 +188,8 @@ export function copySentence(copy: { files: number; bytes: number; skipped: Reco
 export function limitsSentence(preview: Pick<TaskCheckPreview, "limits">): string {
   const l = preview.limits;
   return (
-    `Tests stop after ${n(l.tests_timeout_s)} seconds and may use ${l.tests_memory} of memory. At most ${n(l.output_chars)} characters of what a tool printed are kept. ` +
-    `A project may hold at most ${n(l.copy_max_files)} files and ${size(l.copy_max_bytes)} in the copy.`
+    `Tests stop after ${n(l.tests_timeout_s)} seconds and may use ${l.tests_memory} of memory. Installing the project's packages stops after ${n(l.install_timeout_s)} seconds. ` +
+    `At most ${n(l.output_chars)} characters of what a tool printed are kept. A project may hold at most ${n(l.copy_max_files)} files and ${size(l.copy_max_bytes)} in the copy.`
   );
 }
 
@@ -103,9 +202,9 @@ export function suiteLine(run: TaskCheckSuiteRun | null): string {
 }
 
 /** An earlier check in the list: when, how it ended, and which tests were chosen. */
-export function checkLine(c: Pick<TaskCheck, "created_at" | "status" | "outcome" | "tests_choice">): string {
+export function checkLine(c: Pick<TaskCheck, "created_at" | "status" | "outcome" | "tests_choice" | "request">): string {
   const when = formatWhen(c.created_at);
   if (c.status === "working") return `${when} · Checking…`;
   if (c.status === "failed" || c.outcome === "") return `${when} · The check did not finish`;
-  return `${when} · ${OUTCOME_LABEL[c.outcome]} · ${testsLabel(c.tests_choice)}`;
+  return `${when} · ${OUTCOME_LABEL[c.outcome]} · ${requestLine(c.tests_choice, c.request)}`;
 }

@@ -1678,19 +1678,66 @@ export type TaskCheckStatus = "working" | "done" | "failed";
 /** The worst thing the checks found, by code: stale, patch_fails, syntax_errors, tests_regressed, nothing_found, or not_run. Never "safe" or "works". */
 export type TaskCheckOutcome = "stale" | "patch_fails" | "syntax_errors" | "tests_regressed" | "nothing_found" | "not_run";
 export type TaskCheckItemStatus = "passed" | "failed" | "could_not_run";
-export type TaskCheckTests = "none" | "python-unittest" | "node-test";
+export type TaskCheckTests = "none" | "python-unittest" | "python-pytest" | "node-test";
+export type TaskTestCommand = Exclude<TaskCheckTests, "none">;
 
-/** What a check would do, before anything is made. No model is asked, and the folder's path is not in it. */
+/** What an install of ONE list of packages would do (slice AV, docs/install-packages.md). Read from the project's own files: no network, no container, no model. */
+export interface TaskCheckInstall {
+  kind: "python" | "node";
+  /** The dependency files that were read (plain names). */
+  files: string[];
+  packages: number;
+  /** Node packages that have an install script, which is never run. Always 0 for Python. */
+  install_scripts: number;
+  /** True when the list does not fix every version, so a saved copy is replaced after 7 days. */
+  floating: boolean;
+  /** Why the list cannot be installed (fixed words, line numbers and strict names only), or empty. Shown as plain text. */
+  refused: string[];
+  /** The saved copy that already holds this list, or null. Where it is kept is never said. */
+  cached: { installed_at: string; floating: boolean } | null;
+  /** True when starting would send the packages' names and versions to the public registry: no refusal and no saved copy. */
+  needs_network: boolean;
+}
+
+/** One place the tests can start (the project itself or a folder of it) and one command that can run them there. */
+export interface TaskCheckOffer {
+  id: TaskTestCommand;
+  /** "" for the project itself, else a plain relative folder such as "backend". */
+  folder: string;
+  label: string;
+  install: TaskCheckInstall;
+}
+
+/** An offer the project does NOT get, with the reason (for example pytest, which is offered only where the project lists it among its packages). */
+export interface TaskCheckNotOffered {
+  id: TaskTestCommand;
+  folder: string;
+  label: string;
+  reason: string;
+}
+
+/** What a check would do, before anything is made. No model is asked, no network or container is used, and the folder's path is not in it. */
 export interface TaskCheckPreview {
   run_id: string;
   files: string[];
   copy: { files: number; bytes: number; skipped: Record<string, number>; /** A sentence when the project is too large to copy, else "". */ refused: string };
   sandbox: { available: boolean; reason: string };
-  /** The test commands the project has tests for ("Do not run tests" is always there and is not listed). */
-  tests: { id: Exclude<TaskCheckTests, "none">; label: string }[];
+  /** Every (folder, test command) the project offers, each with what an install of its packages would do ("Do not run tests" is always there and is not listed). */
+  tests: TaskCheckOffer[];
+  not_offered: TaskCheckNotOffered[];
   sends: string;
-  limits: { tests_timeout_s: number; tests_memory: string; copy_max_files: number; copy_max_bytes: number; output_chars: number };
+  /** What an install sends: the names and versions of the packages, to the public registry, and nothing else. The page shows it beside the box that confirms it. */
+  sends_packages: string;
+  limits: { tests_timeout_s: number; tests_memory: string; install_timeout_s: number; copy_max_files: number; copy_max_bytes: number; output_chars: number };
   not_run: string[];
+}
+
+/** What starting a check sends. `confirm_packages_sent` is the person's tick that the names and versions are sent to the registry: true only for an install that would use the network. */
+export interface TaskCheckStartBody {
+  tests: TaskCheckTests;
+  folder: string;
+  install: boolean;
+  confirm_packages_sent: boolean;
 }
 
 export interface TaskCheckItem {
@@ -1713,7 +1760,13 @@ export interface TaskCheckSuiteRun {
 export interface TaskCheckResult {
   outcome: TaskCheckOutcome;
   checks: TaskCheckItem[];
-  tests: { command: string | null; before: TaskCheckSuiteRun | null; after: TaskCheckSuiteRun | null; newly_failing: string[]; compared_by: string };
+  tests: {
+    command: string | null; before: TaskCheckSuiteRun | null; after: TaskCheckSuiteRun | null; newly_failing: string[]; compared_by: string;
+    /** The folder the tests started in, when it was not the project itself or packages were installed (absent in a report made before slice AV). */
+    folder?: string;
+    /** What was installed for the tests, when an install was asked for and ran (absent otherwise). */
+    packages?: { kind: "python" | "node"; packages: number; floating: boolean; install_scripts: number; files: string[]; from_cache: boolean };
+  };
   copy: { files: number; bytes: number; skipped: Record<string, number> };
   did_not_run: string[];
 }
@@ -1726,6 +1779,8 @@ export interface TaskCheck {
   /** Written by code from the outcome, then everything that did not run. It never says the change works, is safe or is right. Empty until the check is done. */
   headline: string;
   tests_choice: TaskCheckTests;
+  /** What the check was asked for beyond the command: the folder the tests start in and whether the project's packages are installed first. Kept on a check that failed too. */
+  request: { folder: string; install: boolean };
   created_at: string;
   updated_at: string;
   error: string;

@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import {
-  LIMITS_SENTENCE, OUTCOME_LABEL, canCheck, checkLine, checkStatusLabel, copySentence, defaultTests, limitsSentence, outcomeTone, startBody, statusTone, suiteLine, testsLabel,
+  LIMITS_SENTENCE, NONE, OUTCOME_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence, notOfferedLine,
+  offerKey, offerOf, outcomeTone, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
 } from "@/lib/taskCheck";
-import type { TaskCheck, TaskCheckPreview, TaskCheckTests, TaskRun } from "@/lib/types";
+import type { TaskCheck, TaskCheckOffer, TaskCheckPreview, TaskRun } from "@/lib/types";
 import { useTaskCheck } from "@/lib/useTaskCheck";
 import { Alert, Badge, Button, Spinner } from "../ui";
 
@@ -14,15 +15,21 @@ const TONE = { ok: "ok", warn: "warn", bad: "bad", muted: "neutral" } as const;
 /**
  * Check the change (slice AU, Task Conductor step C5, third part). A run only ever KEPT its edits as diffs; this puts them into a throwaway COPY of the project and runs four checks on the copy in the
  * sandbox (a locked Docker container with no network): the files are still as the run read them, the patch applies, the changed files compile, and, if chosen, the project's tests before and after.
- * Your folder is only read. No model is asked, so nothing leaves the computer. The headline is written by code from a code and never says the change works, is safe or is right.
+ * Your folder is only read. No model is asked, so by default nothing leaves the computer. The headline is written by code from a code and never says the change works, is safe or is right.
  * Everything a tool or the project printed (a failing test's text, a compiler's complaint, a path) is shown as plain text and never as markup.
+ *
+ * Slice AV adds a fifth step, only if you ask for it: installing the project's packages first (so tests that import them can run). It is the one step that uses the network, so the box is cleared
+ * by default and, unless a saved copy of the same packages exists, Start waits for a second tick that confirms their names and versions are sent to the public registry. Every rule of that (what
+ * may be started, what is sent) is a function in `lib/taskCheck.ts`; this file only draws.
  */
 export function PlanCheck({ run }: { run: TaskRun }) {
   const reason = canCheck(run);
   const allowed = reason === null;
   const [preview, setPreview] = useState<TaskCheckPreview | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
-  const [picked, setPicked] = useState<TaskCheckTests | null>(null);
+  const [picked, setPicked] = useState<string | null>(null); // an offer's key (folder and command), or NONE
+  const [install, setInstall] = useState(false); // cleared by default: nothing is installed, and nothing is sent, until the person asks
+  const [confirmed, setConfirmed] = useState(false); // the tick that package names and versions may be sent to the registry; cleared whenever what it was for changes
   const [earlier, setEarlier] = useState<TaskCheck[] | null>(null);
   const [checkId, setCheckId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -48,6 +55,8 @@ export function PlanCheck({ run }: { run: TaskRun }) {
     setPreview(null);
     setPreviewError(null);
     setPicked(null);
+    setInstall(false);
+    setConfirmed(false);
     if (!allowed) return;
     let alive = true;
     api
@@ -70,7 +79,10 @@ export function PlanCheck({ run }: { run: TaskRun }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
-  const tests: TaskCheckTests = picked ?? (preview ? defaultTests(preview) : "none");
+  const choice = picked ?? (preview ? defaultChoice(preview) : NONE);
+  const offer: TaskCheckOffer | null = preview ? offerOf(preview, choice) : null;
+  const gate = preview ? canStart(preview, choice, install, confirmed) : null;
+  const sending = Boolean(offer && install && offer.install.needs_network); // an install that would send package names and versions to the registry
   const going = check?.status === "working" || (earlier ?? []).some((c) => c.status === "working");
   const why = starting
     ? "Starting…"
@@ -80,15 +92,22 @@ export function PlanCheck({ run }: { run: TaskRun }) {
         ? previewError
           ? "A check cannot be set up: see above."
           : "Reading what a check would do…"
-        : preview.copy.refused
-          ? preview.copy.refused
+        : gate && !gate.ok
+          ? gate.why
           : null;
 
+  function choose(key: string) {
+    setPicked(key);
+    setInstall(false); // what was ticked belonged to the offer before: another list of packages is another decision
+    setConfirmed(false);
+  }
+
   async function start() {
+    if (!preview) return;
     setStarting(true);
     setStartError(null);
     try {
-      const made = await api.startTaskCheck(run.id, startBody(tests).tests);
+      const made = await api.startTaskCheck(run.id, startBody(preview, choice, install, confirmed));
       setCheckId(made.id);
       adopt(made);
       void refresh();
@@ -122,8 +141,8 @@ export function PlanCheck({ run }: { run: TaskRun }) {
       <h3 className="text-base font-semibold">9. Check the change</h3>
       <p className="text-sm text-muted">
         Put the model&apos;s proposed edits into a <strong>throwaway copy</strong> of your project and check them there, in the sandbox (a locked Docker container with no network). Four checks: the files are
-        still as the run read them; the patch applies; the changed files compile; and, if you choose, the project&apos;s tests run before and after, so only tests the change broke count against it.{" "}
-        <strong>Your folder is never changed</strong>, and no model is asked.
+        still as the run read them; the patch applies; the changed files compile; and, if you choose, the project&apos;s tests run before and after, so only tests the change broke count against it. If
+        the tests need the project&apos;s packages, you can ask for them to be installed first, which is a fifth step. <strong>Your folder is never changed</strong>, and no model is asked.
       </p>
 
       {reason && <p className="text-sm text-muted">{reason}</p>}
@@ -160,7 +179,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
                   {preview.sandbox.reason} A check can still say whether the patch applies, but nothing can be compiled or tested, and it will say so.
                 </Alert>
               )}
-              <Alert tone="info" title="Nothing leaves this computer">
+              <Alert tone={sending ? "warn" : "info"} title={sending ? "Package names and versions leave this computer" : "Nothing leaves this computer"}>
                 {preview.sends}
               </Alert>
               <details>
@@ -174,18 +193,69 @@ export function PlanCheck({ run }: { run: TaskRun }) {
 
               <fieldset className="space-y-2 rounded-md border border-border p-3">
                 <legend className="px-1 font-medium">Tests to run before and after the change</legend>
-                {[...preview.tests.map((t) => ({ id: t.id as TaskCheckTests, label: t.label })), { id: "none" as TaskCheckTests, label: testsLabel("none") }].map((option) => (
-                  <label key={option.id} className="flex items-start gap-2">
-                    <input type="radio" name="check-tests" className="mt-1 size-4" checked={tests === option.id} onChange={() => setPicked(option.id)} />
-                    <span>{option.label}</span>
+                {[
+                  ...preview.tests.map((o) => ({ key: offerKey(o), text: `${o.folder === "" ? "" : `${o.folder}: `}${o.label}` })), // the project itself reads as it always did; a folder is named first
+                  { key: NONE, text: testsLabel(NONE) },
+                ].map((option) => (
+                  <label key={option.key} className="flex items-start gap-2">
+                    <input type="radio" name="check-tests" className="mt-1 size-4" checked={choice === option.key} onChange={() => choose(option.key)} />
+                    <span className="break-all">{option.text}</span>
                   </label>
                 ))}
                 {preview.tests.length === 0 && <p className="text-xs text-muted">No tests the check knows how to run were found in this project.</p>}
                 <p className="text-xs text-muted">
-                  The project&apos;s own test code runs inside the container. It can run only if it needs nothing installed: the sandbox has no network and none of the project&apos;s packages. A test run that
-                  needs one says so and is shown as &ldquo;Could not run&rdquo;, never as a pass.
+                  The project&apos;s own test code runs inside the container, which has no network. Without the packages installed it can run only if it needs nothing installed; a test run that needs one
+                  says so and is shown as &ldquo;Could not run&rdquo;, never as a pass.
                 </p>
+                {preview.not_offered.length > 0 && (
+                  <details>
+                    <summary className="cursor-pointer text-muted">Tests the project has that are not offered ({preview.not_offered.length})</summary>
+                    <ul aria-label="Not offered" className="mt-1 list-disc space-y-1 pl-5 text-muted">
+                      {preview.not_offered.map((o) => (
+                        <li key={offerKey(o)} className="break-words">
+                          {notOfferedLine(o)}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
               </fieldset>
+
+              {offer && (
+                <fieldset className="space-y-2 rounded-md border border-border p-3">
+                  <legend className="px-1 font-medium">The project&apos;s packages</legend>
+                  <p>{installSentence(offer.install)}</p>
+                  {offer.install.refused.length > 0 && (
+                    <ul aria-label="Why these packages cannot be installed" className="list-disc space-y-1 pl-5">
+                      {offer.install.refused.map((line, i) => (
+                        <li key={`${i}:${line}`} className="break-words">
+                          {line}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {offer.install.needs_network && <p className="text-xs text-muted">{preview.sends_packages}</p>}
+                  <label className="flex items-start gap-2">
+                    <input
+                      type="checkbox"
+                      className="mt-1 size-4"
+                      checked={install}
+                      disabled={offer.install.refused.length > 0}
+                      onChange={(e) => {
+                        setInstall(e.target.checked);
+                        setConfirmed(false); // asking again, or not at all, is a new decision about what is sent
+                      }}
+                    />
+                    <span>Install the project&apos;s packages first</span>
+                  </label>
+                  {install && offer.install.needs_network && (
+                    <label className="flex items-start gap-2">
+                      <input type="checkbox" className="mt-1 size-4" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+                      <span>I confirm that the names and versions of these packages may be sent to the public package registry.</span>
+                    </label>
+                  )}
+                </fieldset>
+              )}
 
               <div className="space-y-1.5">
                 <Button variant="primary" busy={starting} disabled={why !== null} onClick={() => void start()}>
@@ -220,11 +290,11 @@ export function PlanCheck({ run }: { run: TaskRun }) {
             {check.status === "working" && <Badge tone="info">Checking</Badge>}
             {check.status === "failed" && <Badge tone="bad">Did not finish</Badge>}
             {check.status === "done" && check.outcome !== "" && <Badge tone={TONE[outcomeTone(check.outcome)]}>{OUTCOME_LABEL[check.outcome]}</Badge>}
-            <span className="text-muted">{testsLabel(check.tests_choice)}</span>
+            <span className="text-muted">{requestLine(check.tests_choice, check.request)}</span>
           </div>
           {check.status === "working" && (
             <p role="status" aria-live="polite" className="flex items-center gap-2">
-              <Spinner /> Checking: a copy is being made and the checks are running in the sandbox. This page updates by itself.
+              <Spinner /> {workingSentence(check)}
             </p>
           )}
           {check.status === "failed" && (
@@ -248,7 +318,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
 
           {result && (
             <>
-              <ol aria-label="The four checks" className="space-y-3">
+              <ol aria-label={checksLabel(result.checks.length)} className="space-y-3">
                 {result.checks.map((item) => (
                   <li key={item.id} className="space-y-1 rounded-md border border-border p-3">
                     <div className="flex flex-wrap items-center gap-2">
@@ -268,7 +338,10 @@ export function PlanCheck({ run }: { run: TaskRun }) {
 
               {result.tests.command && (
                 <div aria-label="The tests, before and after" className="space-y-1">
-                  <p className="font-medium">{result.tests.command}</p>
+                  <p className="font-medium">
+                    {result.tests.command}
+                    {result.tests.folder ? ` (started in ${result.tests.folder})` : ""}
+                  </p>
                   <ul className="list-disc space-y-1 pl-5">
                     <li>Before the change: {suiteLine(result.tests.before)}</li>
                     <li>After the change: {suiteLine(result.tests.after)}</li>
@@ -302,7 +375,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-muted">Each of the four checks ran.</p>
+                  <p className="text-muted">{allRanSentence(result.checks.length)}</p>
                 )}
               </div>
             </>

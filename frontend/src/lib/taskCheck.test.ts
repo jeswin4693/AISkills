@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
-  LIMITS_SENTENCE, OUTCOME_LABEL, canCheck, checkLine, checkStatusLabel, copySentence, defaultTests, limitsSentence, outcomeTone, pollAfterCheck, startBody, statusTone, suiteLine, testsLabel,
+  LIMITS_SENTENCE, NONE, OUTCOME_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence, notOfferedLine,
+  offerKey, offerLabel, outcomeTone, pollAfterCheck, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
 } from "./taskCheck";
-import type { TaskCheck, TaskCheckOutcome, TaskCheckPreview } from "./types";
+import type { TaskCheck, TaskCheckInstall, TaskCheckOffer, TaskCheckOutcome, TaskCheckPreview } from "./types";
 
 const OUTCOMES: TaskCheckOutcome[] = ["stale", "patch_fails", "syntax_errors", "tests_regressed", "nothing_found", "not_run"];
+
+function install(over: Partial<TaskCheckInstall> = {}): TaskCheckInstall {
+  return { kind: "python", files: ["requirements.txt"], packages: 12, install_scripts: 0, floating: false, refused: [], cached: null, needs_network: true, ...over };
+}
+
+function offer(over: Partial<TaskCheckOffer> = {}): TaskCheckOffer {
+  return { id: "python-unittest", folder: "", label: "Python unittest (python -m unittest discover)", install: install(), ...over };
+}
 
 function preview(over: Partial<TaskCheckPreview> = {}): TaskCheckPreview {
   return {
     run_id: "r", files: ["src/util.py"], copy: { files: 12, bytes: 2048, skipped: { dependency_folder: 1, secret_name: 2, link: 0, hard_link: 0, too_large: 0, unreadable: 0 }, refused: "" },
-    sandbox: { available: true, reason: "ok" }, tests: [{ id: "python-unittest", label: "Python unittest (python -m unittest discover)" }], sends: "Nothing leaves this computer.",
-    limits: { tests_timeout_s: 120, tests_memory: "512m", copy_max_files: 5000, copy_max_bytes: 50_000_000, output_chars: 4000 }, not_run: ["a"], ...over,
+    sandbox: { available: true, reason: "ok" }, tests: [offer()], not_offered: [], sends: "Nothing leaves this computer.", sends_packages: "Installing sends the names and versions of the packages.",
+    limits: { tests_timeout_s: 120, tests_memory: "512m", install_timeout_s: 300, copy_max_files: 5000, copy_max_bytes: 50_000_000, output_chars: 4000 }, not_run: ["a"], ...over,
   };
 }
 
@@ -62,17 +71,180 @@ describe("the test command", () => {
   it("is named in words, and the unittest one says unittest", () => {
     expect(testsLabel("none")).toBe("Do not run tests");
     expect(testsLabel("python-unittest")).toMatch(/unittest/);
+    expect(testsLabel("python-pytest")).toMatch(/pytest/);
     expect(testsLabel("node-test")).toMatch(/Node/);
     expect(testsLabel("something-new")).toBe("something-new"); // a command this page has not heard of is shown as it came, never hidden
   });
+});
 
-  it("defaults to the first command the project has tests for, or to none", () => {
-    expect(defaultTests(preview())).toBe("python-unittest");
-    expect(defaultTests(preview({ tests: [] }))).toBe("none");
+describe("a choice is an offer: a folder and a command", () => {
+  it("names each offer by its folder and its command, in words a person reads", () => {
+    expect(offerLabel(offer({ id: "python-pytest", folder: "backend" }))).toBe("backend: Python pytest");
+    expect(offerLabel(offer())).toBe("(project root): Python unittest");
+    expect(offerLabel(offer({ id: "node-test", folder: "web/app" }))).toBe("web/app: Node test");
+    expect(offerLabel({ id: "something-new", folder: "x" })).toBe("x: something-new"); // a command this page has not heard of is shown as it came
   });
 
-  it("sends exactly the choice and nothing else", () => {
-    expect(startBody("node-test")).toEqual({ tests: "node-test" });
+  it("keeps two offers of one command in two folders apart, and one folder's two commands apart", () => {
+    const keys = [offer(), offer({ folder: "backend" }), offer({ id: "python-pytest", folder: "backend" }), offer({ id: "python-pytest" })].map(offerKey);
+    expect(new Set(keys).size).toBe(4);
+    expect(offerKey(offer({ folder: "backend" }))).toBe(offerKey(offer({ folder: "backend", label: "another label" }))); // the key is the folder and the command, nothing else
+  });
+
+  it("defaults to the first offer the project has, or to none", () => {
+    const p = preview({ tests: [offer({ folder: "backend" }), offer({ id: "node-test", folder: "web" })] });
+    expect(defaultChoice(p)).toBe(offerKey(p.tests[0]));
+    expect(defaultChoice(preview({ tests: [] }))).toBe(NONE);
+  });
+
+  it("lists what is not offered with the reason, as one line", () => {
+    expect(notOfferedLine({ id: "python-pytest", folder: "backend", label: "x", reason: "pytest is not among the project's packages." })).toBe(
+      "backend: Python pytest: pytest is not among the project's packages.",
+    );
+  });
+});
+
+describe("what is sent when a check is started", () => {
+  const pytest = offer({ id: "python-pytest", folder: "backend" });
+  const p = preview({ tests: [offer(), pytest, offer({ id: "node-test", folder: "web", install: install({ kind: "node", needs_network: false, cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }) })] });
+
+  it("sends the folder and the command of the chosen offer, with no install unless it is asked for", () => {
+    expect(startBody(p, offerKey(pytest), false, false)).toEqual({ tests: "python-pytest", folder: "backend", install: false, confirm_packages_sent: false });
+    expect(startBody(p, offerKey(p.tests[0]), false, false)).toEqual({ tests: "python-unittest", folder: "", install: false, confirm_packages_sent: false });
+  });
+
+  it("sends no tests, no folder and no install for 'do not run tests', whatever was ticked", () => {
+    expect(startBody(p, NONE, true, true)).toEqual({ tests: "none", folder: "", install: false, confirm_packages_sent: false });
+  });
+
+  it("sends the confirmation only for an install that would use the network", () => {
+    expect(startBody(p, offerKey(pytest), true, true)).toEqual({ tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: true });
+    expect(startBody(p, offerKey(pytest), true, false).confirm_packages_sent).toBe(false);
+    expect(startBody(p, offerKey(p.tests[2]), true, true)).toEqual({ tests: "node-test", folder: "web", install: true, confirm_packages_sent: false }); // a saved copy: nothing is sent, so nothing is confirmed
+  });
+
+  it("never sends a confirmation for an install that was not asked for: a tick left behind is not consent", () => {
+    expect(startBody(p, offerKey(pytest), false, true).confirm_packages_sent).toBe(false);
+  });
+});
+
+describe("when a check with packages may be started", () => {
+  const unittest = offer();
+  const pytest = offer({ id: "python-pytest", folder: "backend" });
+  const saved = offer({ folder: "svc", install: install({ needs_network: false, cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }) });
+  const refused = offer({ folder: "bad", install: install({ refused: ["requirements.txt line 3: a package from a URL is not installed"], packages: 0, needs_network: false }) });
+  const p = preview({ tests: [unittest, pytest, saved, refused] });
+  const go = (o: TaskCheckOffer, installed: boolean, confirmed: boolean) => canStart(p, offerKey(o), installed, confirmed);
+
+  it("allows tests with nothing installed, as before, and 'do not run tests'", () => {
+    expect(go(unittest, false, false)).toEqual({ ok: true, why: "" });
+    expect(canStart(p, NONE, false, false)).toEqual({ ok: true, why: "" });
+  });
+
+  it("does not allow an install that would use the network until the names and versions being sent are confirmed", () => {
+    const blocked = go(unittest, true, false);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.why).toMatch(/registry/i);
+    expect(go(unittest, true, true)).toEqual({ ok: true, why: "" });
+  });
+
+  it("needs no confirmation for a saved copy: nothing is sent", () => {
+    expect(go(saved, true, false)).toEqual({ ok: true, why: "" });
+  });
+
+  it("does not allow an install of a list that was refused, and says to clear the box", () => {
+    const blocked = go(refused, true, true);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.why).toMatch(/cannot be installed/i);
+    expect(go(refused, false, false).ok).toBe(true); // without the install the tests may still be tried, and say what they could not do
+  });
+
+  it("does not allow pytest without the install, because pytest has to be one of the project's packages", () => {
+    const blocked = go(pytest, false, false);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.why).toMatch(/pytest/i);
+    expect(go(pytest, true, true).ok).toBe(true);
+  });
+
+  it("does not allow a choice the project did not offer, or a project too large to copy, and every refusal has its own words", () => {
+    const stranger = canStart(p, "python-unittest|nowhere", false, false);
+    expect(stranger.ok).toBe(false);
+    const big = canStart(preview({ copy: { files: 1, bytes: 1, skipped: {}, refused: "This project holds more than 5,000 files." } }), offerKey(unittest), false, false);
+    expect(big).toEqual({ ok: false, why: "This project holds more than 5,000 files." });
+    const reasons = [blockedWhy(go(unittest, true, false)), blockedWhy(go(refused, true, true)), blockedWhy(go(pytest, false, false)), stranger.why];
+    expect(new Set(reasons).size).toBe(4);
+  });
+
+  function blockedWhy(r: { ok: boolean; why: string }): string {
+    expect(r.ok).toBe(false);
+    expect(r.why).not.toBe("");
+    return r.why;
+  }
+});
+
+describe("what an install would do, in words", () => {
+  it("says how many packages, from which files, and that no package's setup code runs (Python: prebuilt wheels only)", () => {
+    const s = installSentence(install({ files: ["requirements.txt", "requirements-dev.txt"], packages: 12 }));
+    expect(s).toContain("12 packages");
+    expect(s).toContain("requirements.txt, requirements-dev.txt");
+    expect(s).toMatch(/wheels/i);
+    expect(s).toMatch(/no package's setup code runs/i);
+    expect(installSentence(install({ packages: 1 }))).toContain("1 package ");
+  });
+
+  it("says how many Node packages have an install script that will NOT be run, and says nothing of it when none does", () => {
+    const node = install({ kind: "node", files: ["package.json", "package-lock.json"], packages: 40, install_scripts: 3 });
+    expect(installSentence(node)).toMatch(/3 packages have an install script that will not be run/i);
+    expect(installSentence({ ...node, install_scripts: 1 })).toMatch(/1 package has an install script that will not be run/i);
+    expect(installSentence({ ...node, install_scripts: 0 })).not.toMatch(/install script that will not/i);
+    expect(installSentence(node)).toMatch(/scripts switched off/i);
+  });
+
+  it("says when a saved copy is used and nothing is sent, or that nothing is saved yet", () => {
+    const saved = installSentence(install({ needs_network: false, cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }));
+    expect(saved).toMatch(/saved copy from 2026-12-01/);
+    expect(saved).toMatch(/nothing is sent/i);
+    expect(installSentence(install())).toMatch(/nothing is saved yet/i);
+  });
+
+  it("says when a list does not fix every version, because then a saved copy is replaced after seven days", () => {
+    expect(installSentence(install({ floating: true }))).toMatch(/7 days/);
+    expect(installSentence(install({ floating: false }))).not.toMatch(/7 days/);
+  });
+
+  it("says a refused list cannot be installed, and leaves the reasons to be shown one by one as plain text", () => {
+    const s = installSentence(install({ refused: ["requirements.txt line 3: x"], packages: 0 }));
+    expect(s).toMatch(/cannot be installed/i);
+    expect(s).not.toContain("line 3"); // the page lists each reason itself, as text
+  });
+
+  it("never calls an install safe, trusted or verified", () => {
+    const all = [install(), install({ kind: "node", install_scripts: 2 }), install({ floating: true }), install({ refused: ["a"] }), install({ cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } })];
+    for (const i of all) expect(installSentence(i)).not.toMatch(/\b(safe|secure|trusted|verified|harmless)\b/i);
+  });
+});
+
+describe("a check that works, and the list of what ran", () => {
+  it("says an install comes first and may take minutes only for a check that asked for one", () => {
+    expect(workingSentence({ request: { folder: "", install: true } })).toMatch(/Installing packages first \(this can take a few minutes\)/);
+    const plain = workingSentence({ request: { folder: "", install: false } });
+    expect(plain).toMatch(/running in the sandbox/);
+    expect(plain).not.toMatch(/Installing/);
+  });
+
+  it("counts the checks in the heading and in the sentence for a check where all ran: four, or five with the packages", () => {
+    expect(checksLabel(4)).toBe("The four checks");
+    expect(checksLabel(5)).toBe("The five checks");
+    expect(checksLabel(3)).toBe("The 3 checks");
+    expect(allRanSentence(4)).toBe("Each of the four checks ran.");
+    expect(allRanSentence(5)).toBe("Each of the five checks ran.");
+  });
+
+  it("says what a check was asked for: the command, the folder and whether packages were installed", () => {
+    expect(requestLine("none", { folder: "", install: false })).toBe("Do not run tests");
+    expect(requestLine("python-unittest", { folder: "", install: false })).toBe("Python unittest in the project root");
+    expect(requestLine("python-pytest", { folder: "backend", install: true })).toBe("Python pytest in backend, with the project's packages installed");
+    expect(requestLine("something-new", { folder: "x", install: false })).toBe("something-new in x"); // a command this page has not heard of is shown as it came
   });
 });
 
@@ -105,6 +277,10 @@ describe("the limits sentence", () => {
     expect(s).toContain("4,000 characters");
     expect(s).toContain("5,000 files");
   });
+
+  it("names how long an install of the packages may take", () => {
+    expect(limitsSentence(preview())).toContain("Installing the project's packages stops after 300 seconds.");
+  });
 });
 
 describe("one run of the tests, in words", () => {
@@ -125,14 +301,19 @@ describe("one run of the tests, in words", () => {
 
 describe("a check in the list", () => {
   const item = (over: Partial<TaskCheck> = {}): TaskCheck => ({
-    id: "c", run_id: "r", status: "done", outcome: "tests_regressed", headline: "h", tests_choice: "python-unittest", created_at: "2026-12-02T10:00:00.000+00:00", updated_at: "2026-12-02T10:00:00.000+00:00",
-    error: "", result: null, ...over,
+    id: "c", run_id: "r", status: "done", outcome: "tests_regressed", headline: "h", tests_choice: "python-unittest", request: { folder: "", install: false },
+    created_at: "2026-12-02T10:00:00.000+00:00", updated_at: "2026-12-02T10:00:00.000+00:00", error: "", result: null, ...over,
   });
 
   it("gives the time, how it ended and which tests were chosen", () => {
     const line = checkLine(item());
     expect(line).toContain(OUTCOME_LABEL.tests_regressed);
     expect(line).toMatch(/unittest/i);
+  });
+
+  it("also gives the folder the tests started in and whether the packages were installed", () => {
+    const line = checkLine(item({ tests_choice: "python-pytest", request: { folder: "backend", install: true } }));
+    expect(line).toContain("Python pytest in backend, with the project's packages installed");
   });
 
   it("says a check that works is working and one that failed to finish failed, with no outcome to quote", () => {

@@ -6,12 +6,15 @@ what does NOT change: with nothing extra, `docker_run_args` is exactly what it w
 
 from __future__ import annotations
 
+import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
-from skillforge.sandbox import INSTALL_LIMITS, Limits, Mount, docker_install_args, docker_run_args
+from skillforge.sandbox import INSTALL_LIMITS, Limits, Mount, SandboxStatus, SandboxUnavailable, Watch, docker_install_args, docker_run_args, run_install
 
 TOOLS = ["python", "-m", "unittest"]
 
@@ -180,6 +183,136 @@ def test_install_args_map_host_paths_for_wsl(tmp_path: Path):
     )
     assert cmd[:4] == ["wsl.exe", "--exec", "docker", "run"]
     assert pairs(cmd, "-v")[0].startswith("/mnt/c/") and pairs(cmd, "-v")[0].endswith("/out:/out")
+
+
+# ---- run_install: the install container, watched while it runs (task 5) --------------------------------------------------------------------------
+
+
+class FakeDocker:
+    """Stands in for `docker`: a `run` blocks until the test releases it (or the container is killed), a `kill` records itself and releases the run."""
+
+    def __init__(self, *, exit_code: int = 0, stdout: bytes = b"COPIED 1 SKIPPED 0\n", stderr: bytes = b"", hang: bool = False, expire: bool = False) -> None:
+        self.calls: list[list[str]] = []
+        self.killed = threading.Event()
+        self.release = threading.Event()
+        self._exit, self._out, self._err, self._hang, self._expire = exit_code, stdout, stderr, hang, expire
+
+    def __call__(self, cmd, *, capture_output=True, timeout=None, **kw):
+        self.calls.append(list(cmd))
+        if cmd[1] == "kill":
+            self.killed.set()
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        if self._expire:  # the run reaches its time limit at once
+            raise subprocess.TimeoutExpired(cmd, timeout or 0, output=b"so far", stderr=b"")
+        if self._hang:  # a run that never ends by itself: only a kill ends it
+            if not self.killed.wait(10):
+                raise subprocess.TimeoutExpired(cmd, timeout or 0, output=b"so far", stderr=b"")
+            return subprocess.CompletedProcess(cmd, 137, b"", b"Killed")
+        self.release.wait(10)
+        return subprocess.CompletedProcess(cmd, self._exit, self._out, self._err)
+
+    def kills(self) -> list[list[str]]:
+        return [c for c in self.calls if c[1] == "kill"]
+
+
+def installing(tmp_path: Path, fake: FakeDocker, watch, **more):
+    (tmp_path / "out").mkdir(exist_ok=True)
+    status = SandboxStatus(True, "Docker is running Linux containers.", "linux")
+    return run_install(
+        "python:3.13-slim", [Mount(tmp_path / "out", "/out", writable=True)], TOOLS, INSTALL_LIMITS, workdir="/tmp", env={"A": "1"}, watch=watch,
+        probe=lambda: status, runner=fake, poll_s=0.0, sleep=lambda s: time.sleep(0.001), **more,
+    )
+
+
+def test_run_install_runs_the_install_command_and_returns_what_it_printed(tmp_path: Path):
+    fake = FakeDocker()
+    fake.release.set()
+    run = installing(tmp_path, fake, None)
+    assert run.killed_for == "" and (run.result.exit_code, run.result.stdout, run.result.timed_out) == (0, "COPIED 1 SKIPPED 0\n", False)
+    cmd = fake.calls[0]
+    assert cmd[:2] == ["docker", "run"] and pair_after(cmd, "--network") == "bridge" and pairs(cmd, "--env")[-1] == "A=1"
+    assert fake.kills() == []
+
+
+@pytest.mark.parametrize("report,bound", [((101, 5), "size"), ((50, 11), "files"), ((101, 11), "size")])
+def test_run_install_kills_the_container_when_a_bound_is_passed(tmp_path: Path, report, bound: str):
+    fake = FakeDocker(hang=True)
+    polls: list[int] = []
+
+    def measure() -> tuple[int, int]:
+        polls.append(1)
+        return (50, 5) if len(polls) < 3 else report  # two quiet polls, then the bound is passed
+
+    run = installing(tmp_path, fake, Watch(measure, max_bytes=100, max_files=10))
+    assert run.killed_for == bound and len(polls) >= 3
+    kills = fake.kills()
+    assert len(kills) == 1 and kills[0][:2] == ["docker", "kill"]
+    assert kills[0][2] == pair_after(fake.calls[0], "--name")  # the container that was started is the one that was killed
+    assert run.result.exit_code == 137 and run.result.timed_out is False
+
+
+def test_run_install_does_not_kill_a_container_that_stays_within_the_bounds(tmp_path: Path):
+    fake = FakeDocker()
+    polls: list[int] = []
+
+    def measure() -> tuple[int, int]:
+        polls.append(1)
+        if len(polls) == 4:
+            fake.release.set()  # the install finishes by itself
+        return 100, 10  # exactly at the bound is not past it
+
+    run = installing(tmp_path, fake, Watch(measure, max_bytes=100, max_files=10))
+    assert run.killed_for == "" and run.result.exit_code == 0 and fake.kills() == [] and len(polls) >= 4
+
+
+def test_run_install_kills_the_container_when_its_time_is_up_and_says_so(tmp_path: Path):
+    fake = FakeDocker(expire=True)  # nothing passes a bound, but the run reaches its time limit: the runner raises TimeoutExpired and the container is killed by name
+    run = installing(tmp_path, fake, Watch(lambda: (1, 1), 100, 10))
+    assert run.result.timed_out is True and run.result.exit_code is None and run.killed_for == ""
+    assert run.result.stdout == "so far"
+    assert len(fake.kills()) == 1 and fake.kills()[0][2] == pair_after(fake.calls[0], "--name")
+
+
+def test_run_install_ignores_a_poll_that_fails(tmp_path: Path):
+    fake = FakeDocker()
+    polls: list[int] = []
+
+    def measure() -> tuple[int, int]:
+        polls.append(1)
+        if len(polls) == 3:
+            fake.release.set()
+        raise OSError("the folder moved")
+
+    run = installing(tmp_path, fake, Watch(measure, 100, 10))
+    assert run.killed_for == "" and run.result.exit_code == 0 and len(polls) >= 3
+
+
+def test_run_install_passes_on_an_error_from_the_run_and_kills_nothing_it_did_not_start(tmp_path: Path):
+    def broken(cmd, **kw):
+        raise OSError("docker went away")
+
+    status = SandboxStatus(True, "ok", "linux")
+    (tmp_path / "out").mkdir()
+    with pytest.raises(OSError):
+        run_install("python:3.13-slim", [Mount(tmp_path / "out", "/out", writable=True)], TOOLS, INSTALL_LIMITS, workdir="/tmp", env={}, watch=Watch(lambda: (1, 1), 100, 10), probe=lambda: status, runner=broken, poll_s=0.0)
+
+
+def test_run_install_refuses_when_there_is_no_sandbox_and_runs_nothing(tmp_path: Path):
+    fake = FakeDocker()
+    (tmp_path / "out").mkdir()
+    with pytest.raises(SandboxUnavailable, match="Not run"):
+        run_install(
+            "python:3.13-slim", [Mount(tmp_path / "out", "/out", writable=True)], TOOLS, INSTALL_LIMITS, workdir="/tmp", env={}, watch=None,
+            probe=lambda: SandboxStatus(False, "Docker is not running."), runner=fake,
+        )
+    assert fake.calls == []
+
+
+def test_run_install_keeps_only_the_limit_of_each_stream(tmp_path: Path):
+    fake = FakeDocker(stdout=b"x" * 500_000, stderr=b"y" * 500_000)
+    fake.release.set()
+    run = installing(tmp_path, fake, None)
+    assert len(run.result.stdout) == INSTALL_LIMITS.max_output_bytes and len(run.result.stderr) == INSTALL_LIMITS.max_output_bytes and run.result.truncated is True
 
 
 def test_the_runner_passes_mounts_env_and_workdir_to_the_command(tmp_path: Path):

@@ -367,3 +367,92 @@ class DockerRunner:
         out, t1 = _clip(proc.stdout, self.limits.max_output_bytes)
         err, t2 = _clip(proc.stderr, self.limits.max_output_bytes)
         return RunResult(proc.returncode, out, err, False, t1 or t2)
+
+
+# ---- the install container, watched while it runs (slice AV) -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Watch:
+    """What `run_install` checks while the install container runs: `measure()` says (bytes, files) of what the install has written so far; passing either bound ends the container."""
+
+    measure: Callable[[], tuple[int, int]]
+    max_bytes: int
+    max_files: int
+
+
+@dataclass(frozen=True)
+class InstallRun:
+    """How an install ended: what the container printed, and `killed_for`: "" when it ended by itself (or by its time limit, which `result.timed_out` says), "size" or "files" when the watch
+    ended it."""
+
+    result: RunResult
+    killed_for: str = ""
+
+
+def run_install(
+    image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, *, workdir: str, env: Mapping[str, str], watch: Watch | None,
+    probe: Callable[[], SandboxStatus] = probe_sandbox, runner: Callable = bounded_run, poll_s: float = 2.0, sleep: Callable[[float], object] | None = None,
+) -> InstallRun:
+    """Run the install container (`docker_install_args`) in a thread and, while it runs, ask `watch` every `poll_s` seconds how much it has written; the container is killed BY NAME as soon as a
+    bound is passed, and at `limits.timeout_s`. Like `DockerRunner.run` it never runs anywhere without a Linux container engine: no engine raises `SandboxUnavailable`. `sleep` waits between polls
+    (the default returns the moment the run ends, so a finished install is never held up for a poll). An error from starting the run is raised to the caller, after the container is killed."""
+    status = probe()
+    if not status.available:
+        raise SandboxUnavailable(f"Not run. {status.reason}")
+    name = f"skillforge-install-{uuid.uuid4().hex[:12]}"
+    cmd = docker_install_args(image, mounts, list(argv), limits, name, workdir=workdir, env=env, prefix=status.prefix, wsl_paths=status.wsl)
+    ended = threading.Event()
+    done: dict[str, object] = {}
+
+    def start() -> None:
+        try:
+            done["proc"] = runner(cmd, capture_output=True, timeout=limits.timeout_s)
+        except subprocess.TimeoutExpired as exc:
+            done["timeout"] = exc
+        except BaseException as exc:  # noqa: BLE001 - handed to the thread that called us
+            done["error"] = exc
+        finally:
+            ended.set()
+
+    def kill() -> None:
+        try:
+            runner([*status.prefix, "kill", name], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            pass  # it may already be gone; nothing more can be done from here
+
+    pause = sleep if sleep is not None else ended.wait
+    worker = threading.Thread(target=start, daemon=True)
+    worker.start()
+    killed_for = ""
+    try:
+        while not ended.is_set():
+            if watch is not None and not killed_for:
+                try:
+                    used, count = watch.measure()
+                except Exception:  # noqa: BLE001 - a poll that fails is skipped; the next one asks again
+                    used = count = 0
+                killed_for = "size" if used > watch.max_bytes else "files" if count > watch.max_files else ""
+                if killed_for:
+                    kill()
+            pause(poll_s)
+    finally:
+        if not ended.is_set():  # we are leaving early (an interrupt): do not leave a container running
+            kill()
+    worker.join(timeout=30)
+    error = done.get("error")
+    if isinstance(error, BaseException):
+        raise error
+    expired = done.get("timeout")
+    if isinstance(expired, subprocess.TimeoutExpired):
+        kill()
+        out, t1 = _clip(expired.stdout, limits.max_output_bytes)
+        err, t2 = _clip(expired.stderr, limits.max_output_bytes)
+        return InstallRun(RunResult(None, out, err, True, t1 or t2), killed_for)
+    proc = done.get("proc")
+    if not isinstance(proc, subprocess.CompletedProcess):  # the worker did not finish: treat as a run that never ended
+        kill()
+        return InstallRun(RunResult(None, "", "", True, False), killed_for)
+    out, t1 = _clip(proc.stdout, limits.max_output_bytes)
+    err, t2 = _clip(proc.stderr, limits.max_output_bytes)
+    return InstallRun(RunResult(proc.returncode, out, err, False, t1 or t2), killed_for)

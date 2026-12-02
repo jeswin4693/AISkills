@@ -21,13 +21,13 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
 from ..library.remove import remove_tree
-from ..sandbox import DockerRunner, ImageNotPulled, Limits, RunResult, SandboxStatus, SandboxUnavailable, probe_sandbox
+from ..sandbox import DockerRunner, ImageNotPulled, InstallRun, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable, Watch, probe_sandbox, run_install
 from ..sandbox.docker import bounded_run
 from ..sandbox.images import RUNNERS
 from .actions import Proposal, patch_text
@@ -84,11 +84,18 @@ TEST_LABELS = {"none": "Do not run tests", **{k: v.label for k, v in SUITES.item
 
 
 class CheckRunner(Protocol):
-    """What a check needs of a sandbox: whether there is one, and to run one command in it on a folder, mounted read-only. It raises `SandboxUnavailable` (or `ImageNotPulled`) when it cannot."""
+    """What a check needs of a sandbox: whether there is one, to run one command in it on a folder mounted read-only (with, when given, more read-only folders, environment variables and a
+    sub-folder to start in), and to run the INSTALL container (slice AV: the one step with a network). It raises `SandboxUnavailable` (or `ImageNotPulled`) when it cannot."""
 
     def status(self) -> tuple[bool, str]: ...
 
-    def __call__(self, image: str, folder: Path, argv: list[str], limits: Limits) -> RunResult: ...
+    def __call__(
+        self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+    ) -> RunResult: ...
+
+    def install(
+        self, image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, *, workdir: str, env: Mapping[str, str], watch: Watch | None,
+    ) -> InstallRun: ...
 
 
 class SandboxCheckRunner:
@@ -109,18 +116,35 @@ class SandboxCheckRunner:
         current = self._current()
         return current.available, current.reason
 
-    def __call__(self, image: str, folder: Path, argv: list[str], limits: Limits) -> RunResult:
+    def __call__(
+        self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+    ) -> RunResult:
         status = self._current()
         if not status.available:
             raise SandboxUnavailable(f"Not run. {status.reason}")
         box = DockerRunner(image, limits, probe=lambda: status, runner=self._execute)
         try:
-            result = box.run(folder, argv)
+            result = box.run(folder, argv, mounts=mounts, env=env, workdir=workdir)
         except OSError as exc:  # docker went away between the probe and the run
             raise SandboxUnavailable("Not run. The sandbox could not be started.") from exc
         if result.exit_code == 125 and "Unable to find image" in result.stderr:
             raise ImageNotPulled(image, f"{' '.join(status.prefix)} pull {image}")
         return result
+
+    def install(
+        self, image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, *, workdir: str, env: Mapping[str, str], watch: Watch | None,
+    ) -> InstallRun:
+        """The install container (`sandbox/docker.py::run_install`): network on, one writable folder, watched while it runs. Like the test box it never runs without a Linux engine."""
+        status = self._current()
+        if not status.available:
+            raise SandboxUnavailable(f"Not run. {status.reason}")
+        try:
+            run = run_install(image, mounts, argv, limits, workdir=workdir, env=env, watch=watch, probe=lambda: status, runner=self._execute)
+        except OSError as exc:  # docker went away between the probe and the run
+            raise SandboxUnavailable("Not run. The sandbox could not be started.") from exc
+        if run.result.exit_code == 125 and "Unable to find image" in run.result.stderr:
+            raise ImageNotPulled(image, f"{' '.join(status.prefix)} pull {image}")
+        return run
 
 
 # ---- the report ------------------------------------------------------------------------------------------------------------------------------
@@ -399,10 +423,28 @@ class _Deadline:
         self._clock = clock
         self._start = clock()
 
-    def __call__(self, image: str, folder: Path, argv: list[str], limits: Limits) -> RunResult:
+    def _check_time(self) -> None:
         if self._clock() - self._start > self._seconds:
             raise SandboxUnavailable(f"Not run. The checks used up their overall time ({int(self._seconds)} seconds).")
-        return self._runner(image, folder, argv, limits)
+
+    def __call__(
+        self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+    ) -> RunResult:
+        self._check_time()
+        extra: dict[str, Any] = {}  # passed on only when given, so a runner written before they existed keeps working
+        if mounts:
+            extra["mounts"] = mounts
+        if env:
+            extra["env"] = env
+        if workdir:
+            extra["workdir"] = workdir
+        return self._runner(image, folder, argv, limits, **extra)
+
+    def install(
+        self, image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, *, workdir: str, env: Mapping[str, str], watch: Watch | None,
+    ) -> InstallRun:
+        self._check_time()  # the install counts against the same overall time as every other sandbox call
+        return self._runner.install(image, mounts, argv, limits, workdir=workdir, env=env, watch=watch)
 
     def status(self) -> tuple[bool, str]:
         return self._runner.status()

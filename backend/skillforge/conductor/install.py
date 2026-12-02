@@ -1,0 +1,252 @@
+"""Install a project's packages into a cached folder so its tests can run (slice AV, docs/install-packages.md).
+
+The install is the one step of a check that reaches the internet, so it is the most tightly specified:
+
+* What is installed comes only from the strict readers in `deps.py` (public registries, no setup code, none of the project's own pip or npm settings), written again from what was understood.
+* It runs in its own container (`sandbox/docker.py::docker_install_args`: every lock of the test box, with the network on, one writable folder, larger limits), started with the command
+  `("sh", "-c", SCRIPT)` where SCRIPT is one of the two CONSTANTS below. No text of the project, a folder name, a package name or a file's content, is ever part of that string: the container
+  is told what to install only through the files it is given in the read-only folder `/in`.
+* pip installs wheels only (`--only-binary=:all:`, so nothing is built and no project code runs) and npm runs `npm ci --ignore-scripts` (so no package's install script runs); both install on the
+  container's own scratch disk, and then our fixed copier writes the tree into the cache entry (`/out`).
+* The result is a folder in the cache (`install_cache.py`) that is later mounted READ-ONLY into the no-network test box.
+
+Every problem is a result, "could not run", with a reason in plain words; nothing here raises for a project's problem, and nothing is kept after a failure.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ..library.remove import remove_tree
+from ..sandbox import INSTALL_LIMITS, InstallRun, Mount, SandboxUnavailable, Watch
+from ..sandbox.images import RUNNERS
+from .check_parse import clean_output
+from .deps import DepsRefused, NodeDeps, PythonDeps, read_node, read_python
+from .install_cache import ENTRY_MAX_BYTES, ENTRY_MAX_FILES, Entry, InstallCache, InstallFailed, cache_key, measure
+
+if TYPE_CHECKING:
+    from .checks import CheckRunner
+
+log = logging.getLogger(__name__)
+
+PASSED, COULD_NOT_RUN = "passed", "could_not_run"
+INSTALL_FLAGS_VERSION = "1"  # part of every cache key: change a flag below and bump this, so an entry made with the old flags is never reused
+OUTPUT_SHOWN = 1000  # characters of pip's or npm's output shown when an install fails
+ASSETS = Path(__file__).parent / "install_assets"
+
+# The two constants the container is told to run. Fixed text: a test pins that no placeholder, quote, `$`, backtick or `;` is in them and that the argv is exactly ("sh", "-c", <one of these>).
+PY_INSTALL_SCRIPT = (
+    "python -m pip install --target /tmp/site --only-binary=:all: --no-cache-dir --no-input --disable-pip-version-check --no-compile -r /in/requirements.txt"
+    " && python /tools/copy_tree.py /tmp/site /out/site"
+)
+NODE_INSTALL_SCRIPT = (
+    "mkdir /tmp/work && cp /in/package.json /in/package-lock.json /tmp/work/ && cd /tmp/work"
+    " && npm ci --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/ --userconfig /tmp/none-user --globalconfig /tmp/none-global --cache /tmp/npm-cache"
+    " && node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"
+)  # two DIFFERENT nonexistent config paths: npm refuses /dev/null twice ("double-loading config")
+
+_OFFLINE = re.compile(
+    r"(?i)temporary failure in name resolution|name or service not known|network is unreachable|could not resolve host|getaddrinfo|enotfound|eai_again|econnrefused|etimedout|econnreset"
+    r"|failed to establish a new connection|max retries exceeded|connection refused|connection timed out|no route to host"
+)
+_COPIED = re.compile(r"(?m)^COPIED (\d+) SKIPPED (\d+)$")
+
+
+@dataclass(frozen=True)
+class _Kind:
+    image: str
+    script: str
+    env: Mapping[str, str]  # for the install container
+    tool: str  # the copier, in install_assets/
+    folder: str  # what the copier makes in /out, and what the tests are given
+    target: str  # where the tests see it
+    test_env: Mapping[str, str]  # what the tests are told about it
+
+
+KINDS: dict[str, _Kind] = {
+    "python": _Kind(
+        RUNNERS["python"][0], PY_INSTALL_SCRIPT, {"PIP_CONFIG_FILE": "/dev/null", "PIP_INDEX_URL": "https://pypi.org/simple", "TMPDIR": "/tmp"}, "copy_tree.py", "site", "/deps", {"PYTHONPATH": "/deps"},
+    ),
+    "node": _Kind(RUNNERS["javascript"][0], NODE_INSTALL_SCRIPT, {"TMPDIR": "/tmp"}, "copy_tree.js", "node_modules", "/node_modules", {}),
+}
+
+
+def _kind(kind: str) -> _Kind:
+    if kind not in KINDS:
+        raise ValueError(f"Unknown kind of packages: {kind!r}")
+    return KINDS[kind]
+
+
+@dataclass(frozen=True)
+class InstallPlan:
+    """What an install WOULD do, worked out without a network or a container: the files that were read, how many packages, how many have an install script (never run), whether the list is
+    floating, the reasons it was refused (empty when it was not) and the cache entry that already holds it (None when none does)."""
+
+    kind: str
+    files: tuple[str, ...]
+    packages: int
+    install_scripts: int
+    floating: bool
+    refused: tuple[str, ...]
+    cached: Entry | None
+
+
+@dataclass(frozen=True)
+class InstallResult:
+    """`status` is "passed" or "could_not_run". When it passed, `mounts` and `env` are what the test box is given (read-only); otherwise both are empty and `detail` says why."""
+
+    status: str
+    detail: str
+    mounts: tuple[Mount, ...]
+    env: dict[str, str]
+    info: dict[str, Any]
+
+
+def _could_not_run(detail: str, info: dict[str, Any] | None = None) -> InstallResult:
+    return InstallResult(COULD_NOT_RUN, detail, (), {}, info or {})
+
+
+def _failure_text(stderr: str, stdout: str) -> str:
+    """Why a non-zero exit, in plain words: whether the registry could not be reached, and the END of what pip or npm printed, cleaned and short."""
+    printed = (stderr or "").strip() or (stdout or "").strip()
+    reason = "The install container could not reach the package registry (is this computer online?)." if _OFFLINE.search(f"{stderr}\n{stdout}") else "The install failed."
+    return f"{reason} What it printed: {clean_output(printed, OUTPUT_SHOWN)}" if printed else reason
+
+
+class PackageInstaller:
+    """`plan` says what would be installed and whether it is already saved; `install` makes sure it is, and says what the tests are to be given."""
+
+    def __init__(self, cache: InstallCache, runner: CheckRunner) -> None:
+        self.cache = cache
+        self.runner = runner
+        self._stage = cache.root.parent / f"{cache.root.name}-in"  # the inputs of an install in progress, one folder each
+
+    # ---- reading --------------------------------------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _read(kind: str, root: Path, folder: str) -> PythonDeps | NodeDeps:
+        return read_python(root, folder) if kind == "python" else read_node(root, folder)
+
+    @staticmethod
+    def _key(kind: str, spec: _Kind, deps: PythonDeps | NodeDeps) -> str:
+        payload = deps.text.encode("utf-8") if isinstance(deps, PythonDeps) else deps.package_json + b"\0" + deps.lock
+        return cache_key(kind, spec.image, INSTALL_FLAGS_VERSION, payload)
+
+    def plan(self, kind: str, root: Path, folder: str) -> InstallPlan:
+        """What an install of the packages in `folder` would do. Asks no model, uses no container and no network; a list that cannot be installed comes back with its reasons."""
+        spec = _kind(kind)
+        try:
+            deps = self._read(kind, root, folder)
+        except DepsRefused as exc:
+            return InstallPlan(kind, (), 0, 0, False, exc.reasons, None)
+        floating = deps.floating if isinstance(deps, PythonDeps) else False
+        scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
+        cached = self.cache.find(self._key(kind, spec, deps), floating=floating)
+        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached)
+
+    # ---- installing -----------------------------------------------------------------------------------------------------------------------
+
+    def install(self, kind: str, root: Path, folder: str) -> InstallResult:
+        """Install the packages in `folder` unless an entry already holds them; return what the tests are given. A project's problem is a result ("could not run"), never an exception, and
+        nothing is kept after one."""
+        spec = _kind(kind)
+        try:
+            deps = self._read(kind, root, folder)
+        except DepsRefused as exc:
+            return _could_not_run(f"These packages cannot be installed: {exc}")
+        floating = deps.floating if isinstance(deps, PythonDeps) else False
+        scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
+        info: dict[str, Any] = {"kind": kind, "packages": deps.packages, "floating": floating, "install_scripts": scripts, "files": list(deps.files), "from_cache": False}
+        key = self._key(kind, spec, deps)
+        try:
+            entry = self.cache.find(key, floating=floating)
+            if entry is not None:
+                info["from_cache"] = True
+            else:
+                entry = self.cache.make(key, floating=floating, packages=deps.packages, build=lambda out: self._build(spec, deps, out))
+        except InstallFailed as exc:
+            return _could_not_run(str(exc), info)
+        except SandboxUnavailable as exc:  # no engine, or the image is not on this machine (the message carries the pull command)
+            return _could_not_run(str(exc), info)
+        except OSError as exc:
+            log.warning("installing packages hit a disk error", exc_info=True)  # the log has the path; the page gets only the error's number
+            number = f" (error {exc.errno})" if exc.errno else ""
+            return _could_not_run(f"The packages could not be saved on this computer's disk; it may be full or not writable{number}.", info)
+        except Exception as exc:  # noqa: BLE001 - a bug here must not end the whole check: it is "could not run", recorded without its text and logged
+            log.exception("installing packages failed unexpectedly")
+            return _could_not_run(f"Unexpected error ({type(exc).__name__}). The server's log has the details.", info)
+        mount = Mount(entry.path / spec.folder, spec.target)
+        return InstallResult(PASSED, self._said(deps, entry, info["from_cache"]), (mount,), dict(spec.test_env), info)
+
+    @staticmethod
+    def _said(deps: PythonDeps | NodeDeps, entry: Entry, from_cache: bool) -> str:
+        files = ", ".join(deps.files)
+        if from_cache:
+            return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}."
+        if isinstance(deps, NodeDeps):
+            skipped = f" {deps.install_scripts} of them have an install script, which was not run." if deps.install_scripts else ""
+            return f"Installed {deps.packages} packages from {files} with npm ci --ignore-scripts, so no package's setup code ran.{skipped}"
+        return f"Installed {deps.packages} packages from {files}, wheels only, so no setup code ran."
+
+    def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path) -> None:
+        """Fill `out` (the cache's private folder, mounted writable as /out): stage the inputs and our copier, run the install container, check how it ended."""
+        stage = self._stage / secrets.token_hex(8)
+        try:
+            inputs, tools = stage / "in", stage / "tools"
+            inputs.mkdir(parents=True)
+            tools.mkdir()
+            if isinstance(deps, PythonDeps):
+                (inputs / "requirements.txt").write_bytes(deps.text.encode("utf-8"))
+            else:
+                (inputs / "package.json").write_bytes(deps.package_json)
+                (inputs / "package-lock.json").write_bytes(deps.lock)
+            (tools / spec.tool).write_bytes((ASSETS / spec.tool).read_bytes())
+            mounts = (Mount(inputs, "/in"), Mount(tools, "/tools"), Mount(out, "/out", writable=True))
+            watch = Watch(lambda: measure(out), ENTRY_MAX_BYTES, ENTRY_MAX_FILES)
+            run = self.runner.install(spec.image, mounts, ("sh", "-c", spec.script), INSTALL_LIMITS, workdir="/tmp", env=dict(spec.env), watch=watch)
+        finally:
+            self._discard(stage)
+        self._check(run, spec, out)
+
+    @staticmethod
+    def _check(run: InstallRun, spec: _Kind, out: Path) -> None:
+        result = run.result
+        if run.killed_for == "size":
+            raise InstallFailed(f"The installed packages grew larger than {ENTRY_MAX_BYTES // 1_000_000} MB, so the install was stopped.")
+        if run.killed_for == "files":
+            raise InstallFailed(f"The install made more than {ENTRY_MAX_FILES:,} files, so it was stopped.")
+        if result.timed_out:
+            raise InstallFailed(f"The install took longer than {INSTALL_LIMITS.timeout_s} seconds, so it was stopped.")
+        if result.exit_code != 0:
+            raise InstallFailed(_failure_text(result.stderr, result.stdout))
+        if not _COPIED.search(result.stdout) or not (out / spec.folder).is_dir():
+            raise InstallFailed("The install did not finish copying the packages, so none are kept.")
+
+    # ---- leftovers ------------------------------------------------------------------------------------------------------------------------
+
+    def _discard(self, path: Path) -> None:
+        try:
+            remove_tree(path, self._stage, allow_inner_links=True)
+        except Exception:  # noqa: BLE001 - what will not go is left for `sweep` at the next start
+            log.warning("an install staging folder could not be removed: %s", path.name, exc_info=True)
+
+    def sweep(self) -> int:
+        """Remove what an earlier server left: the cache's private folders and entries that are not whole, and staging folders. Called once at start. Returns how many were removed."""
+        removed = self.cache.sweep()
+        try:
+            leftovers = list(self._stage.iterdir())
+        except OSError:
+            return removed
+        for entry in leftovers:
+            try:
+                if remove_tree(entry, self._stage, allow_inner_links=True):
+                    removed += 1
+            except Exception:  # noqa: BLE001 - a link, or something that will not go: left alone, and the next start tries again
+                log.warning("an install staging folder could not be removed: %s", entry.name, exc_info=True)
+        return removed

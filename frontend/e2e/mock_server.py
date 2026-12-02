@@ -8,7 +8,8 @@ Markers in the person's words steer the scenarios:
   [model-down]  the model fails once ("unreachable"), then works: the builder shows a retryable failure
   [draft]       the design has no test covering the acceptance criterion, so the skill is a DRAFT
   [lab-down]    in a Testing Lab test message: the model fails once ("unreachable"), then works
-A check of a run's change (the Task Plan page's section 9) runs in a scripted sandbox (ScriptedChecks): it fails one test while the file named by E2E_CHECK_REGRESS_FLAG exists.
+A check of a run's change (the Task Plan page's section 9) runs in a scripted sandbox (ScriptedChecks): it fails one test while the file named by E2E_CHECK_REGRESS_FLAG exists, and its install
+container fakes "no network" while the file named by E2E_INSTALL_OFFLINE_FLAG exists and adds a line to E2E_INSTALL_LOG each time one is started.
 The model counts as "not set up" until the file named by E2E_MODEL_FLAG exists, like a missing .env.
 Run with PYTHONPATH set to the backend folder and SKILLFORGE_DATA_DIR set to a throwaway folder.
 """
@@ -39,7 +40,7 @@ from skillforge.evaluate import Reply
 from skillforge.guide.models import GuideDraft, JourneyDraft, PartDraft, StepDraft
 from skillforge.library import Library
 from skillforge.providers import MockProvider, ProviderError
-from skillforge.sandbox import RunResult
+from skillforge.sandbox import InstallRun, RunResult
 from skillforge.settings import EnvSettings
 from skillforge.suggest.models import Suggestion, SuggestionSet
 from skillforge.suggest.prompt import IDEAS_SYSTEM
@@ -262,19 +263,44 @@ UNITTEST_FAIL = RunResult(
 )
 
 
+INSTALL_LOG = Path(os.environ.get("E2E_INSTALL_LOG", "no-such-log"))  # one line is added for every install container a check starts (so the test can count them)
+OFFLINE = Path(os.environ.get("E2E_INSTALL_OFFLINE_FLAG", "no-such-flag"))  # while this file exists the install container "cannot reach the package registry"
+PYTEST_OK = RunResult(0, "", "............ [100%]\n3 passed in 0.12s\n", False, False)
+NO_PYTEST = RunResult(1, "", "/usr/local/bin/python: No module named pytest\n", False, False)
+INSTALL_OFFLINE = RunResult(
+    1, "", "WARNING: Retrying (Retry(total=4)) after connection broken by 'NewConnectionError(<pip._vendor.urllib3.connection.HTTPSConnection object>: "
+    "Failed to establish a new connection: [Errno -3] Temporary failure in name resolution)': /simple/pytest/\n", False, False,
+)
+
+
 class ScriptedChecks:
-    """The sandbox of the browser test (slice AU): no container is started and nothing is run. A compile always passes. `python -m unittest` prints three passing tests, except that while the
-    REGRESS file exists a copy that already holds the run's change (its api/routes.py says `bold`) fails one, so the page can be seen to show both outcomes. Everything else about a check
-    (the copy, the stale test, `git apply --check`, the parsing, the verdict, the clean-up) is the real code."""
+    """The sandbox of the browser test (slice AU, and AV for the packages): no container is started and nothing is run. A compile always passes. `python -m unittest` prints three passing tests,
+    except that while the REGRESS file exists a copy that already holds the run's change (its api/routes.py says `bold`) fails one, so the page can be seen to show both outcomes.
+    The INSTALL container writes a real folder (`site/pytest`) into the one writable mount, `/out`, which the real cache keeps; `python -m pytest` passes only when that folder was really handed
+    to it, read-only, at `/deps` with `PYTHONPATH` pointing there and the run started in the folder the person chose, and otherwise says what the real one would say ("No module named pytest").
+    Everything else about a check (the copy, the stale test, `git apply --check`, the parsing, the cache, the consent rules, the verdict, the clean-up) is the real code."""
 
     def status(self):
         return True, "The browser test's scripted sandbox: no container is started."
 
-    def __call__(self, image, folder, argv, limits):
+    def __call__(self, image, folder, argv, limits, *, mounts=(), env=None, workdir=""):
         if "unittest" in argv:
             changed = "bold" in (Path(folder) / "api" / "routes.py").read_text(encoding="utf-8")
             return UNITTEST_FAIL if changed and REGRESS.exists() else UNITTEST_OK
+        if "pytest" in argv:
+            given = any(m.target == "/deps" and not m.writable and (Path(m.host) / "pytest").is_dir() for m in mounts) and (env or {}).get("PYTHONPATH") == "/deps"
+            return PYTEST_OK if given and workdir == "/skill/backend" else NO_PYTEST
         return RunResult(0, "", "", False, False)
+
+    def install(self, image, mounts, argv, limits, *, workdir, env, watch):
+        with INSTALL_LOG.open("a", encoding="utf-8") as log:
+            log.write("install\n")
+        if OFFLINE.exists():
+            return InstallRun(INSTALL_OFFLINE)
+        out = next(Path(m.host) for m in mounts if m.target == "/out" and m.writable)
+        (out / "site" / "pytest").mkdir(parents=True)
+        (out / "site" / "pytest" / "__init__.py").write_text("# the scripted install's only package\n", encoding="utf-8")
+        return InstallRun(RunResult(0, "Installed.\nCOPIED 1 SKIPPED 0\n", "", False, False))
 
 
 def provider():

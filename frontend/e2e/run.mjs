@@ -31,6 +31,8 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "skillforge-e2e-"));
 const installRoot = path.join(scratch, "project", ".claude", "skills");
 const modelFlag = path.join(scratch, "model-ready"); // the fake model counts as "not set up" until this file exists
 const regressFlag = path.join(scratch, "check-regress"); // while this file exists, the scripted sandbox fails one test of a project that holds a run's change (mock_server.py, ScriptedChecks)
+const installLog = path.join(scratch, "install-log"); // the scripted sandbox adds a line here for every INSTALL container a check starts, so the test can count them (slice AV)
+const installOfflineFlag = path.join(scratch, "install-offline"); // while this file exists, the scripted install container cannot reach the package registry
 
 // ---- a store-only zip writer, so the test needs no zip library --------------------------------------
 function makeZip(entries) {
@@ -132,7 +134,7 @@ try {
   api = start(python, [path.join(here, "mock_server.py")], {
     cwd: backend,
     env: {
-      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag,
+      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag,
       E2E_API_PORT: API_PORT, SKILLFORGE_UI_ORIGINS: UI, // the API only accepts changes from origins it was told about
     },
   });
@@ -973,6 +975,13 @@ try {
   // Slice AU: a unittest-style test file, so that the check of a run's change (section 9) has tests to offer. It is written BEFORE the first run (the page asks what a check would do as soon as a run has
   // proposed something) and taken away again after the checks, so the steps that follow read the folder as it was.
   writeMap("test_routes.py", "import unittest\n\n\nclass Routes(unittest.TestCase):\n    def test_route(self):\n        self.assertTrue(True)\n");
+  // Slice AV: two folders with a requirements list of their own. `backend` lists pytest (so pytest is offered there, and only with its packages installed); `worker` lists a package from a URL, which
+  // the install refuses. Both are taken away again with the test file, after the checks.
+  const FIXTURES = ["test_routes.py", "backend", "backend/requirements.txt", "backend/test_api.py", "worker", "worker/requirements.txt", "worker/test_worker.py"];
+  writeMap("backend/requirements.txt", "pytest==8.3.4\nrequests==2.32.3\n");
+  writeMap("backend/test_api.py", "def test_ok():\n    assert True\n");
+  writeMap("worker/requirements.txt", "somepackage @ https://example.com/somepackage.zip\n");
+  writeMap("worker/test_worker.py", "import unittest\n\n\nclass Worker(unittest.TestCase):\n    def test_work(self):\n        self.assertTrue(True)\n");
   await step("an approved plan can be run: the page says what leaves the computer first, offers the folder, and Start waits for the consent", async () => {
     await runBox().getByRole("heading", { name: "8. Run it (reads only)" }).waitFor();
     await runBox().getByText("File text leaves this computer", { exact: true }).waitFor(); // the alert's title (its text says it again, in a sentence)
@@ -1051,6 +1060,21 @@ try {
     return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
   };
   const mapTree = treeOf();
+  // Slice AV helpers: the packages box of section 9, and what the server keeps on disk for installs.
+  const pkgBox = () => checkBox().getByRole("group", { name: "The project's packages" });
+  const installTick = () => pkgBox().getByRole("checkbox", { name: "Install the project's packages first" });
+  const confirmTick = () => pkgBox().getByRole("checkbox", { name: /^I confirm that the names and versions of these packages/ });
+  const checkButton = () => checkBox().getByRole("button", { name: "Check the change" });
+  const dataFolder = (name) => {
+    const dir = path.join(scratch, "data", name);
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
+  };
+  const installsStarted = () => (fs.existsSync(installLog) ? fs.readFileSync(installLog, "utf8").split("\n").filter(Boolean).length : 0);
+  const startedCheck = () => {
+    const asked = page.waitForRequest((r) => /\/api\/task-runs\/[0-9a-f]{32}\/checks$/.test(r.url()) && r.method() === "POST");
+    asked.catch(() => {}); // a step that fails before it awaits this must not end the whole run with an unhandled rejection (awaiting it later still throws)
+    return asked;
+  };
   let checkedRunId = "";
   await step("a finished run with a proposed edit offers section 9: what a check would do, that nothing leaves the computer, and the tests the project has", async () => {
     await checkBox().getByRole("heading", { name: "9. Check the change" }).waitFor();
@@ -1058,12 +1082,16 @@ try {
     const looks = checkBox().getByRole("list", { name: "What a check would do" });
     await looks.getByText("api/routes.py").first().waitFor();
     await looks.getByText(/^The copy holds \d+ files? \(/).waitFor();
-    const unittest = checkBox().getByRole("radio", { name: /Python unittest/ });
+    const unittest = checkBox().getByRole("radio", { name: /^Python unittest/ }); // the project itself reads as it always did: a folder's offer starts with the folder's name
     await unittest.waitFor();
     assert.ok(await unittest.isChecked(), "the tests the project has are chosen to start with");
     await checkBox().getByRole("radio", { name: "Do not run tests" }).waitFor();
     await checkBox().getByText("What a check does not do").click();
-    await checkBox().getByRole("list", { name: "What a check does not do" }).getByText(/^Installing the project's packages/).waitFor();
+    await checkBox().getByRole("list", { name: "What a check does not do" }).getByText(/^Packages that need compiling or another setup step/).waitFor();
+    await pkgBox().getByText(/^The project's packages cannot be installed \(the reasons are below\)/).waitFor(); // the project root has no requirements list
+    await pkgBox().getByRole("list", { name: "Why these packages cannot be installed" }).getByText("There is no requirements*.txt file in the chosen folder.").waitFor();
+    assert.ok(await installTick().isDisabled(), "a list that cannot be installed cannot be asked for");
+    assert.ok(!(await installTick().isChecked()), "and the box is cleared");
     assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a check must not show the folder's path");
     await shot(page, "35f-plan-check-preview");
   });
@@ -1114,6 +1142,145 @@ try {
     fs.rmSync(regressFlag);
     await shot(page, "35h-plan-check-regressed");
   });
+  // Slice AV (docs/install-packages.md): the project's packages can be installed first, so tests that need them can run. The install is the one step that uses the network, so the box is cleared by
+  // default and a second tick confirms what is sent. The scripted sandbox (mock_server.py) fakes the container, but the readers, the cache, the consent rules, the mounts and the verdict are the real code.
+  const postCheck = (body) => fetch(`${API}/api/task-runs/${checkedRunId}/checks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  await step("a folder with its own packages is offered by name; an install is never on by itself, and an install that uses the network waits for the person's confirmation", async () => {
+    const pytest = checkBox().getByRole("radio", { name: /^backend: Python pytest/ });
+    await pytest.waitFor();
+    await checkBox().getByRole("radio", { name: /^backend: Python unittest/ }).waitFor();
+    await checkBox().getByRole("radio", { name: /^worker: Python unittest/ }).waitFor();
+    assert.equal(await checkBox().getByRole("radio", { name: /^worker: Python pytest/ }).count(), 0, "pytest is not offered where the list of packages cannot be read");
+    await checkBox().getByText(/^Tests the project has that are not offered \(2\)/).click();
+    const notOffered = checkBox().getByRole("list", { name: "Not offered" });
+    await notOffered.getByText(/^\(project root\): Python pytest: /).waitFor();
+    await notOffered.getByText(/^worker: Python pytest: /).waitFor();
+    await pytest.check();
+    await pkgBox().getByText(/^2 packages listed in backend\/requirements\.txt, installed as prebuilt wheels only, so no package's setup code runs\. Nothing is saved yet/).waitFor();
+    assert.ok(!(await installTick().isChecked()), "the Install box is cleared by default");
+    assert.ok(await checkButton().isDisabled(), "pytest cannot start without its packages");
+    await checkBox().getByText(/^pytest has to be one of the project's packages/).waitFor();
+    await checkBox().getByText("Nothing leaves this computer", { exact: true }).waitFor();
+    await installTick().check();
+    await checkBox().getByText("Package names and versions leave this computer", { exact: true }).waitFor(); // the title says what is about to be sent
+    await checkBox().getByText(/^Installing would send the names and versions of the packages to the registry\./).waitFor();
+    assert.ok(await checkButton().isDisabled(), "an install that uses the network waits for the confirmation");
+    await confirmTick().waitFor();
+    // the server asks for the same things: the page is not the only gate
+    const unconfirmed = await postCheck({ tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: false });
+    assert.equal(unconfirmed.status, 400, "an install that would send package names is refused without the confirmation");
+    assert.match((await unconfirmed.json()).detail, /Nothing has been sent: tick the box that confirms it/);
+    const bare = await postCheck({ tests: "python-pytest", folder: "backend", install: false, confirm_packages_sent: true });
+    assert.equal(bare.status, 400, "pytest is refused without its packages, and a confirmation for nothing is not kept");
+    assert.match((await bare.json()).detail, /pytest has to be among the project's packages/);
+    const refused = await postCheck({ tests: "python-unittest", folder: "worker", install: true, confirm_packages_sent: true });
+    assert.equal(refused.status, 400, "a list the readers refuse is never installed, whatever was confirmed");
+    assert.match((await refused.json()).detail, /^These packages cannot be installed: /);
+    assert.equal(installsStarted(), 0, "none of those started an install container");
+    assert.deepEqual(dataFolder("installs"), [], "and nothing is saved");
+    await shot(page, "35i-plan-check-packages");
+  });
+  await step("an install that cannot reach the registry says so in words, is shown as could not run (never as a failed test), and keeps nothing", async () => {
+    fs.writeFileSync(installOfflineFlag, "on");
+    await confirmTick().check();
+    assert.ok(await checkButton().isEnabled(), "packages asked for and confirmed: a check may start");
+    const asked = startedCheck();
+    await checkButton().click();
+    assert.deepEqual((await asked).postDataJSON(), { tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: true }, "exactly what was chosen is what is sent");
+    const five = checkBox().getByRole("list", { name: "The five checks" });
+    await five.getByText(/^The install container could not reach the package registry \(is this computer online\?\)\./).waitFor({ timeout: 30000 });
+    assert.equal(await five.getByRole("listitem").count(), 5, "five checks, the packages among them");
+    assert.equal(await five.getByText("Could not run", { exact: true }).count(), 2, "the install and the tests could not run");
+    assert.equal(await five.getByText("Failed", { exact: true }).count(), 0, "a missing network is never shown as a failing test");
+    await checkBox().getByLabel("What did not run").getByText(/^The project's packages: The install container could not reach/).waitFor();
+    assert.equal(installsStarted(), 1, "one install container was started");
+    assert.deepEqual(dataFolder("installs"), [], "a failed install keeps nothing");
+    assert.deepEqual(dataFolder("installs-in"), [], "and leaves no staged files");
+    assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the folder is untouched");
+    assert.deepEqual(treeOf(), mapTree, "the folder has no new file");
+    await shot(page, "35j-plan-check-install-offline");
+  });
+  await step("with the network back the same check installs the packages, runs pytest in the folder on the packages it was given, and saves them", async () => {
+    fs.rmSync(installOfflineFlag);
+    await pkgBox().getByText(/Nothing is saved yet/).waitFor(); // the page has read again what is saved: the failed install kept nothing
+    await confirmTick().waitFor();
+    assert.ok(!(await confirmTick().isChecked()) && (await checkButton().isDisabled()), "a confirmation was for the attempt it was given for: another attempt asks again");
+    await confirmTick().check();
+    const asked = startedCheck();
+    await checkButton().click();
+    assert.equal((await asked).postDataJSON().confirm_packages_sent, true);
+    const five = checkBox().getByRole("list", { name: "The five checks" });
+    await five.getByText("Installed 2 packages from backend/requirements.txt, wheels only, so no setup code ran.").waitFor({ timeout: 30000 });
+    assert.equal(await five.getByText("Passed", { exact: true }).count(), 5, "all five checks ran and passed");
+    await checkBox().getByText("Python pytest (python -m pytest) (started in backend)").waitFor(); // the scripted pytest passes only on the saved folder, read-only at /deps, started in backend
+    await checkBox().getByText("Before the change: 3 tests ran, 0 failed").waitFor();
+    await checkBox().getByText("After the change: 3 tests ran, 0 failed").waitFor();
+    await checkBox().getByLabel("What did not run").getByText("Each of the five checks ran.").waitFor();
+    const said = await checkBox().getByText(/^No problem found by the checks that ran\./).innerText();
+    assert.ok(said.includes("evidence, not proof") && !/\b(safe|works?|correct|verified|right)\b/i.test(said), "an install does not turn the headline into a promise");
+    assert.equal(installsStarted(), 2, "the second try started one more install container");
+    const saved = dataFolder("installs");
+    assert.equal(saved.length, 1, "one saved copy");
+    assert.ok(fs.existsSync(path.join(scratch, "data", "installs", saved[0], "ready.json")), "it is whole: it has its ready file");
+    assert.ok(fs.existsSync(path.join(scratch, "data", "installs", saved[0], "site", "pytest", "__init__.py")), "and holds what the container wrote");
+    assert.deepEqual(dataFolder("installs-in"), [], "no staged files are left");
+    assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the folder is untouched");
+    assert.deepEqual(treeOf(), mapTree, "the packages were never put into the person's folder");
+    await shot(page, "35k-plan-check-installed");
+  });
+  await step("once the packages are saved the page says so: the next check uses the saved copy, sends nothing, asks for no confirmation and starts no install container", async () => {
+    await pkgBox().getByText(/A saved copy from \d{4}-\d{2}-\d{2} is used, so nothing is sent\./).waitFor({ timeout: 15000 });
+    await checkBox().getByText("Nothing leaves this computer", { exact: true }).waitFor();
+    assert.equal(await confirmTick().count(), 0, "a saved copy needs no confirmation");
+    assert.ok(await checkButton().isEnabled());
+    const asked = startedCheck();
+    await checkButton().click();
+    assert.deepEqual((await asked).postDataJSON(), { tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: false }, "nothing is confirmed for a step that sends nothing");
+    const five = checkBox().getByRole("list", { name: "The five checks" });
+    await five.getByText(/^Used the saved install of these 2 packages \(made \d{4}-\d{2}-\d{2}\), from backend\/requirements\.txt\./).waitFor({ timeout: 30000 });
+    assert.equal(await five.getByText("Passed", { exact: true }).count(), 5);
+    assert.equal(installsStarted(), 2, "no install container was started for a saved copy");
+    assert.equal(dataFolder("installs").length, 1, "and still one saved copy");
+    assert.equal(await checkBox().getByRole("list", { name: "Checks of this run" }).getByRole("listitem").count(), 5, "every check is kept and listed");
+  });
+  await step("a saved copy that has gone from the disk is never replaced by an install nobody confirmed: the server refuses, the page asks again, and one confirmation brings the packages back", async () => {
+    const [key] = dataFolder("installs");
+    fs.rmSync(path.join(scratch, "data", "installs", key), { recursive: true });
+    const asked = startedCheck();
+    await checkButton().click(); // the page still believes the copy is there, so it confirms nothing
+    assert.deepEqual((await asked).postDataJSON(), { tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: false });
+    await checkBox().getByText("The check could not be started", { exact: true }).waitFor();
+    await checkBox().getByText(/Nothing has been sent: tick the box that confirms it/).first().waitFor();
+    assert.equal(installsStarted(), 2, "the refused start did not start an install container");
+    await pkgBox().getByText(/Nothing is saved yet/).waitFor(); // the page has read again what is saved
+    await checkBox().getByText("Package names and versions leave this computer", { exact: true }).waitFor();
+    await confirmTick().waitFor();
+    assert.ok(await checkButton().isDisabled(), "and it waits for the confirmation again");
+    await confirmTick().check();
+    await checkButton().click();
+    await checkBox().getByRole("list", { name: "The five checks" }).getByText("Installed 2 packages from backend/requirements.txt, wheels only, so no setup code ran.").waitFor({ timeout: 30000 });
+    assert.equal(installsStarted(), 3, "the confirmed check made the one install");
+    assert.equal(dataFolder("installs").length, 1, "and the packages are saved again");
+  });
+  await step("a folder whose packages cannot be installed says why in plain text and offers no install, its tests can still be tried, the server refuses an install of it, and the page never scrolls sideways", async () => {
+    await checkBox().getByRole("radio", { name: /^worker: Python unittest/ }).check();
+    await pkgBox().getByText(/^The project's packages cannot be installed \(the reasons are below\)/).waitFor();
+    await pkgBox().getByRole("list", { name: "Why these packages cannot be installed" }).getByText(/^worker\/requirements\.txt line 1: /).waitFor();
+    assert.ok(await installTick().isDisabled(), "a refused list cannot be asked for");
+    assert.ok(!(await installTick().isChecked()), "choosing another folder clears an Install that was ticked for the first");
+    assert.equal(await confirmTick().count(), 0, "and the confirmation with it");
+    assert.ok(await checkButton().isEnabled(), "its tests can still be tried without the packages");
+    await checkBox().getByText("Nothing leaves this computer", { exact: true }).waitFor();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the packages box makes the page scroll sideways by ${overflow}px`);
+    await shot(page, "35l-plan-check-refused-phone");
+    await page.setViewportSize({ width: 1280, height: 900 });
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  });
   await step("the check section follows the run: one that proposed nothing has none, one that proposed an edit offers it", async () => {
     const runs = runBox().getByRole("list", { name: "Runs of this plan" });
     const stopped = runs.getByRole("button", { name: /· Stopped ·/ });
@@ -1138,11 +1305,12 @@ try {
     assert.equal(await runBox().locator('[aria-label="The run"]').count(), 0, "the deleted run is gone from the page");
     await answers().getByText("Approved", { exact: true }).waitFor();
   });
-  await step("deleting the run took its checks with it, and the test file written for them is taken away again", async () => {
+  await step("deleting the run took its checks with it but not the saved packages (they belong to the list, not to the run), and the files written for the checks are taken away again", async () => {
     assert.equal((await fetch(`${API}/api/task-runs/${checkedRunId}/checks`)).status, 404, "the checks of a deleted run are gone with it");
     assert.deepEqual(copiesLeft(), [], "no copy is left in the data folder");
-    fs.rmSync(path.join(mapDir, "test_routes.py"));
-    assert.deepEqual(treeOf(), mapTree.filter((name) => name !== "test_routes.py"), "the folder is as it was before this slice's steps");
+    assert.equal(dataFolder("installs").length, 1, "the saved packages are still there: another run of the same list can use them");
+    for (const name of ["test_routes.py", "backend", "worker"]) fs.rmSync(path.join(mapDir, name), { recursive: true });
+    assert.deepEqual(treeOf(), mapTree.filter((name) => !FIXTURES.includes(name.replaceAll("\\", "/"))), "the folder is as it was before this slice's steps");
   });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {
     await answers().getByRole("button", { name: "Reopen to change" }).click();

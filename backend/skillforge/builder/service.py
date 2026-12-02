@@ -28,7 +28,7 @@ from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
 from ..build.requirements import Question
 from ..build.scripts import ScriptRunner
-from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskRun, now_text
+from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskCheck, TaskRun, now_text
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
 from ..library import ImportReport, Library, LibraryError, import_skill
@@ -125,7 +125,7 @@ class Builder:
         with self.db.session() as s:
             return sum(
                 s.execute(select(func.count()).select_from(model).where(model.user_id == user_id, model.status == "working")).scalar_one()
-                for model in (BuildSession, EvalRun, SuggestRun, ScanRun, TaskRun)
+                for model in (BuildSession, EvalRun, SuggestRun, ScanRun, TaskRun, TaskCheck)
             )
 
     def drop_runs_of(self, user_id: str, kind: str, name: str) -> int:

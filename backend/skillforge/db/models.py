@@ -231,6 +231,26 @@ class TaskRun(Base):
     max_changed_lines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
 
+class TaskCheck(Base):
+    """One check of a task run's proposed change on a throwaway copy of the project (slice AU, docs/check-the-change.md): the four checks, run in the background and kept.
+
+    A check belongs to a run and goes with it (`ON DELETE CASCADE`, which also holds for a bulk delete of runs). `result` is `conductor.checks.CheckReport.as_dict()`: plain data, no path and no
+    file text beyond the clipped output of a check. Like a run, a check is running work while it is `working`; a restart fails it and a person presses Check again."""
+
+    __tablename__ = "task_checks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[str] = mapped_column(String(32))
+    user_id: Mapped[str] = mapped_column(String(32), default=LOCAL_USER_ID, server_default=LOCAL_USER_ID, index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("task_runs.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)  # working, done, failed
+    outcome: Mapped[str] = mapped_column(String(24), default="")  # the code the headline is written from: stale, patch_fails, ... (empty until done)
+    tests_choice: Mapped[str] = mapped_column(String(24), default="none")
+    result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+
+
 class ModelCall(Base):
     """One HTTP attempt at a model, for the session that asked for it. Counts and timings only: never a prompt or a reply."""
 

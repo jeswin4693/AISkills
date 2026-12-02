@@ -1,0 +1,8 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /cases/skips
+collected 4 items
+
+test_x.py sxX.                                                           [100%]
+
+============== 1 passed, 1 skipped, 1 xfailed, 1 xpassed in 0.79s ==============

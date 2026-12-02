@@ -1,0 +1,20 @@
+============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0
+rootdir: /cases/collection
+collected 0 items / 1 error
+
+==================================== ERRORS ====================================
+__________________________ ERROR collecting test_x.py __________________________
+ImportError while importing test module '/cases/collection/test_x.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/usr/local/lib/python3.13/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+test_x.py:1: in <module>
+    import not_installed_mod
+E   ModuleNotFoundError: No module named 'not_installed_mod'
+=========================== short test summary info ============================
+ERROR test_x.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+=============================== 1 error in 0.85s ===============================

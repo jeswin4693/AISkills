@@ -147,10 +147,9 @@ def stale_files(copy_root: Path, proposals: Sequence[Proposal]) -> list[str]:
 
 def write_proposals(copy_root: Path, proposals: Sequence[Proposal]) -> None:
     """Put every proposal's whole proposed text (already in the file's own line endings and byte-order mark) into the copy, creating folders. Each path is judged again: inside the copy, no link,
-    no secret-looking name."""
+    no secret-looking name (`check_inside` judges the path's real name, so a name that `check_name` would refuse is refused here without a second call: a test pins it)."""
     for p in proposals:
         clean = plain_relative(p.path)
-        check_name(clean)
         target = check_inside(copy_root, clean)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(p.text.encode("utf-8"))

@@ -241,7 +241,30 @@ def test_tests_that_run_out_of_time_only_after_the_change_are_a_finding(tmp_path
     root = project(tmp_path, BASE)
     results = iter([UT_OK, RunResult(None, "", "", True, False)])
     report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
-    assert by_id(report)["tests"].status == FAILED and report.outcome == "tests_regressed"
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert "out of time" in t.detail and "exit code" not in t.detail  # the reason is the timeout, not a made-up exit code (a timed-out run has none)
+
+
+def test_tests_that_found_nothing_to_run_only_after_the_change_are_a_finding_that_says_why(tmp_path):
+    root = project(tmp_path, BASE)
+    none = RunResult(5, "", "\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n", False, False)
+    results = iter([UT_OK, none])
+    report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert "No tests were found after the change" in t.detail and "3 ran before it" in t.detail  # not the unrelated "exit code" reason it would otherwise fall into
+
+
+def test_a_before_run_that_is_not_the_test_runners_own_output_is_could_not_run_and_the_after_run_is_skipped(tmp_path):
+    root = project(tmp_path, BASE)
+    crashed = RunResult(139, "", "Segmentation fault\n", False, False)
+    runner = FakeRunner(lambda i, f, argv, l: crashed if "unittest" in argv else OK)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", runner, tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == COULD_NOT_RUN and "not the test runner's own" in t.detail and "139" in t.detail
+    assert len(runner.test_calls()) == 1  # the unchanged copy decided it: nothing could be compared, so the changed one was never run
+    assert report.tests["after"] is None
 
 
 def test_unparsed_failure_compares_by_exit_code_and_says_so(tmp_path):

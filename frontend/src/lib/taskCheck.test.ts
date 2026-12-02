@@ -139,4 +139,10 @@ describe("a check in the list", () => {
     expect(checkLine(item({ status: "working", outcome: "" }))).toMatch(/Checking/);
     expect(checkLine(item({ status: "failed", outcome: "" }))).toMatch(/did not finish/i);
   });
+
+  it("never prints a word it has no label for: a finished check whose record holds no outcome is shown as one that did not finish", () => {
+    const line = checkLine(item({ status: "done", outcome: "" }));
+    expect(line).toMatch(/did not finish/i);
+    expect(line).not.toMatch(/undefined/);
+  });
 });

@@ -13,7 +13,7 @@ import pytest
 from test_runner_actions import link_to
 
 from skillforge.conductor import check_copy
-from skillforge.conductor.actions import Proposal, _load, make_proposal
+from skillforge.conductor.actions import Proposal, Refused, _load, make_proposal
 from skillforge.conductor.check_copy import CheckRefused, make_copy, offered_test_commands, stale_files, survey, write_proposals
 
 
@@ -240,6 +240,28 @@ def test_write_proposals_refuses_a_path_that_leaves_the_copy(tmp_path):
     with pytest.raises(Exception):
         write_proposals(dest, [sneaky])
     assert not (tmp_path / "escape.py").exists()
+
+
+def test_write_proposals_refuses_a_name_that_looks_like_a_secret(tmp_path):
+    """The runner only proposes edits to files its plan allows, but the copy judges every name again: nothing secret-looking is ever written into the box's folder."""
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    secret = Proposal(path=".env", diff="", added=1, removed=0, new=True, text="KEY=1\n", base="0" * 16)
+    with pytest.raises(Refused):
+        write_proposals(dest, [secret])
+    assert not (dest / ".env").exists()
+
+
+def test_write_proposals_never_writes_through_a_link_inside_the_copy(tmp_path):
+    dest, outside = tmp_path / "copy", tmp_path / "outside"
+    dest.mkdir()
+    outside.mkdir()
+    if not link_to(outside, dest / "jn"):
+        pytest.skip("this machine cannot make a folder link or junction")
+    sneaky = Proposal(path="jn/escape.py", diff="", added=1, removed=0, new=True, text="x = 1\n", base="0" * 16)
+    with pytest.raises(Refused):
+        write_proposals(dest, [sneaky])
+    assert not (outside / "escape.py").exists()  # the link was not followed
 
 
 # ---- which test commands to offer ---------------------------------------------------------------------------------------------------------

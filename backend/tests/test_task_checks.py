@@ -7,10 +7,12 @@ a person erases their checks. The service (preview, start, get, list, delete, th
 from __future__ import annotations
 
 import json
+import threading
+import time
 import uuid
 
 import pytest
-from sqlalchemy import inspect, select, update
+from sqlalchemy import event, inspect, select, update
 from test_accounts_isolation import World
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_checks import OK, UT_OK, FakeRunner
@@ -170,6 +172,23 @@ def test_erasing_a_person_removes_their_checks_and_nobody_elses(ew):  # noqa: F8
         assert [c.user_id for c in s.execute(select(TaskCheck)).scalars()] == [b]
 
 
+def test_erasing_a_person_removes_a_check_of_theirs_even_if_it_sits_on_somebody_elses_run(ew):  # noqa: F811
+    """The database cascades a check away with ITS RUN, so a check owned by the erased person but attached to another person's run is only removed by the explicit delete."""
+    w = ew()
+    w.person(1)
+    w.person(2)
+    a, b = w.uid(1), w.uid(2)
+    with w.db.session() as s:
+        s.add_all([raw_row(id="a" * 32, status="done", user_id=a), raw_row(id="b" * 32, status="done", user_id=b)])
+        s.flush()
+        s.add_all([raw_check("b" * 32, id="1" * 32, user_id=b), raw_check("b" * 32, id="2" * 32, user_id=a)])
+    owner = w.owner()
+    block(owner, a)
+    assert erase(owner, a, "p1@example.com").status_code == 200
+    with w.db.session() as s:
+        assert [c.id for c in s.execute(select(TaskCheck)).scalars()] == ["1" * 32]
+
+
 # =====================================================================================================================================================
 # Task 5: the service (`Builder.task_checks`)
 # =====================================================================================================================================================
@@ -220,6 +239,56 @@ def test_a_check_is_still_working_in_the_view_until_it_ends(make, root):
     cid = working_check(lab)
     shown = lab.checks.get(lab.rid, cid)
     assert shown["status"] == "working" and shown["result"] is None and shown["headline"] == ""
+
+
+def test_a_report_is_shown_only_for_a_check_that_is_done_and_a_sentence_only_for_an_outcome_it_knows(make, root):
+    lab = checking(make, root)
+    full = {"outcome": "nothing_found", "checks": [], "tests": {}, "copy": {}, "did_not_run": []}  # looks complete, but belongs to a check that has not ended
+    with lab.env.db.session() as s:
+        s.add_all([
+            raw_check(lab.rid, id="1" * 32, status="working", outcome="", result=full),
+            raw_check(lab.rid, id="2" * 32, status="failed", outcome="", result=full, error="The server stopped."),
+            raw_check(lab.rid, id="3" * 32, status="done", outcome="banana", result=full),  # a record this code never wrote
+        ])
+    for cid in ("1" * 32, "2" * 32):
+        shown = lab.checks.get(lab.rid, cid)
+        assert shown["result"] is None and shown["headline"] == ""  # a half-finished record is never turned into a statement about the change
+    odd = lab.checks.get(lab.rid, "3" * 32)
+    assert odd["headline"] == ""  # no sentence is invented for a code it does not know, and the page does not crash
+
+
+def test_two_presses_at_the_same_moment_make_one_check(make, root, monkeypatch):
+    """Looking for a working check and adding one are a single step under a lock. A pause is put between the two (after the look), so that without the lock both presses would see none."""
+    lab = checking(make, root)
+    monkeypatch.setattr(lab.checks.runner, "submit", lambda fn, *args: None)  # nothing runs the check, so it stays "working"
+
+    def pause(conn, cursor, statement, parameters, context, executemany):
+        if "FROM task_checks" in statement and "task_checks.run_id =" in statement and "AS task_checks_id" not in statement:
+            time.sleep(0.4)  # the look for a working check of this run
+
+    event.listen(lab.env.db.engine, "after_cursor_execute", pause)
+    gate = threading.Barrier(2)
+    outcomes: list[str] = []
+
+    def press():
+        gate.wait()
+        try:
+            lab.checks.start(lab.rid, "none")
+            outcomes.append("started")
+        except WrongState:
+            outcomes.append("refused")
+
+    try:
+        threads = [threading.Thread(target=press) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        event.remove(lab.env.db.engine, "after_cursor_execute", pause)
+    assert sorted(outcomes) == ["refused", "started"]
+    with lab.env.db.session() as s:
+        assert len(s.execute(select(TaskCheck)).scalars().all()) == 1
 
 
 def test_the_check_looks_at_the_files_as_they_are_now(make, root):
@@ -282,6 +351,22 @@ def test_the_folder_having_moved_is_refused_in_words_and_no_check_is_made(make, 
         lab.checks.start(lab.rid, "none")
     with pytest.raises(BadRequest, match="Not a directory"):
         lab.checks.preview(lab.rid)
+    with lab.env.db.session() as s:
+        assert s.execute(select(TaskCheck)).first() is None
+
+
+def test_a_run_whose_saved_folder_is_now_another_repository_is_refused_in_words(make, root, tmp_path):
+    lab = checking(make, root)
+    other = tmp_path / "another-project"
+    other.mkdir()
+    (other / "a.py").write_text("x = 1\n", encoding="utf-8")
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == lab.rid).values(repo_ref=str(other)))  # a folder that exists, but is not the one the run was made for
+    with pytest.raises(BadRequest, match="was made for"):
+        lab.checks.start(lab.rid, "none")
+    with pytest.raises(BadRequest, match="was made for"):
+        lab.checks.preview(lab.rid)
+    assert lab.runner.calls == []
     with lab.env.db.session() as s:
         assert s.execute(select(TaskCheck)).first() is None
 
@@ -379,6 +464,28 @@ def test_a_check_is_found_only_through_its_own_run_and_a_bad_id_is_a_404(make, r
         lab.checks.get("1" * 32, mine)  # right check, wrong run
 
 
+def test_a_check_is_not_found_through_another_run_of_the_same_person(make, root):
+    lab = checking(make, root)
+    mine = lab.checks.start(lab.rid, "none")["id"]
+    with lab.env.db.session() as s:
+        s.add(raw_row(id="2" * 32, status="done", user_id="local"))  # a second run, a real one, the same person's
+    for call in (lambda: lab.checks.get("2" * 32, mine), lambda: lab.checks.delete("2" * 32, mine)):
+        with pytest.raises(SessionNotFound):
+            call()
+    assert lab.checks.get(lab.rid, mine)["id"] == mine
+
+
+def test_a_check_owned_by_somebody_else_is_not_found_even_when_it_sits_on_my_run(make, root):
+    lab = checking(make, root)
+    with lab.env.db.session() as s:
+        s.add(raw_check(lab.rid, id="3" * 32, user_id="f" * 32))
+    for call in (lambda: lab.checks.get(lab.rid, "3" * 32), lambda: lab.checks.delete(lab.rid, "3" * 32)):
+        with pytest.raises(SessionNotFound):
+            call()
+    with lab.env.db.session() as s:
+        assert s.get(TaskCheck, "3" * 32) is not None  # and the refused delete left it where it was
+
+
 # ---- the list and delete --------------------------------------------------------------------------------------------------------------------
 
 
@@ -425,6 +532,21 @@ def test_sweep_removes_leftover_copies_and_nothing_else(make, root, tmp_path):
     assert beside.exists()
     if not linked:
         pytest.skip("this machine cannot make a folder link or junction (the rest was checked)")
+
+
+def test_sweep_removes_a_leftover_copy_that_holds_a_link_without_following_it(make, root, tmp_path):
+    lab = checking(make, root)
+    work = lab.checks.work_root
+    outside = tmp_path / "outside-of-the-copy"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    (work / "left3").mkdir(parents=True)
+    (work / "left3" / "a.py").write_text("x", encoding="utf-8")
+    if not link_to(outside, work / "left3" / "inner"):
+        pytest.skip("this machine cannot make a folder link or junction")
+    assert lab.checks.sweep() == 1
+    assert not (work / "left3").exists()  # the copy and the link in it are gone
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"  # what the link pointed at is not
 
 
 def test_sweep_with_nothing_to_sweep_is_zero(make, root):

@@ -14,7 +14,7 @@ from test_runner_actions import link_to
 
 from skillforge.conductor import check_copy
 from skillforge.conductor.actions import Proposal, Refused, _load, make_proposal
-from skillforge.conductor.check_copy import CheckRefused, make_copy, offered_test_commands, stale_files, survey, write_proposals
+from skillforge.conductor.check_copy import CheckRefused, TestOffer, make_copy, offered_tests, stale_files, survey, write_proposals
 
 
 def put(root: Path, rel: str, data: bytes | str = b"x = 1\n") -> Path:
@@ -267,6 +267,15 @@ def test_write_proposals_never_writes_through_a_link_inside_the_copy(tmp_path):
 # ---- which test commands to offer ---------------------------------------------------------------------------------------------------------
 
 
+PY, PYTEST, NODE = "python-unittest", "python-pytest", "node-test"
+
+
+def offers(root: Path) -> list[tuple[str, str]]:
+    """What `offered_tests` says, as (folder, command) pairs, in the order it gives them."""
+    return [(o.folder, o.command) for o in offered_tests(root)]
+
+
+# (moved from the old `offered_test_commands`: the same projects, now asked about the project's own folder)
 def test_offered_test_commands(tmp_path):
     only_py, only_js, both, none = (tmp_path / n for n in ("py", "js", "both", "none"))
     put(only_py, "tests/test_a.py")
@@ -274,16 +283,122 @@ def test_offered_test_commands(tmp_path):
     put(both, "pkg/b_test.py")
     put(both, "web/x.test.mjs")
     put(none, "src/app.py")
-    assert offered_test_commands(only_py) == ["python-unittest"]
-    assert offered_test_commands(only_js) == ["node-test"]
-    assert offered_test_commands(both) == ["python-unittest", "node-test"]
-    assert offered_test_commands(none) == []
+    assert offers(only_py) == [("", PYTEST), ("", PY)]
+    assert offers(only_js) == [("", NODE)]
+    assert offers(both) == [("", NODE), ("", PYTEST), ("", PY)]
+    assert offers(none) == []
 
 
 def test_a_test_folder_of_scripts_offers_node_and_a_folder_of_dependencies_offers_nothing(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     put(a, "test/basic.js")
     put(b, "node_modules/pkg/a.test.js")
+    put(b, "node_modules/pkg/package.json", "{}")
     put(b, ".venv/lib/test_x.py")
-    assert offered_test_commands(a) == ["node-test"]
-    assert offered_test_commands(b) == []
+    assert offers(a) == [("", NODE)]
+    assert offers(b) == []
+
+
+# ---- slice AV: offered per folder ------------------------------------------------------------------------------------------------------------
+
+
+def test_an_offer_is_not_collected_as_a_test_class_and_is_a_plain_value():
+    assert TestOffer.__test__ is False  # pytest would otherwise try to collect a class whose name starts with "Test"
+    assert TestOffer(command=PY, folder="backend") == TestOffer(PY, "backend") and hash(TestOffer(PY, "backend")) == hash(TestOffer(PY, "backend"))
+
+
+def test_this_repositorys_layout_offers_the_backend_and_the_root(tmp_path):
+    put(tmp_path, "backend/requirements.txt", "pytest\n")
+    put(tmp_path, "backend/tests/test_x.py")
+    put(tmp_path, "frontend/package.json", "{}")  # a marker, but no tests in its tree
+    put(tmp_path, "docs/readme.md")
+    # the root is offered too: its tree holds the tests (a root-level run discovers them from there)
+    assert offers(tmp_path) == [("", PYTEST), ("", PY), ("backend", PYTEST), ("backend", PY)]
+
+
+def test_tests_at_the_root_and_no_marker_offer_the_root_only(tmp_path):
+    put(tmp_path, "test_a.py")
+    put(tmp_path, "pkg/inner/test_b.py")  # no marker in pkg or pkg/inner: not a folder of its own
+    assert offers(tmp_path) == [("", PYTEST), ("", PY)]
+
+
+@pytest.mark.parametrize("marker", ["requirements.txt", "requirements-dev.txt", "package.json", "pytest.ini", "pyproject.toml", "setup.cfg"])
+def test_each_kind_of_marker_makes_a_folder_a_candidate(tmp_path, marker):
+    put(tmp_path, f"svc/{marker}", "")
+    put(tmp_path, "svc/test_a.py")
+    assert ("svc", PY) in offers(tmp_path)
+
+
+def test_a_file_that_only_looks_like_a_marker_does_not(tmp_path):
+    for name in ("requirements.md", "my-requirements.txt", "package.json.bak", "pyproject.toml.orig", "setup.py", "README.txt"):
+        put(tmp_path, f"svc/{name}", "")
+    put(tmp_path, "svc/test_a.py")
+    assert offers(tmp_path) == [("", PYTEST), ("", PY)]
+
+
+def test_a_folder_of_node_tests_is_offered_with_its_own_folder(tmp_path):
+    put(tmp_path, "web/package.json", "{}")
+    put(tmp_path, "web/test/basic.js")
+    assert ("web", NODE) in offers(tmp_path)
+
+
+def test_dependency_folders_and_links_and_deep_folders_are_not_offered(tmp_path):
+    real, root = tmp_path / "real", tmp_path / "proj"
+    put(root, "node_modules/pkg/package.json", "{}")
+    put(root, "node_modules/pkg/a.test.js")
+    put(root, ".venv/svc/requirements.txt", "")
+    put(root, ".venv/svc/test_v.py")
+    put(real, "package.json", "{}")
+    put(real, "test_in_real.py")
+    if not link_to(real, root / "lnk"):
+        pytest.skip("this machine cannot make a folder link or junction")
+    put(root, "a/b/c/d/requirements.txt", "")  # four levels down: its own folder is not offered ...
+    put(root, "a/b/c/d/test_deep.py")
+    put(root, "a/b/c/requirements.txt", "")  # ... three is
+    put(root, "a/b/c/test_ok.py")
+    got = offers(root)
+    folders = {folder for folder, _ in got}
+    assert folders == {"", "a/b/c"}  # the root (its tree holds tests), and the one three-deep folder; no dependency folder, no link, nothing four deep
+    assert ("a/b/c", PY) in got and ("a/b/c", PYTEST) in got
+
+
+def test_a_folder_name_the_sandbox_would_refuse_is_not_offered_as_a_folder(tmp_path):
+    for name in ("my app", ".hidden", "a+b", "x" * 101):
+        put(tmp_path, f"{name}/requirements.txt", "")
+        put(tmp_path, f"{name}/test_a.py")
+    put(tmp_path, "ok-name_1.2/requirements.txt", "")
+    put(tmp_path, "ok-name_1.2/test_a.py")
+    assert {folder for folder, _ in offers(tmp_path)} == {"", "ok-name_1.2"}
+
+
+def test_more_than_twelve_offers_are_cut_in_a_way_that_does_not_depend_on_the_order_files_were_made(tmp_path):
+    names = [f"p{n}" for n in range(8)]  # 8 folders and the root, two python commands each: 18 offers
+    first, second = tmp_path / "first", tmp_path / "second"
+    for name in names:
+        put(first, f"{name}/requirements.txt", "")
+        put(first, f"{name}/test_a.py")
+    put(first, "test_root.py")
+    put(second, "test_root.py")
+    for name in reversed(names):
+        put(second, f"{name}/test_a.py")
+        put(second, f"{name}/requirements.txt", "")
+    expected = [("", PYTEST), ("", PY), *[(n, c) for n in names[:5] for c in (PYTEST, PY)]]
+    assert len(expected) == 12 == check_copy.OFFERS_MAX
+    assert offers(first) == expected and offers(second) == expected  # sorted by folder, then command, then cut
+
+
+def test_the_search_is_bounded_by_the_same_limit_as_before(tmp_path, monkeypatch):
+    for n in range(10):
+        put(tmp_path, f"filler{n}.txt", "")
+    put(tmp_path, "sub/test_late.py")
+    assert offers(tmp_path) == [("", PYTEST), ("", PY)]
+    monkeypatch.setattr(check_copy, "SEARCH_MAX", 5)  # the root alone has more names than this, so the walk stops before it looks inside `sub`
+    assert offers(tmp_path) == []
+
+
+def test_offering_reads_the_folder_and_changes_nothing(tmp_path):
+    put(tmp_path, "backend/requirements.txt", "")
+    put(tmp_path, "backend/test_a.py")
+    before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*") if p.is_file()}
+    offered_tests(tmp_path)
+    assert before == {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in tmp_path.rglob("*") if p.is_file()}

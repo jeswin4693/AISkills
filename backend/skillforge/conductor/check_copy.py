@@ -16,11 +16,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..sandbox.docker import SAFE_SEGMENT
 from .actions import FILE_MAX_BYTES, SKIPPED_DIRS, Proposal, Refused, _digest, _is_link, _load, check_inside, check_name, plain_relative
 
 COPY_MAX_FILES = 5_000  # files a copy may hold (after leaving the skipped ones out)
 COPY_MAX_BYTES = 50_000_000  # bytes a copy may hold
 SEARCH_MAX = 50_000  # names looked at when deciding which test commands to offer: a bound, not a promise to find every test
+OFFERS_MAX = 12  # test offers kept (one per command per folder): a long list is a page nobody reads, and the cut is by name, so it is the same every time
+OFFER_DEPTH = 3  # how many folders down a folder with a project file may be to be offered as the place the tests start
 SKIP_REASONS = ("dependency_folder", "secret_name", "link", "hard_link", "too_large", "unreadable")  # why a file was left out: every one is always counted, zero or not
 
 
@@ -155,21 +158,65 @@ def write_proposals(copy_root: Path, proposals: Sequence[Proposal]) -> None:
         target.write_bytes(p.text.encode("utf-8"))
 
 
-def offered_test_commands(root: Path) -> list[str]:
-    """Which test commands are worth offering for this project folder (the project itself or its copy): `python-unittest` when it holds `test*.py` or `*_test.py` files, `node-test` when it holds
-    `*.test.js|mjs|cjs` files or scripts inside a `test` folder. Folders of installed packages and links are not looked into."""
+@dataclass(frozen=True)
+class TestOffer:
+    """One way to run the tests: a test `command` (an id of `checks.SUITES`) started in `folder`, a plain path with `/` inside the project ("" is the project itself)."""
+
+    __test__ = False  # not a test class, whatever pytest thinks of a name that starts with "Test"
+
+    command: str
+    folder: str
+
+
+_PROJECT_FILES = frozenset({"package.json", "pytest.ini", "pyproject.toml", "setup.cfg"})
+
+
+def _is_project_file(name: str) -> bool:
+    """A file that says "a project starts in this folder": a requirements list (any `requirements*.txt`) or one of the project files above."""
+    low = name.lower()
+    return low in _PROJECT_FILES or (low.startswith("requirements") and low.endswith(".txt"))
+
+
+def offered_tests(root: Path) -> list[TestOffer]:
+    """Where, and with what, the tests of this project folder (the project itself or its copy) can be run: `python-unittest` and `python-pytest` for a folder whose tree holds `test*.py` or
+    `*_test.py` files, `node-test` for one that holds `*.test.js|mjs|cjs` files or scripts inside a `test` folder. The folders offered are the project itself, and any folder up to three levels down
+    that holds a project file (a requirements list, `package.json`, `pytest.ini`, `pyproject.toml` or `setup.cfg`) and whose name the sandbox accepts as a place to start in. Folders of installed
+    packages and links are not looked into. The list is sorted by folder, then command, and cut at `OFFERS_MAX`, so it is the same for the same project whatever order its files were made in.
+    Which of these can actually run (is `pytest` among the project's packages?) is for the caller to say: this only reads names."""
     base = Path(root)
-    python = node = False
+    python_in: set[str] = set()  # every folder with a Python test file in it or anywhere below it ("" is the project itself)
+    node_in: set[str] = set()
+    candidates: set[str] = {""}
     seen = 0
     for folder, dirs, names in os.walk(base, followlinks=False):
         dirs[:] = [d for d in dirs if d.lower() not in SKIPPED_DIRS and not _is_link(os.path.join(folder, d))]
-        in_test_folder = "test" in Path(folder).relative_to(base).parts
+        parts = Path(folder).relative_to(base).parts
+        in_test_folder = "test" in parts
+        python = node = False
         for name in names:
             seen += 1
             if name.startswith("test") and name.endswith(".py") or name.endswith("_test.py"):
                 python = True
             elif name.endswith((".test.js", ".test.mjs", ".test.cjs")) or (in_test_folder and name.endswith((".js", ".mjs", ".cjs"))):
                 node = True
-        if (python and node) or seen > SEARCH_MAX:
+            if len(parts) <= OFFER_DEPTH and _is_project_file(name):
+                candidates.add("/".join(parts))
+        for found, into in ((python, python_in), (node, node_in)):
+            if found:
+                into.update("/".join(parts[:n]) for n in range(len(parts) + 1))  # the folder and every folder above it: each of them has this test somewhere in its tree
+        if seen > SEARCH_MAX:
             break
-    return [*(["python-unittest"] if python else []), *(["node-test"] if node else [])]
+    offers = [
+        TestOffer(command, folder)
+        for folder in candidates
+        if all(SAFE_SEGMENT.match(part) for part in folder.split("/") if part)
+        for command, found in (("node-test", node_in), ("python-pytest", python_in), ("python-unittest", python_in))
+        if folder in found
+    ]
+    return sorted(offers, key=lambda o: (o.folder, o.command))[:OFFERS_MAX]
+
+
+def offered_test_commands(root: Path) -> list[str]:
+    """The commands offered for the project folder itself, in the order the page has always listed them. Kept only until the service offers a folder for each (slice AV, task 8)."""
+    here = {o.command for o in offered_tests(root) if o.folder == ""}
+    return [c for c in ("python-unittest", "node-test") if c in here]

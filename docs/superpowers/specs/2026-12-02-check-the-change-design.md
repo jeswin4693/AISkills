@@ -63,11 +63,11 @@ AV: installing a project's packages into a cached image. AW: the model runs the 
 
 ## What is built
 
-- `conductor/checks.py` (pure and sandbox-calling logic): the copy and its rules, the apply step, the four checks, the parsers, the verdict and its sentences.
+- Three modules in `conductor/`: `check_copy.py` (the copy and its rules, the survey, the stale-file test, writing the proposals into the copy), `checks.py` (the four checks, the verdict and its sentences, the sandbox runner) and `check_parse.py` (the strict readers of `unittest` and TAP output, the output cleaner).
 - `builder/task_checks.py`, `db/models.py::TaskCheck`, migration `0015_task_checks`: the row, preview, start, get, list, delete, restart sweep.
-- `api/task_runs.py`: `GET /api/task-runs/{id}/checks/preview`, `POST /api/task-runs/{id}/checks`, `GET /api/task-runs/{id}/checks`, `GET /api/task-runs/{id}/checks/{cid}` (all off in the hosted version).
-- Page: section **9. Check the change** under the run (`components/plan/PlanCheck.tsx`, `lib/taskCheck.ts`).
-- Docs: `docs/runner.md` (or a new `docs/check-the-change.md`), the Conductor and roadmap rows, README, `CLAUDE.md`.
+- `api/task_runs.py`: `GET /api/task-runs/{id}/checks/preview`, `POST /api/task-runs/{id}/checks`, `GET /api/task-runs/{id}/checks`, `GET /api/task-runs/{id}/checks/{cid}`, `DELETE /api/task-runs/{id}/checks/{cid}` (all off in the hosted version).
+- Page: section **9. Check the change** under the run (`components/plan/PlanCheck.tsx`, `lib/taskCheck.ts`, `lib/useTaskCheck.ts`).
+- Docs: a new [check-the-change.md](../../check-the-change.md), pointers from `docs/runner.md`, the Conductor and roadmap rows, README, `CLAUDE.md`.
 
 ## Limits, said out loud (written now, checked against the finished code at the end)
 

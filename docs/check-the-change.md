@@ -1,0 +1,149 @@
+# Check the change (slice AU, Task Conductor step C5, third part)
+
+A Task Run can propose edits, but it never applies them. Until now the person had a diff and a patch file and **nobody had tried either**. Now they can press **Check the change**: code makes a **throwaway copy** of the project, puts the proposed files into it, runs four checks (some of them in the Docker sandbox) and shows one verdict. **Nothing in your folder is touched, and no model is asked.**
+
+Design: [the design](superpowers/specs/2026-12-02-check-the-change-design.md). Plan: [the plan](superpowers/plans/2026-12-02-check-the-change-slice-au.md). Where it fits: [runner.md](runner.md) (the run that proposed the edits) and [task-conductor.md](task-conductor.md) (step C5).
+
+## In plain words
+
+| Question | Answer |
+|---|---|
+| What is it? | A button under a finished (or paused, or stopped) run: **9. Check the change**. It answers: *if I applied this patch, would it apply, would the files still compile, and would the project's tests that can run still pass?* |
+| Why is it needed? | A run ends with "the model said it was finished" and a patch nobody has tried. The Conductor's third stop rule, "the same test fails twice", needs test results, and before a loop can use them the single question above has to be answerable and honest. |
+| How does it work inside? | `conductor/check_copy.py` makes the copy. `conductor/checks.py` runs the four checks and picks the verdict. `conductor/check_parse.py` reads test output. `builder/task_checks.py` keeps the check as a row, so it is polled, survives a reload and is cleaned up after a restart. |
+| Where is it used? | The Task Plan page, section **9. Check the change**, under a run that proposed at least one edit. The same routes are under `/api/task-runs/{id}/checks`. |
+| A simple example | A run changed `invoice.py` so `total()` rounds down. You press **Check the change** and choose *Python unittest*. The copy's tests pass **before** the change and one fails **after** it, so the verdict is **Tests that passed now fail**, and the failing test's name is shown. |
+| An ERP comparison | Think of a posting **preview** in an ERP: before you post a journal, the system shows what would happen (does it balance, are the accounts open?) *without posting it*. The check is that preview for a code change. And just as "the preview found no errors" never means the journal is the right one, "no problem found" never means the change is right. |
+
+## What leaves your computer
+
+**Nothing.** No model is asked and nothing is sent to a provider. The copy is made on the server's disk (under the data folder, next to the builds), the tests run in a container with **no network**, and the copy is **always removed** when the check ends (in a `finally`; a leftover after a crash is swept at the next start).
+
+## The throwaway copy
+
+- It holds every regular file of the project **except**: the folders the runner also skips (`.git`, `node_modules`, `.venv`, `__pycache__` and similar), any file whose **name looks like a key or a secret** (the same net the runner uses, so the box never holds a file the runner would refuse to read), **links and junctions** (never followed), **files with a second name on disk** (a hard link cannot be told from a file inside the folder), and files over **1,000,000 bytes**.
+- **What was left out is counted by reason and shown.** A JavaScript project loses its `node_modules`, so its tests will say "could not run". That is true, and is what installing packages (a later slice) is for.
+- **At most 5,000 files and 50 MB.** Over that the check is **refused before anything is copied**, in words, and the preview already says so. The walk stops the moment a bound is passed, so a huge folder cannot hold the server.
+- For a **GitHub link**, the repository is downloaded again for the check. If it moved on since the run, the files are stale and the check says so.
+
+## The four checks
+
+Each is reported as **passed**, **failed** or **could not run** (with the reason). "Could not run" is grey, never green.
+
+| # | Check | What it does | Where it runs |
+|---|---|---|---|
+| 1 | **Same files** | Every file a proposal was made from must still be as the run read it (a new file must not exist yet). If not, the verdict is `stale` and **nothing else is run**: a change built on files that moved is not the change that was proposed. | Code |
+| 2 | **The patch applies** | `git apply --check` of the downloadable patch against the **unchanged** copy. What you will run is the patch, so this is the one that matters. Git is kept from looking above the copy's folder, so it can never find somebody's repository. No `git` means "could not run: git was not found". | The server's own `git` |
+| 3 | **The changed files compile** | Python: `compile()` of the file in the sandbox. JavaScript (`.js .mjs .cjs`): `node --check`. Any other kind of file: "could not run: no checker for this kind of file" (TypeScript is left out on purpose: a wrong "passed" is worse). | Sandbox |
+| 4 | **Tests, before and after** | You choose a command code **offers** (never typed): *Python unittest* if the copy has `test*.py` or `*_test.py` files, *Node's test runner* if it has `*.test.js/.mjs/.cjs` files or a `test/` folder with scripts, or *none*. It is run on the copy **before** the change and **after**, and the two are compared. | Sandbox |
+
+### How the tests are compared
+
+- **The "before" run decides whether tests can be compared at all.** A missing module (`ModuleNotFoundError`, `Cannot find module`), no tests found, a timeout, or output that is not the test runner's own: the tests are **could not run**, the "after" run is skipped, and the reason says so. **A project whose packages are missing never looks like a project whose tests failed.**
+- Failing test names are read with strict patterns (`unittest`: `FAIL:` and `ERROR:` lines; TAP: `not ok` lines). When both runs give names, **newly failing = after minus before**: a test that failed before is not the change's fault, and the page says so.
+- When a run fails but no name can be read, the comparison is by exit code only, **and the page says so**. A name is never guessed.
+- A test that passes before and times out or finds no tests after the change is a **failure**: the change broke something.
+
+## The verdict
+
+One code, chosen by code, **worst first**:
+
+| Code | Headline | Colour |
+|---|---|---|
+| `stale` | The files changed since the run read them, so the proposed change was not checked. | amber |
+| `patch_fails` | The patch does not apply cleanly to a copy of the project. | red |
+| `syntax_errors` | A changed file does not compile. | red |
+| `tests_regressed` | Tests that did not fail before the change fail after it. | red |
+| `nothing_found` | No problem found by the checks that ran. **That is evidence, not proof: the change may still be wrong.** | green |
+| `not_run` | None of the checks could run, so nothing is known about this change. | grey |
+
+- **`nothing_found` needs at least one real check to have passed** (the patch, the compile or the tests). Check 1 is only a precondition, so a run in which nothing else could run is `not_run`, never "nothing found".
+- **Every headline ends with the list of what did not run.** No sentence says the change *works*, is *safe*, is *correct* or was *tested*. A test pins this.
+
+## What the sandbox may do
+
+The sandbox's flags are **not loosened for this**: no network, a read-only root disk, the copy mounted read-only, no capabilities, no new privileges, a non-root user, a small scratch disk that cannot run programs. Only the numbers change for tests: **120 seconds and 512 MB** (compile checks keep the defaults). It is the same container the skill and MCP checks use (`python:3.13-slim` and `node:22-slim`), and **it fails closed**: no Linux container engine, or an image that is not pulled, means the checks that need it say "could not run", and nothing is ever run on the host.
+
+## What is shown from a project's output
+
+The last **4,000 characters** of each run (a test runner prints what failed at the end), as **plain text**: every line ending becomes a line feed, every control and invisible character is removed (except line feed and tab), and nothing is ever shown as markup. A project's output is not more trusted than a model's: the behaviour scan's review once found a forged verdict hidden in terminal escapes.
+
+## What is stored
+
+A row in `task_checks` (migration 0015): the run it belongs to, who made it, `working` / `done` / `failed`, the outcome code, which test command was chosen, the result (the four checks, the test summary, the copy's counts, what did not run) and an error in words if it failed. **The copy is never stored** and neither is the project's output beyond the clipped text above.
+
+- **One working check per run.** A second press while one works is refused (409).
+- **Polled like a run**, so it survives a reload.
+- **A server restart fails a working check** ("press Check again") and the sweep at the next start removes any copy left behind (a link inside it is never followed).
+- **Deleting a run deletes its checks.** Deleting a run whose check is still working is refused. Erasing a person erases their checks, and a working check counts as that person's work in progress (`Builder.working_for`), so erasing them or deleting a library entry waits until it ends.
+- **Another person's run is a 404**, identical to a missing one.
+- **Off in the hosted version**: it reads a folder on the server's disk.
+
+## What was measured
+
+All of it on 2026-12-02, on the author's machine.
+
+### One real check, through the page's own routes
+
+A throwaway project `shopcalc` (`calc.py` with `add` and `multiply`, `test_calc.py` with three `unittest` tests), the configured model, the real Docker sandbox (Docker inside WSL), the same HTTP routes the page uses, a temporary data folder:
+
+| Step | What happened |
+|---|---|
+| Plan, answers, approval | Task "In calc.py, rename the function add to total. Change nothing else." The plan was answered, approved and kept. |
+| Run | 5 steps. Two proposals: `calc.py` (`add` renamed) and `test_calc.py` (**the import line only**: the model did not change the two places that call `add`). The runner kept both as diffs, with the files' Windows line endings. |
+| Preview | Sandbox ready, one test command offered (*Python unittest*), a copy of 3 files and 495 bytes, nothing left out. |
+| Check | **4 seconds.** Outcome `tests_regressed`: *Tests that did not fail before the change fail after it.* Same files: passed. The patch applies: passed. 2 changed files compile: passed. Tests: **failed**, 3 ran before (0 failed) and 3 after (2 failed), compared by names, newly failing `test_calc.CalcTests.test_add` and `test_calc.CalcTests.test_add_negative`. |
+| Afterwards | The data folder's `checks` folder was empty (the copy is gone), the project's folder held the same three files and `calc.py` still started with `def add(`, and the server's log held no key. |
+
+This is the kind of mistake the check exists for: a change that **compiles, applies cleanly and still breaks the tests**. It also shows what the check does not do: it did not say the rename was *wrong*, only that two tests that passed now fail.
+
+### Tests
+
+- **Backend: 5,057 tests, 5,051 passed, 6 skipped, 0 failed** (138 of them new, in `test_check_copy.py`, `test_check_parse.py`, `test_checks.py`, `test_task_checks.py`, `test_task_checks_api.py` and `test_checks_live.py`; the 10 tests in the last file ran in a real container). Everything else is offline with a scripted runner.
+- **Web: 627 tests** (`taskCheck.test.ts` and friends) and a clean typecheck.
+- **Browser: 158 of 158** (a real Edge against the real API, with the sandbox scripted): five new steps drive the preview and its offered tests ("Nothing leaves this computer"), a check that finds nothing, a change that regresses a test (the project's output `AssertionError: <img src=x onerror=...>` is shown as characters, never run), the section following the run, and a run's delete taking its checks with it.
+
+### Deliberate breaks
+
+A harness substitutes one exact text in the source, runs the tests, and restores the file; a break that no test notices is a weak test, dead code or an equivalent change.
+
+| Where | Breaks | Caught first time | Weak tests strengthened (each new test fails on its break) | Equivalent |
+|---|---|---|---|---|
+| Backend (`check_copy`, `check_parse`, `checks`, `task_checks`, the routes) | 73 | 60 | 12 | 1 (an explicit `check_name` that `check_inside` already does: the line was deleted) |
+| The page's rules (`lib/taskCheck.ts`) | 15 | 14 | 1 | 0 |
+| **In the browser** (`PlanCheck.tsx` shows a tool's output with `dangerouslySetInnerHTML`) | 1 | 1: **157 passed, 1 failed**, the failing step is exactly *"the failing test is named, and the project's own text is shown as plain text"*; the file was restored, rebuilt, and the suite is 158 of 158 again | 0 | 0 |
+
+### A defect the browser suite found
+
+The first version of the page mounted the run's view and the check's section as siblings with the **same React key** (`run.id`). React kept a stale copy of the run view at every poll (seven copies of "The run" after one stopped run), and seven earlier steps failed with "resolved to 2 elements". Unit tests could not see it: it needs the real page polling a real server. Fixed with a distinct key, and the suite now asserts that exactly one run is on the page.
+
+## Limits, said out loud
+
+- **Tests run only if they need nothing installed**, in **Python 3.13 or Node 22**, whatever the project uses. Most real projects' tests (this repository's own backend among them) will say "could not run". Installing a project's packages is a later slice, and the riskiest one.
+- **The copy is read-only to the tests.** A test that writes into its own folder fails; the failure is shown, not hidden.
+- **Test names are read for `unittest` and Node's TAP output only.** A project that uses pytest is told, in words, that pytest is not in the sandbox.
+- **A pass means the checks that ran found nothing, never that the change is right.** Tests that exist can pass on a wrong change, and no tests may exist.
+- **A check cannot be stopped once it has started.** It ends within its time limits (about five minutes at most: the "before" and "after" runs of the tests, and one compile per changed file).
+- **A GitHub-link project is downloaded again.** If the repository moved on, the check says the files are stale.
+- **The secret-name net is a net.** A secret inside a file with an ordinary name would be in the copy (it stays in a container with no network, and the copy is removed, but it is there while the tests run).
+- **A file over 1,000,000 bytes, a link and a hard link are left out**, which can break a project's tests; that is counted and shown, not hidden.
+- **It does not apply the change to your folder.** That stays what it was: download the patch and `git apply` it. A kept branch ("apply it for real, on a new branch") is a later, separate decision.
+
+## How to try it
+
+1. Run a plan on a folder that has a few `unittest` tests (see [runner.md](runner.md)) and let it propose an edit.
+2. Open **9. Check the change** under the run. Read the preview: the files that would change, the copy's size, whether the sandbox is ready, and which test commands are offered.
+3. Pick a test command (or none) and press **Check the change**. It is polled.
+4. Read the verdict and each of the four checks. A test run shows how many tests ran before and after, and which ones newly fail.
+
+From a program: `GET /api/task-runs/{id}/checks/preview`, `POST /api/task-runs/{id}/checks` with `{"tests": "python-unittest"}`, then poll `GET /api/task-runs/{id}/checks/{cid}`; see `api/task_runs.py`.
+
+## Files
+
+- `backend/skillforge/conductor/check_copy.py`: the copy and its rules, the survey (what would be copied, or why it is refused), the stale-file test, writing the proposals into the copy.
+- `backend/skillforge/conductor/checks.py`: the four checks, the verdict and its sentences, the sandbox runner (`SandboxCheckRunner`, replaceable by anything shaped like `CheckRunner`).
+- `backend/skillforge/conductor/check_parse.py`: the strict readers of `unittest` and TAP output, and the output cleaner.
+- `backend/skillforge/builder/task_checks.py`, `db/models.py::TaskCheck`, migration `0015_task_checks`: the row, preview, start, get, list, delete, restart sweep.
+- `backend/skillforge/api/task_runs.py`: `GET .../checks/preview`, `POST .../checks`, `GET .../checks`, `GET .../checks/{cid}`, `DELETE .../checks/{cid}` (all off in the hosted version).
+- `frontend/src/components/plan/PlanCheck.tsx`, `lib/taskCheck.ts`, `lib/useTaskCheck.ts`.
+- Tests: `tests/test_check_copy.py`, `test_check_parse.py`, `test_checks.py`, `test_task_checks.py`, `test_task_checks_api.py`, `test_checks_live.py` (a real container; skipped without a Linux Docker).

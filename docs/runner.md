@@ -168,7 +168,7 @@ What this says, and what it does not:
 
 ## Limits, said out loud
 
-- **It applies nothing, runs no test and no command.** `finished` means the model said it was finished. A diff that applies cleanly is not a diff that is right.
+- **It applies nothing, runs no test and no command.** `finished` means the model said it was finished. A diff that applies cleanly is not a diff that is right. (Since slice AU a **person** can press **Check the change** under a run: code tries the patch and the project's own tests on a throwaway copy, in the sandbox, without a model. The run itself still runs nothing: see [check-the-change.md](check-the-change.md).)
 - **A whole-file proposal is capped at 60,000 characters** (the model is told to use `replace_text`). Changing part of a file has no such cap on the file: the command line's `cli.py` (77,391 bytes) was edited by replacement in a real run. The **proposed text** of a file is kept in the run's row so that the next replacement can build on it, so it is bounded: 400,000 characters for one file and 1,500,000 across a run (a refusal in words beyond that).
 - **Replacements are exact text.** The match is exact, once: there is no fuzzy match and no line-number edit. A model that copies a line with the wrong spaces is told it was not found and must read again.
 - **A resumed run sees its earlier results shortened** (600 characters each); it can read again, which costs budget again.
@@ -188,6 +188,7 @@ What this says, and what it does not:
 2. Scroll to **8. Run it (reads only)**. Read what it says will be sent, tick the box, press **Start the run**.
 3. Watch the steps and the two meters. Answer a question if the model asks one.
 4. Read each diff. Download the `.patch` if you want it.
+5. To find out whether the patch applies and whether the project's tests still pass, open **9. Check the change** under the run ([check-the-change.md](check-the-change.md)).
 
 From a program: `POST /api/task-runs` with `{"plan_id", "repo", "confirm_contents_sent": true}`, then poll `GET /api/task-runs/{id}`; see `api/task_runs.py`.
 

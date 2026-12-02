@@ -11,7 +11,7 @@ import re
 import subprocess
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
@@ -132,25 +132,83 @@ def to_wsl_path(path: str) -> str:
     return "/mnt/" + p.drive[0].lower() + "/" + "/".join(p.parts[1:])
 
 
-def docker_run_args(
-    image: str, host_dir: Path, argv: list[str], limits: Limits, name: str,
-    *, prefix: tuple[str, ...] = DOCKER, wsl_paths: bool = False, stdin: bool = False,
+@dataclass(frozen=True)
+class Mount:
+    """A folder of ours put into a box at `target`. Read-only unless `writable`, and only the install container (`docker_install_args`) may have a writable one, and only at `/out`."""
+
+    host: Path
+    target: str
+    writable: bool = False
+
+
+# The install container (slice AV, docs/install-packages.md): bigger than the test box because a scratch disk counts against the container's memory (settled by running pip and npm for real).
+INSTALL_LIMITS = Limits(memory="2g", cpus="2", pids=256, timeout_s=300, tmpfs_size="1g")
+
+SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")  # one folder name in a path given to the box: no dot first (so no `..`), no space, no colon
+_TARGET = re.compile(r"^/(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,99})(?:/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}){0,4}\Z")
+_RESERVED_ROOTS = frozenset({"bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media", "mnt", "proc", "root", "run", "sbin", "skill", "srv", "sys", "tmp", "usr", "var"})
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,39}\Z")
+_ENV_VALUE_MAX = 1000
+INSTALL_OUT = "/out"  # the one folder the install container may write
+
+
+def _clean_target(target: str) -> str:
+    """Where a folder of ours goes inside the box: a plain absolute path that is not a system folder, not `/skill` and not `/tmp`."""
+    if not isinstance(target, str) or not _TARGET.match(target) or target.split("/")[1] in _RESERVED_ROOTS:
+        raise ValueError(f"Not a place a folder may be put in the box: {target!r}")
+    return target
+
+
+def _clean_workdir(workdir: str, roots: tuple[str, ...]) -> str:
+    """The folder the command starts in: one of `roots`, or a plain sub-folder of one (names of letters, digits, `_`, `.` and `-`, a dot never first)."""
+    if isinstance(workdir, str):
+        for root in roots:
+            if workdir == root:
+                return workdir
+            if workdir.startswith(root + "/") and all(SAFE_SEGMENT.match(part) for part in workdir[len(root) + 1:].split("/")):
+                return workdir
+    raise ValueError(f"Not a folder the box may start in: {workdir!r}")
+
+
+def _env_args(env: Mapping[str, str] | None) -> list[str]:
+    """`--env NAME=value` for each variable, sorted so the command is the same every time. HOME is the box's own and cannot be set."""
+    out: list[str] = []
+    for key in sorted(env or {}):
+        value = env[key]  # type: ignore[index]
+        if not isinstance(key, str) or not _ENV_NAME.match(key) or key == "HOME":
+            raise ValueError(f"Not an environment variable the box may be given: {key!r}")
+        if not isinstance(value, str) or len(value) > _ENV_VALUE_MAX or any(c in value for c in "\x00\n\r"):
+            raise ValueError(f"Not a value an environment variable may have: {key}")
+        out += ["--env", f"{key}={value}"]
+    return out
+
+
+def _mount_spec(mount: Mount, wsl_paths: bool) -> str:
+    target = _clean_target(mount.target)
+    host = Path(mount.host).resolve()
+    if not host.is_dir():
+        raise ValueError(f"Not a directory: {host}")
+    text = to_wsl_path(str(host)) if wsl_paths else str(host)
+    body = text[2:] if len(text) > 1 and text[1] == ":" and text[0].isalpha() else text  # a Windows drive letter's colon is allowed; any other would change what the `-v` text means
+    if any(c in body for c in ":,\x00\n\r"):
+        raise ValueError("A folder whose path holds a colon, a comma or a line break cannot be put in the box.")
+    return f"{text}:{target}" + ("" if mount.writable else ":ro")
+
+
+def _command(
+    image: str, name: str, argv: Sequence[str], limits: Limits, *, prefix: tuple[str, ...], network: str, stdin: bool, env: Mapping[str, str] | None, volumes: list[str], workdir: str,
 ) -> list[str]:
-    """The exact `docker run` command. A list, never a shell string, so nothing is ever interpreted by a shell."""
+    """The one place the box's locks are written, so the test box and the install container cannot drift apart. Only `network` and `volumes` (and the numbers in `limits`) differ between them."""
     if not IMAGE.match(image):
         raise ValueError(f"Not a valid image reference: {image!r}")
     if not NAME.match(name):
         raise ValueError(f"Not a valid container name: {name!r}")
     if not argv or not all(isinstance(a, str) and "\x00" not in a for a in argv):
         raise ValueError("argv must be a non-empty list of strings")
-    host_dir = Path(host_dir).resolve()
-    if not host_dir.is_dir():
-        raise ValueError(f"Not a directory: {host_dir}")
-    mount = to_wsl_path(str(host_dir)) if wsl_paths else str(host_dir)
     return [
         *prefix, "run", "--rm", *(["-i"] if stdin else []), "--name", name,  # -i only when text is piped in
         "--pull", "never",  # never reach the network to fetch an image at run time
-        "--network", "none",  # the script cannot talk to anything
+        "--network", network,
         "--read-only",  # the root file system cannot be written
         "--cap-drop", "ALL",  # no Linux capabilities
         "--security-opt", "no-new-privileges",
@@ -159,12 +217,51 @@ def docker_run_args(
         "--cpus", limits.cpus,
         "--ipc", "none",
         "--user", "65534:65534",  # nobody
-        "--tmpfs", f"/tmp:rw,noexec,nosuid,size={limits.tmpfs_size}",  # the only writable place, and not executable
+        "--tmpfs", f"/tmp:rw,noexec,nosuid,size={limits.tmpfs_size}",  # the only writable place that is not a mount, and not executable
         "--env", "HOME=/tmp",
-        "-v", f"{mount}:/skill:ro",  # the skill is mounted read-only
-        "-w", "/skill",
+        *_env_args(env),
+        *[part for volume in volumes for part in ("-v", volume)],
+        "-w", workdir,
         image, *argv,
     ]
+
+
+def docker_run_args(
+    image: str, host_dir: Path, argv: list[str], limits: Limits, name: str,
+    *, prefix: tuple[str, ...] = DOCKER, wsl_paths: bool = False, stdin: bool = False,
+    mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+) -> list[str]:
+    """The exact `docker run` command of the test box. A list, never a shell string, so nothing is ever interpreted by a shell. With none of `mounts`, `env` and `workdir` it is exactly what it
+    has always been; those three are for slice AV: more folders of ours, READ-ONLY (a writable one is refused here), environment variables, and a sub-folder of the project to start in."""
+    host_dir = Path(host_dir).resolve()
+    if not host_dir.is_dir():
+        raise ValueError(f"Not a directory: {host_dir}")
+    if any(m.writable for m in mounts):
+        raise ValueError("The test box never gets a writable folder.")
+    mount = to_wsl_path(str(host_dir)) if wsl_paths else str(host_dir)
+    volumes = [f"{mount}:/skill:ro", *(_mount_spec(m, wsl_paths) for m in mounts)]  # the project's own mount stays first
+    return _command(
+        image, name, argv, limits, prefix=prefix, network="none", stdin=stdin, env=env, volumes=volumes,  # no network: the script cannot talk to anything
+        workdir=_clean_workdir(workdir, ("/skill",)) if workdir else "/skill",
+    )
+
+
+def docker_install_args(
+    image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, name: str,
+    *, workdir: str, env: Mapping[str, str], prefix: tuple[str, ...] = DOCKER, wsl_paths: bool = False,
+) -> list[str]:
+    """The `docker run` command of the INSTALL container (slice AV, docs/install-packages.md): every lock of the test box, with three differences: the network is on (the one step that reaches
+    a registry), exactly one folder is writable (`/out`, the cache entry being made) and the numbers in `limits` are larger. Nothing of the person's project is mounted. Folders are `/in` (inputs),
+    `/tools` (our copier) and `/out`; it starts in the scratch disk or in `/out`."""
+    writable = [m for m in mounts if m.writable]
+    if len(writable) != 1 or writable[0].target != INSTALL_OUT:
+        raise ValueError(f"The install container needs exactly one writable folder, and it is {INSTALL_OUT}.")
+    if len(mounts) > 8:
+        raise ValueError("Too many folders for the install container.")
+    volumes = [_mount_spec(m, wsl_paths) for m in mounts]
+    return _command(
+        image, name, argv, limits, prefix=prefix, network="bridge", stdin=False, env=env, volumes=volumes, workdir=_clean_workdir(workdir, ("/tmp", INSTALL_OUT)),
+    )
 
 
 def _clip(data: bytes | str | None, limit: int) -> tuple[str, bool]:
@@ -246,8 +343,10 @@ class DockerRunner:
         self._probe = probe
         self._runner = runner
 
-    def run(self, skill_dir: Path, argv: list[str], stdin: str | None = None) -> RunResult:
-        """Run `argv` in the box. `stdin` is text piped to the program; None (or empty) means no input at all."""
+    def run(
+        self, skill_dir: Path, argv: list[str], stdin: str | None = None, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+    ) -> RunResult:
+        """Run `argv` in the box. `stdin` is text piped to the program; None (or empty) means no input at all. `mounts` (read-only), `env` and `workdir` are `docker_run_args`'s."""
         status = self._probe()
         if not status.available:
             raise SandboxUnavailable(f"Not run. {status.reason}")
@@ -255,7 +354,7 @@ class DockerRunner:
         piped = stdin.encode("utf-8") if stdin else None
         cmd = docker_run_args(
             self.image, skill_dir, argv, self.limits, name,
-            prefix=status.prefix, wsl_paths=status.wsl, stdin=piped is not None,
+            prefix=status.prefix, wsl_paths=status.wsl, stdin=piped is not None, mounts=mounts, env=env, workdir=workdir,
         )
         extra = {"input": piped} if piped is not None else {}
         try:

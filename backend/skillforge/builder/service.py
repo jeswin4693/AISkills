@@ -28,6 +28,7 @@ from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
 from ..build.requirements import Question
 from ..build.scripts import ScriptRunner
+from ..conductor.checks import CheckRunner, SandboxCheckRunner
 from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskCheck, TaskRun, now_text
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
@@ -44,6 +45,7 @@ from .provider import env_provider
 from .repository import check_seed, record_evidence, seed_view
 from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
+from .task_checks import TaskChecks
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
 from .usage import usage_summary
@@ -71,7 +73,7 @@ class Builder:
         provider_factory: Callable[[], LLMProvider] = env_provider, runner: JobRunner | None = None,
         sandbox_note: Callable[[], str] = default_sandbox_note, script_runner: ScriptRunner | None = None,
         library_for: Callable[[str], Library] | None = None, model_options: ModelOptions = ModelOptions(), limits: PersonLimits = PersonLimits(),
-        usage_keep_days: int = 0,
+        usage_keep_days: int = 0, check_runner: CheckRunner | None = None,
     ) -> None:
         self.db = database
         self.library = library  # the owner's library
@@ -81,6 +83,7 @@ class Builder:
         self.runner = runner or JobRunner()
         self.sandbox_note = sandbox_note
         self.script_runner = script_runner
+        self.check_runner = check_runner or SandboxCheckRunner()  # the sandbox a check of a run's change runs in (slice AU): the real one unless a test hands in a scripted one
         # Which model each person's calls use, and whether they may use it now (slice AI). It looks `provider_factory` up when asked, not once, because
         # the server's model can be changed while it runs (a fixed .env is seen at once).
         # Usage rows older than `usage_keep_days` are cleaned at most once a day (0: never; the real server sets it from the environment, see `default`).
@@ -104,6 +107,7 @@ class Builder:
         keep = keep_days_from_env(os.environ) if usage_keep_days is None else usage_keep_days
         builder = cls(db, library, data_dir() / "builds", library_for=library_for, model_options=model_options, limits=limits, usage_keep_days=keep)
         builder.retention.run_if_due()  # once at start; after this, at most once a day
+        builder.task_checks.sweep()  # a check that was working was just marked failed, so any copy it left is nobody's: remove it
         return builder
 
     def _person_folders(self, user_id: str) -> list[Path]:
@@ -165,6 +169,12 @@ class Builder:
         """Runs of an approved Task Plan (slice AS): read-only, a model answers one action at a time and code judges each, edits are kept as diffs and never applied. It shares this builder's
         database, job runner, model and kept plans; it is off in the hosted version (the routes say so)."""
         return TaskRuns(self.db, self.runner, self.access.provider_for, self.plans)
+
+    @property
+    def task_checks(self) -> TaskChecks:
+        """Checks of a run's proposed change (slice AU): the edits are put into a throwaway copy of the project and four checks run on the copy in the Docker sandbox. No model is asked and the
+        person's folder is only read. It is off in the hosted version (the routes say so)."""
+        return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks")
 
     @property
     def evals(self) -> EvalRuns:

@@ -6,14 +6,25 @@ a person erases their checks. The service (preview, start, get, list, delete, th
 
 from __future__ import annotations
 
+import json
 import uuid
 
-from sqlalchemy import inspect, select
+import pytest
+from sqlalchemy import inspect, select, update
 from test_accounts_isolation import World
+from test_builder import make  # noqa: F401  (a pytest fixture)
+from test_checks import OK, UT_OK, FakeRunner
 from test_erase_person import block, erase, ew  # noqa: F401  (ew is a pytest fixture)
-from test_task_runs import raw_row
+from test_plan_api import leaks, root  # noqa: F401  (root is a pytest fixture: a small repository)
+from test_runner_actions import link_to
+from test_task_runs import Lab, edit, finish, raw_row
 
+from skillforge.builder import BadRequest, Builder, SessionNotFound, WrongState
+from skillforge.builder.task_checks import CHECK_LIST_MAX
+from skillforge.conductor import check_copy
+from skillforge.conductor.checks import OUTCOMES, headline
 from skillforge.db import Database, TaskCheck, TaskRun
+from skillforge.library import Library
 
 
 def raw_check(run_id: str, **over) -> TaskCheck:
@@ -157,3 +168,293 @@ def test_erasing_a_person_removes_their_checks_and_nobody_elses(ew):  # noqa: F8
     assert erase(owner, a, "p1@example.com").status_code == 200
     with w.db.session() as s:
         assert [c.user_id for c in s.execute(select(TaskCheck)).scalars()] == [b]
+
+
+# =====================================================================================================================================================
+# Task 5: the service (`Builder.task_checks`)
+# =====================================================================================================================================================
+
+
+class Checking(Lab):
+    """A finished run of the small repository that proposed one edit to src/util.py, and a builder whose sandbox is the scripted `runner`."""
+
+    def __init__(self, make, root, runner=None, *actions) -> None:
+        self.runner = runner or FakeRunner()
+        super().__init__(lambda brain: make(brain, check_runner=self.runner), root, *(actions or (edit(), finish("Done."))))
+        view = self.start()
+        assert view["status"] == "done" and view["proposed"] == 1, view
+        self.rid: str = view["id"]
+        self.checks = self.env.builder.task_checks
+
+
+def checking(make, root, runner=None, *actions) -> Checking:
+    return Checking(make, root, runner, *actions)
+
+
+def working_check(lab, **over) -> str:
+    cid = uuid.uuid4().hex
+    with lab.env.db.session() as s:
+        s.add(raw_check(lab.rid, id=cid, status="working", outcome="", **over))
+    return cid
+
+
+# ---- a check, start to end ------------------------------------------------------------------------------------------------------------------
+
+
+def test_a_check_of_a_finished_run_runs_and_is_kept(make, root):
+    lab = checking(make, root, FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK))
+    made = lab.checks.start(lab.rid, "python-unittest")
+    shown = lab.checks.get(lab.rid, made["id"])
+    assert shown["status"] == "done" and shown["error"] == ""
+    assert shown["outcome"] in OUTCOMES
+    assert [c["id"] for c in shown["result"]["checks"]] == ["same_files", "patch_applies", "compiles", "tests"]
+    assert shown["headline"] == headline(shown["outcome"], shown["result"]["did_not_run"])
+    assert shown["tests_choice"] == "python-unittest"
+    assert [c["id"] for c in lab.checks.list(lab.rid)] == [made["id"]]
+    assert not leaks(root, shown)  # a person's own folder is never in an answer
+    assert "text" not in json.dumps(shown["result"]["copy"])  # no file text in the summary of the copy
+
+
+def test_a_check_is_still_working_in_the_view_until_it_ends(make, root):
+    lab = checking(make, root)
+    cid = working_check(lab)
+    shown = lab.checks.get(lab.rid, cid)
+    assert shown["status"] == "working" and shown["result"] is None and shown["headline"] == ""
+
+
+def test_the_check_looks_at_the_files_as_they_are_now(make, root):
+    lab = checking(make, root)
+    (root / "src/util.py").write_bytes(b"def parse_config(path):\n    return 0\n")  # the person edited it after the run
+    shown = lab.checks.start(lab.rid, "none")
+    assert shown["outcome"] == "stale"
+    assert lab.runner.calls == []
+
+
+def test_the_check_uses_the_runner_the_builder_was_given(make, root):
+    lab = checking(make, root)
+    lab.checks.start(lab.rid, "none")
+    assert lab.runner.calls  # the scripted sandbox was asked (and no container was started)
+
+
+# ---- what is refused ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_check_needs_a_proposal(make, root):
+    lab = Lab(lambda brain: make(brain, check_runner=FakeRunner()), root, finish("Nothing to change."))
+    run = lab.start()
+    with pytest.raises(BadRequest, match="proposed no edit"):
+        lab.env.builder.task_checks.start(run["id"], "none")
+    with pytest.raises(BadRequest, match="proposed no edit"):
+        lab.env.builder.task_checks.preview(run["id"])
+
+
+def test_a_run_that_is_working_cannot_be_checked(make, root):
+    lab = checking(make, root)
+    with lab.env.db.session() as s:
+        s.execute(update(TaskRun).where(TaskRun.id == lab.rid).values(status="working"))
+    with pytest.raises(WrongState, match="still going"):
+        lab.checks.start(lab.rid, "none")
+
+
+def test_a_second_check_while_one_works_is_refused(make, root):
+    lab = checking(make, root)
+    working_check(lab)
+    with pytest.raises(WrongState, match="already"):
+        lab.checks.start(lab.rid, "none")
+
+
+def test_a_run_with_a_working_check_cannot_be_deleted(make, root):
+    lab = checking(make, root)
+    cid = working_check(lab)
+    with pytest.raises(WrongState, match="check"):
+        lab.env.builder.task_runs.delete(lab.rid)
+    with lab.env.db.session() as s:
+        s.execute(update(TaskCheck).where(TaskCheck.id == cid).values(status="done"))
+    lab.env.builder.task_runs.delete(lab.rid)  # once the check has ended it can
+    with lab.env.db.session() as s:
+        assert s.execute(select(TaskCheck)).first() is None
+
+
+def test_the_folder_having_moved_is_refused_in_words_and_no_check_is_made(make, root):
+    lab = checking(make, root)
+    root.rename(root.parent / "moved")
+    with pytest.raises(BadRequest, match="Not a directory"):
+        lab.checks.start(lab.rid, "none")
+    with pytest.raises(BadRequest, match="Not a directory"):
+        lab.checks.preview(lab.rid)
+    with lab.env.db.session() as s:
+        assert s.execute(select(TaskCheck)).first() is None
+
+
+def test_a_test_command_that_is_not_in_the_list_or_not_offered_is_refused(make, root):
+    lab = checking(make, root)
+    with pytest.raises(BadRequest, match="not one of"):
+        lab.checks.start(lab.rid, "pytest")
+    with pytest.raises(BadRequest, match="no Node tests"):
+        lab.checks.start(lab.rid, "node-test")  # the small repository has no JavaScript tests
+    assert lab.runner.calls == []
+
+
+def test_a_project_too_large_to_copy_is_refused_in_words_and_no_check_is_made(make, root, monkeypatch):
+    lab = checking(make, root)
+    monkeypatch.setattr(check_copy, "COPY_MAX_FILES", 1)
+    with pytest.raises(BadRequest, match="too many"):
+        lab.checks.start(lab.rid, "none")
+    assert lab.checks.preview(lab.rid)["copy"]["refused"].startswith("The project has more than")
+    with lab.env.db.session() as s:
+        assert s.execute(select(TaskCheck)).first() is None
+
+
+# ---- the job never raises and never leaves a copy ----------------------------------------------------------------------------------------------
+
+
+def test_a_failing_job_is_recorded_not_raised_and_leaves_no_copy(make, root):
+    def boom(image, folder, argv, limits):
+        raise RuntimeError("secret detail: C:\\Users\\somebody\\project")
+
+    lab = checking(make, root, FakeRunner(boom))
+    made = lab.checks.start(lab.rid, "none")
+    shown = lab.checks.get(lab.rid, made["id"])
+    assert shown["status"] == "failed"
+    assert shown["error"] == "Unexpected error (RuntimeError). The server's log has the details."  # the exception's own text could hold a path
+    assert "somebody" not in json.dumps(shown)
+    work = lab.checks.work_root
+    assert not work.exists() or list(work.iterdir()) == []
+
+
+def test_a_check_that_cannot_find_the_folder_when_it_runs_fails_in_words(make, root):
+    lab = checking(make, root)
+    cid = working_check(lab, tests_choice="none")
+    root.rename(root.parent / "gone")
+    lab.checks._execute(cid)  # the job, as it would run in the background
+    shown = lab.checks.get(lab.rid, cid)
+    assert shown["status"] == "failed" and "Not a directory" in shown["error"]
+
+
+# ---- the preview ----------------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_preview_names_the_files_the_copy_and_the_tests_and_asks_nothing(make, root):
+    lab = checking(make, root)
+    asked = len(lab.brain.prompts)
+    view = lab.checks.preview(lab.rid)
+    assert len(lab.brain.prompts) == asked  # no model was asked
+    assert view["run_id"] == lab.rid and view["files"] == ["src/util.py"]
+    assert view["copy"]["files"] >= 3 and view["copy"]["refused"] == "" and set(view["copy"]["skipped"]) >= {"secret_name", "dependency_folder"}
+    assert [t["id"] for t in view["tests"]] == ["python-unittest"]  # the small repository has test files in the unittest naming
+    assert view["sandbox"] == {"available": True, "reason": "fake"}
+    assert "Nothing leaves this computer" in view["sends"]
+    assert view["limits"]["tests_timeout_s"] == 120 and view["limits"]["output_chars"] == 4_000
+    assert view["not_run"]
+    assert not leaks(root, view) and str(root) not in json.dumps(view)
+    assert lab.runner.calls == []  # and nothing was run
+
+
+# ---- whose it is ----------------------------------------------------------------------------------------------------------------------------
+
+
+def test_another_persons_run_is_a_404_for_every_call(make, root):
+    lab = checking(make, root)
+    mine = lab.checks.start(lab.rid, "none")["id"]
+    other = "f" * 32  # somebody else
+    for call in (
+        lambda: lab.checks.preview(lab.rid, user=other),
+        lambda: lab.checks.start(lab.rid, "none", user=other),
+        lambda: lab.checks.get(lab.rid, mine, user=other),
+        lambda: lab.checks.list(lab.rid, user=other),
+        lambda: lab.checks.delete(lab.rid, mine, user=other),
+    ):
+        with pytest.raises(SessionNotFound):
+            call()
+    assert lab.checks.get(lab.rid, mine)["id"] == mine  # untouched
+
+
+def test_a_check_is_found_only_through_its_own_run_and_a_bad_id_is_a_404(make, root):
+    lab = checking(make, root)
+    mine = lab.checks.start(lab.rid, "none")["id"]
+    for bad in ("0" * 32, "not-an-id", "", "../x"):
+        with pytest.raises(SessionNotFound):
+            lab.checks.get(lab.rid, bad)
+    with pytest.raises(SessionNotFound):
+        lab.checks.get("1" * 32, mine)  # right check, wrong run
+
+
+# ---- the list and delete --------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_list_is_newest_first_and_at_most_ten(make, root):
+    lab = checking(make, root)
+    with lab.env.db.session() as s:
+        for n in range(CHECK_LIST_MAX + 2):
+            s.add(raw_check(lab.rid, id=f"{n:032x}", created_at=f"2026-12-02T00:00:{n:02d}.000+00:00"))
+    listed = lab.checks.list(lab.rid)
+    assert len(listed) == CHECK_LIST_MAX == 10
+    assert listed[0]["id"] == f"{CHECK_LIST_MAX + 1:032x}" and listed[-1]["id"] == f"{2:032x}"
+    assert all(item["result"] is None or "checks" in item["result"] for item in listed)
+
+
+def test_a_finished_check_can_be_deleted_and_a_working_one_cannot(make, root):
+    lab = checking(make, root)
+    done = lab.checks.start(lab.rid, "none")["id"]
+    going = working_check(lab)
+    with pytest.raises(WrongState, match="still going"):
+        lab.checks.delete(lab.rid, going)
+    lab.checks.delete(lab.rid, done)
+    with pytest.raises(SessionNotFound):
+        lab.checks.get(lab.rid, done)
+
+
+# ---- leftover copies ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_sweep_removes_leftover_copies_and_nothing_else(make, root, tmp_path):
+    lab = checking(make, root)
+    work = lab.checks.work_root
+    (work / "left1" / "sub").mkdir(parents=True)
+    (work / "left1" / "sub" / "a.py").write_text("x", encoding="utf-8")
+    (work / "left2").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep", encoding="utf-8")
+    beside = work.parent / "beside.txt"
+    beside.write_text("beside", encoding="utf-8")
+    linked = link_to(outside, work / "jn")
+    assert lab.checks.sweep() >= 2
+    assert not (work / "left1").exists() and not (work / "left2").exists()
+    assert (outside / "keep.txt").read_text(encoding="utf-8") == "keep"  # a link was never followed
+    assert beside.exists()
+    if not linked:
+        pytest.skip("this machine cannot make a folder link or junction (the rest was checked)")
+
+
+def test_sweep_with_nothing_to_sweep_is_zero(make, root):
+    lab = checking(make, root)
+    assert lab.checks.sweep() == 0
+
+
+def test_builder_default_marks_interrupted_checks_and_then_sweeps(tmp_path, monkeypatch):
+    from skillforge.builder.task_checks import TaskChecks
+    from skillforge.db import Database as RealDatabase
+    from skillforge.graph.store import data_dir
+
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    order: list[str] = []
+    real_recover, real_sweep = RealDatabase.recover_interrupted, TaskChecks.sweep
+    monkeypatch.setattr(RealDatabase, "recover_interrupted", lambda self: (order.append("recover"), real_recover(self))[1])
+    monkeypatch.setattr(TaskChecks, "sweep", lambda self: (order.append("sweep"), real_sweep(self))[1])
+    left = data_dir() / "checks" / "leftover"
+    left.mkdir(parents=True)
+    (left / "a.txt").write_text("x", encoding="utf-8")
+    builder = Builder.default(Library(tmp_path / "lib"))
+    try:
+        assert order == ["recover", "sweep"]  # nothing can be working after a restart: first mark it, then clean up
+        assert not left.exists()
+    finally:
+        builder.close()
+
+
+def test_the_builder_has_a_real_sandbox_runner_unless_it_is_given_one(make, root):
+    from skillforge.conductor.checks import SandboxCheckRunner
+
+    env = make(lambda schema, prompt, system: None)
+    assert isinstance(env.builder.check_runner, SandboxCheckRunner)

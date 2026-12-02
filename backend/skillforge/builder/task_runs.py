@@ -20,13 +20,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from ..conductor import TaskPlan
 from ..conductor.actions import MAX_PROPOSALS, Proposal, patch_text
 from ..conductor.runner import ANSWER_MAX, CHANGE, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, change_cap, meters, run_until_pause, verdict
 from ..conductor.suite import allowed_files
-from ..db import LOCAL_USER_ID, Database, TaskRun
+from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
 from ..providers import LLMProvider, ProviderError
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .evals import NOT_RETRYABLE
@@ -215,6 +215,8 @@ class TaskRuns:
             row = self._row(s, rid, user)
             if row.status == "working":
                 raise WrongState("This run is still going. Stop it first, or wait for it to pause or end, then delete it.")
+            if s.execute(select(func.count()).select_from(TaskCheck).where(TaskCheck.run_id == rid, TaskCheck.status == "working")).scalar_one():
+                raise WrongState("A check of this run's change is still going. Wait for it to finish, then delete the run (the check goes with it).")
             s.delete(row)
 
     # ---- what a person can do to a run that waits --------------------------------------------------------------------

@@ -29,6 +29,8 @@ from ..build.pipeline import BuildError, apply_answers, check_description, sandb
 from ..build.requirements import Question
 from ..build.scripts import ScriptRunner
 from ..conductor.checks import CheckRunner, SandboxCheckRunner
+from ..conductor.install import PackageInstaller
+from ..conductor.install_cache import InstallCache
 from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskCheck, TaskRun, now_text
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
@@ -73,7 +75,7 @@ class Builder:
         provider_factory: Callable[[], LLMProvider] = env_provider, runner: JobRunner | None = None,
         sandbox_note: Callable[[], str] = default_sandbox_note, script_runner: ScriptRunner | None = None,
         library_for: Callable[[str], Library] | None = None, model_options: ModelOptions = ModelOptions(), limits: PersonLimits = PersonLimits(),
-        usage_keep_days: int = 0, check_runner: CheckRunner | None = None,
+        usage_keep_days: int = 0, check_runner: CheckRunner | None = None, installer: PackageInstaller | None = None,
     ) -> None:
         self.db = database
         self.library = library  # the owner's library
@@ -84,6 +86,9 @@ class Builder:
         self.sandbox_note = sandbox_note
         self.script_runner = script_runner
         self.check_runner = check_runner or SandboxCheckRunner()  # the sandbox a check of a run's change runs in (slice AU): the real one unless a test hands in a scripted one
+        # The project's packages a check may install first (slice AV): saved in `installs/` beside the builds, in the same data folder, and made through the same sandbox. ONE of them is shared by
+        # every check, because its cache is the thing that is shared (a lock per saved list, a total size bound); a test hands in a scripted one.
+        self.installer = installer or PackageInstaller(InstallCache(self.builds_root.parent / "installs"), self.check_runner)
         # Which model each person's calls use, and whether they may use it now (slice AI). It looks `provider_factory` up when asked, not once, because
         # the server's model can be changed while it runs (a fixed .env is seen at once).
         # Usage rows older than `usage_keep_days` are cleaned at most once a day (0: never; the real server sets it from the environment, see `default`).
@@ -108,6 +113,7 @@ class Builder:
         builder = cls(db, library, data_dir() / "builds", library_for=library_for, model_options=model_options, limits=limits, usage_keep_days=keep)
         builder.retention.run_if_due()  # once at start; after this, at most once a day
         builder.task_checks.sweep()  # a check that was working was just marked failed, so any copy it left is nobody's: remove it
+        builder.installer.sweep()  # and an install it left half made (a private folder in the saved packages, or the files staged for one) is nobody's too
         return builder
 
     def _person_folders(self, user_id: str) -> list[Path]:
@@ -174,7 +180,7 @@ class Builder:
     def task_checks(self) -> TaskChecks:
         """Checks of a run's proposed change (slice AU): the edits are put into a throwaway copy of the project and four checks run on the copy in the Docker sandbox. No model is asked and the
         person's folder is only read. It is off in the hosted version (the routes say so)."""
-        return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks")
+        return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks", self.installer)
 
     @property
     def evals(self) -> EvalRuns:

@@ -95,6 +95,7 @@ class InstallPlan:
     floating: bool
     refused: tuple[str, ...]
     cached: Entry | None
+    has_pytest: bool = False  # `pytest` is among the Python packages listed (a list that was refused, and every Node list, says False): the test command `python-pytest` is offered only then
 
 
 @dataclass(frozen=True)
@@ -148,13 +149,14 @@ class PackageInstaller:
         floating = deps.floating if isinstance(deps, PythonDeps) else False
         scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
         cached = self.cache.find(self._key(kind, spec, deps), floating=floating)
-        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached)
+        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=isinstance(deps, PythonDeps) and deps.has_pytest)
 
     # ---- installing -----------------------------------------------------------------------------------------------------------------------
 
-    def install(self, kind: str, root: Path, folder: str) -> InstallResult:
+    def install(self, kind: str, root: Path, folder: str, *, allow_network: bool = True) -> InstallResult:
         """Install the packages in `folder` unless an entry already holds them; return what the tests are given. A project's problem is a result ("could not run"), never an exception, and
-        nothing is kept after one."""
+        nothing is kept after one. With `allow_network` false a saved entry is still used, but when there is none nothing is made: the container (which has a network) is not started. A check
+        asked for without the confirmation that package names are sent (because the packages were saved then) is run this way, so it can never send them after all if the entry was removed."""
         spec = _kind(kind)
         try:
             deps = self._read(kind, root, folder)
@@ -168,6 +170,11 @@ class PackageInstaller:
             entry = self.cache.find(key, floating=floating)
             if entry is not None:
                 info["from_cache"] = True
+            elif not allow_network:
+                return _could_not_run(
+                    "These packages are no longer saved on this computer, and installing them would send their names and versions to the package registry, which was not confirmed for this check. "
+                    "Ask for the check again and confirm.", info,
+                )
             else:
                 entry = self.cache.make(key, floating=floating, packages=deps.packages, build=lambda out: self._build(spec, deps, out))
         except InstallFailed as exc:

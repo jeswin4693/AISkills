@@ -14,7 +14,7 @@ from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_checks import OK, UT_OK, FakeRunner
 from test_hosted import TOKEN, hosted
 from test_plan_api import root  # noqa: F401  (a pytest fixture: a small repository)
-from test_task_checks import checking, working_check
+from test_task_checks import checking, packages_lab, working_check
 from test_task_runs import Lab, finish
 
 from skillforge.api import create_app
@@ -73,6 +73,53 @@ def test_a_body_with_an_unknown_command_or_field_is_refused_and_nothing_starts(m
 
 def test_the_body_lists_exactly_the_commands_the_checks_know():
     assert set(typing.get_args(StartCheckBody.model_fields["tests"].annotation)) == set(TEST_CHOICES)  # the route's list and the service's list cannot drift apart
+
+
+# ---- slice AV: the folder, the install and the confirmation -------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"tests": "none", "folder": "../x"}, {"tests": "none", "folder": "/abs"}, {"tests": "none", "folder": "a" * 201}, {"tests": "none", "folder": "back end"}, {"tests": "none", "folder": 5},
+        {"tests": "python-unittest", "install": "yes"}, {"tests": "python-unittest", "install": 1}, {"tests": "python-unittest", "install": None},
+        {"tests": "python-unittest", "confirm_packages_sent": "true"}, {"tests": "python-unittest", "confirm_packages_sent": 1}, {"tests": "none", "extra": 1},
+    ],
+)
+def test_the_new_fields_are_checked_by_the_body_before_the_service_is_asked(make, repo, bad):
+    lab = packages_lab(make, repo)
+    c = lab.env.client
+    assert c.post(f"/api/task-runs/{lab.rid}/checks", json=bad).status_code == 422, bad  # a real true or false, a plain folder: nothing is coaxed into one
+    assert c.get(f"/api/task-runs/{lab.rid}/checks").json() == [] and lab.runner.calls == [] and lab.installer.calls == []
+
+
+def test_the_new_fields_default_to_the_project_folder_and_no_install():
+    body = StartCheckBody(tests="none")
+    assert (body.folder, body.install, body.confirm_packages_sent) == ("", False, False)
+    assert StartCheckBody(tests="none", folder="backend\\").folder == "backend"  # written in its one plain form, like the service reads it
+
+
+def test_a_check_with_a_folder_and_an_install_is_previewed_started_and_read_over_http(make, repo):
+    lab = packages_lab(make, repo)
+    c, rid = lab.env.client, lab.rid
+    pre = c.get(f"/api/task-runs/{rid}/checks/preview").json()
+    assert {(t["folder"], t["id"]) for t in pre["tests"]} >= {("backend", "python-pytest"), ("backend", "python-unittest"), ("svc", "python-unittest")}
+    assert all(set(t) == {"id", "folder", "label", "install"} for t in pre["tests"]) and "pypi.org" in pre["sends_packages"] and pre["limits"]["install_timeout_s"] == 300
+    made = c.post(f"/api/task-runs/{rid}/checks", json={"tests": "python-unittest", "folder": "backend", "install": True, "confirm_packages_sent": True})
+    assert made.status_code == 201 and made.json()["request"] == {"folder": "backend", "install": True}
+    assert [k["id"] for k in made.json()["result"]["checks"]] == ["same_files", "packages", "patch_applies", "compiles", "tests"]
+    assert c.get(f"/api/task-runs/{rid}/checks/{made.json()['id']}").json() == made.json()
+    assert lab.installer.calls[0]["allow_network"] is True
+
+
+def test_an_install_without_the_confirmation_is_a_400_in_words_and_sends_nothing(make, repo):
+    lab = packages_lab(make, repo)
+    c, rid = lab.env.client, lab.rid
+    refused = c.post(f"/api/task-runs/{rid}/checks", json={"tests": "python-unittest", "folder": "backend", "install": True})
+    assert refused.status_code == 400 and "confirm" in refused.json()["detail"] and "names and versions" in refused.json()["detail"]
+    none = c.post(f"/api/task-runs/{rid}/checks", json={"tests": "none", "install": True})
+    assert none.status_code == 400 and "Installing packages is for running tests" in none.json()["detail"]
+    assert c.get(f"/api/task-runs/{rid}/checks").json() == [] and lab.installer.calls == [] and lab.runner.calls == []
 
 
 # ---- refusals in words -------------------------------------------------------------------------------------------------------------------------

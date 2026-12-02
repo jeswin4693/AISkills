@@ -10,12 +10,14 @@ import json
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import pytest
 from sqlalchemy import event, inspect, select, update
 from test_accounts_isolation import World
 from test_builder import make  # noqa: F401  (a pytest fixture)
-from test_checks import OK, UT_OK, FakeRunner
+from test_checks import OK, UT_OK, FakeRunner, installed, not_installed
+from test_conductor import SMALL
 from test_erase_person import block, erase, ew  # noqa: F401  (ew is a pytest fixture)
 from test_plan_api import leaks, root  # noqa: F401  (root is a pytest fixture: a small repository)
 from test_runner_actions import link_to
@@ -25,6 +27,8 @@ from skillforge.builder import BadRequest, Builder, SessionNotFound, WrongState
 from skillforge.builder.task_checks import CHECK_LIST_MAX
 from skillforge.conductor import check_copy
 from skillforge.conductor.checks import OUTCOMES, headline
+from skillforge.conductor.install import InstallPlan
+from skillforge.conductor.install_cache import Entry
 from skillforge.db import Database, TaskCheck, TaskRun
 from skillforge.library import Library
 
@@ -197,17 +201,19 @@ def test_erasing_a_person_removes_a_check_of_theirs_even_if_it_sits_on_somebody_
 class Checking(Lab):
     """A finished run of the small repository that proposed one edit to src/util.py, and a builder whose sandbox is the scripted `runner`."""
 
-    def __init__(self, make, root, runner=None, *actions) -> None:
+    def __init__(self, make, root, runner=None, *actions, installer=None) -> None:
         self.runner = runner or FakeRunner()
-        super().__init__(lambda brain: make(brain, check_runner=self.runner), root, *(actions or (edit(), finish("Done."))))
+        self.installer = installer  # a scripted `PackageInstaller` (slice AV), or None for the builder's own (which would need a real sandbox: no test asks it to)
+        extra = {"installer": installer} if installer is not None else {}
+        super().__init__(lambda brain: make(brain, check_runner=self.runner, **extra), root, *(actions or (edit(), finish("Done."))))
         view = self.start()
         assert view["status"] == "done" and view["proposed"] == 1, view
         self.rid: str = view["id"]
         self.checks = self.env.builder.task_checks
 
 
-def checking(make, root, runner=None, *actions) -> Checking:
-    return Checking(make, root, runner, *actions)
+def checking(make, root, runner=None, *actions, installer=None) -> Checking:
+    return Checking(make, root, runner, *actions, installer=installer)
 
 
 def working_check(lab, **over) -> str:
@@ -580,3 +586,252 @@ def test_the_builder_has_a_real_sandbox_runner_unless_it_is_given_one(make, root
 
     env = make(lambda schema, prompt, system: None)
     assert isinstance(env.builder.check_runner, SandboxCheckRunner)
+
+
+# =====================================================================================================================================================
+# Slice AV, task 8: which folder, which packages, and the consent (`TaskChecks.preview` and `start`)
+# =====================================================================================================================================================
+
+FOLDERS = {
+    **SMALL,
+    "backend/requirements.txt": "pytest==8.3.0\n",
+    "backend/tests/test_b.py": "def test_b():\n    pass\n",
+    "svc/requirements.txt": "requests==2.31.0\n",
+    "svc/test_s.py": "def test_s():\n    pass\n",
+}
+SAVED = Entry("k" * 32, Path("/never/shown/entry"), "2026-12-01T10:00:00+00:00", False, 1)
+
+
+def to_install(kind: str = "python", packages: int = 1, *, cached: Entry | None = None, pytest: bool = False, refused: tuple[str, ...] = ()) -> InstallPlan:
+    return InstallPlan(kind, () if refused else ("requirements.txt",), 0 if refused else packages, 0, False, refused, cached, has_pytest=pytest)
+
+
+class ScriptedInstaller:
+    """A `PackageInstaller` that uses no network and no container. `plan` answers from `plans` (a list nobody gave is "there is no requirements file"); `install` answers `result` and
+    records what it was asked, including whether the network was allowed."""
+
+    def __init__(self, plans: dict | None = None, result=None) -> None:
+        self.plans = plans or {}
+        self.result = result or installed()
+        self.planned: list[tuple[str, str]] = []
+        self.calls: list[dict] = []
+
+    def plan(self, kind, root, folder):
+        self.planned.append((kind, folder))
+        return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file in the chosen folder.",))
+
+    def install(self, kind, root, folder="", *, allow_network=True):
+        self.calls.append({"kind": kind, "folder": folder, "allow_network": allow_network, "root_is_the_persons_folder": Path(root).is_dir()})
+        return self.result
+
+    def sweep(self):
+        return 0
+
+
+def packages_lab(make, repo, plans=None, result=None, runner=None):
+    installer = ScriptedInstaller(plans if plans is not None else {("python", "backend"): to_install(pytest=True), ("python", "svc"): to_install(cached=SAVED)}, result)
+    return checking(make, repo(FOLDERS), runner or FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK), installer=installer)
+
+
+def no_check_was_made(lab) -> bool:
+    with lab.env.db.session() as s:
+        return s.execute(select(TaskCheck)).first() is None and lab.runner.calls == [] and lab.installer.calls == []
+
+
+# ---- the preview ----------------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_preview_offers_every_folder_and_says_what_an_install_would_do_without_using_the_network(make, repo):
+    lab = packages_lab(make, repo)
+    asked = len(lab.brain.prompts)
+    view = lab.checks.preview(lab.rid)
+    assert [(t["folder"], t["id"]) for t in view["tests"]] == [("", "python-unittest"), ("backend", "python-pytest"), ("backend", "python-unittest"), ("svc", "python-unittest")]
+    by = {(t["folder"], t["id"]): t for t in view["tests"]}
+    assert by[("backend", "python-unittest")]["install"] == {
+        "kind": "python", "files": ["requirements.txt"], "packages": 1, "install_scripts": 0, "floating": False, "refused": [], "cached": None, "needs_network": True,
+    }
+    assert by[("svc", "python-unittest")]["install"]["cached"] == {"installed_at": "2026-12-01T10:00:00+00:00", "floating": False}  # a saved entry: its date, never its place on disk
+    assert by[("svc", "python-unittest")]["install"]["needs_network"] is False
+    refused = by[("", "python-unittest")]["install"]
+    assert refused["refused"] == ["There is no requirements*.txt file in the chosen folder."] and refused["needs_network"] is False and refused["packages"] == 0
+    assert by[("backend", "python-pytest")]["label"] == "Python pytest (python -m pytest)" and by[("backend", "python-unittest")]["label"].startswith("Python unittest")
+    assert len(lab.brain.prompts) == asked and lab.runner.calls == [] and lab.installer.calls == []  # no model, no sandbox, no install: it only read
+    assert not leaks(lab.root, view) and "never/shown" not in json.dumps(view) and str(lab.root) not in json.dumps(view)
+
+
+def test_pytest_is_offered_only_where_it_is_among_the_packages_and_the_others_say_why(make, repo):
+    lab = packages_lab(make, repo)
+    view = lab.checks.preview(lab.rid)
+    assert {(t["folder"], t["id"]) for t in view["tests"]} >= {("backend", "python-pytest")}
+    assert not any(t["id"] == "python-pytest" and t["folder"] in ("", "svc") for t in view["tests"])
+    reasons = {(n["folder"], n["id"]): n["reason"] for n in view["not_offered"]}
+    assert reasons[("svc", "python-pytest")] == "pytest is not among the project's packages."
+    assert "cannot be read" in reasons[("", "python-pytest")]  # the root has no list at all: nothing can be said about pytest
+
+
+def test_the_preview_says_what_install_sends_and_how_long_it_may_take(make, repo):
+    from skillforge.conductor.checks import TEST_LIMITS
+    from skillforge.sandbox import INSTALL_LIMITS
+
+    lab = packages_lab(make, repo)
+    view = lab.checks.preview(lab.rid)
+    sends = view["sends_packages"]
+    assert "names and versions" in sends and "pypi.org" in sends and "registry.npmjs.org" in sends and "No file contents leave" in sends and "setup code" in sends
+    assert view["limits"]["install_timeout_s"] == INSTALL_LIMITS.timeout_s == 300 and view["limits"]["tests_timeout_s"] == TEST_LIMITS.timeout_s
+    assert "Nothing leaves this computer" in view["sends"] and "unless" in view["sends"]  # still true, and now says when it is not
+
+
+def test_the_not_run_list_no_longer_says_installing_or_pytest_are_missing(make, repo):
+    lab = packages_lab(make, repo)
+    view = lab.checks.preview(lab.rid)
+    text = " ".join(view["not_run"]).lower()
+    assert "installing" not in text and "pytest" not in text and "unittest" not in text
+    assert any("jest" in line for line in view["not_run"]) and any("right" in line for line in view["not_run"])  # what still does not run is still said
+
+
+def test_a_project_with_only_a_root_and_no_lists_offers_what_it_always_did(make, root):
+    lab = checking(make, root, installer=ScriptedInstaller())
+    view = lab.checks.preview(lab.rid)
+    assert [(t["folder"], t["id"]) for t in view["tests"]] == [("", "python-unittest")]
+    assert view["not_offered"] == [{"id": "python-pytest", "folder": "", "label": "Python pytest (python -m pytest)", "reason": "The project's packages cannot be read, so it is not known whether pytest is among them."}]
+
+
+# ---- what start refuses, and makes no row for ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "tests,body,says",
+    [
+        ("node-test", {"folder": "backend"}, "no Node tests"),
+        ("python-unittest", {"folder": "nope"}, "no Python unittest tests"),
+        ("python-unittest", {"folder": "../x"}, "folder"),
+        ("python-unittest", {"folder": "back end"}, "folder"),
+        ("none", {"folder": "backend"}, "folder is for running tests"),
+        ("none", {"install": True}, "Installing packages is for running tests"),
+        ("python-pytest", {"folder": "backend"}, "Install must be ticked"),
+        ("python-pytest", {"folder": "backend", "install": True}, "tick"),  # pytest is listed, but the names have to be confirmed to be sent
+        ("python-pytest", {"folder": "svc", "install": True, "confirm_packages_sent": True}, "pytest is not among"),  # svc has tests but pytest is not in its list
+        ("python-unittest", {"folder": "backend", "install": True}, "confirm"),
+    ],
+)
+def test_a_start_that_is_not_allowed_is_refused_in_words_and_makes_nothing(make, repo, tests, body, says):
+    lab = packages_lab(make, repo)
+    with pytest.raises(BadRequest, match=says):
+        lab.checks.start(lab.rid, tests, **body)
+    assert no_check_was_made(lab)
+
+
+def test_a_list_the_readers_refuse_is_refused_with_its_reasons_before_anything_is_made(make, repo):
+    lab = packages_lab(make, repo, {("python", "backend"): to_install(refused=("requirements.txt line 3: an index option is not allowed", "requirements.txt line 5: a URL is not allowed"))})
+    with pytest.raises(BadRequest) as caught:
+        lab.checks.start(lab.rid, "python-unittest", folder="backend", install=True, confirm_packages_sent=True)
+    assert "cannot be installed" in str(caught.value) and "line 3" in str(caught.value) and "line 5" in str(caught.value)
+    assert no_check_was_made(lab)
+
+
+def test_pytest_that_is_not_among_the_packages_is_refused_even_with_install_ticked(make, repo):
+    lab = packages_lab(make, repo, {("python", "backend"): to_install(pytest=False)})
+    with pytest.raises(BadRequest, match="pytest is not among"):
+        lab.checks.start(lab.rid, "python-pytest", folder="backend", install=True, confirm_packages_sent=True)
+    assert no_check_was_made(lab)
+
+
+def test_a_saved_install_starts_without_confirmation_and_the_network_is_not_allowed(make, repo):
+    lab = packages_lab(make, repo)
+    made = lab.checks.start(lab.rid, "python-unittest", folder="svc", install=True)  # svc's packages are saved: nothing would be sent
+    assert made["status"] == "done"
+    assert lab.installer.calls == [{"kind": "python", "folder": "svc", "allow_network": False, "root_is_the_persons_folder": True}]  # if the entry is gone by the time it runs, it is NOT made
+
+
+def test_a_confirmed_install_may_use_the_network(make, repo):
+    lab = packages_lab(make, repo)
+    lab.checks.start(lab.rid, "python-unittest", folder="backend", install=True, confirm_packages_sent=True)
+    assert lab.installer.calls == [{"kind": "python", "folder": "backend", "allow_network": True, "root_is_the_persons_folder": True}]
+
+
+def test_the_confirmation_is_ignored_when_install_is_not_asked_for(make, repo):
+    lab = packages_lab(make, repo)
+    made = lab.checks.start(lab.rid, "python-unittest", folder="backend", confirm_packages_sent=True)
+    assert made["status"] == "done" and lab.installer.calls == [] and made["request"] == {"folder": "backend", "install": False}
+    assert "packages" not in {c["id"] for c in made["result"]["checks"]}  # nothing was installed, so there is no row for it
+
+
+# ---- a started check ------------------------------------------------------------------------------------------------------------------------
+
+
+def test_a_started_check_runs_in_the_folder_with_the_installed_packages_and_keeps_the_packages_row(make, repo):
+    lab = packages_lab(make, repo)
+    made = lab.checks.start(lab.rid, "python-unittest", folder="backend", install=True, confirm_packages_sent=True)
+    shown = lab.checks.get(lab.rid, made["id"])
+    assert shown["status"] == "done" and [c["id"] for c in shown["result"]["checks"]] == ["same_files", "packages", "patch_applies", "compiles", "tests"]
+    assert shown["result"]["tests"]["packages"]["kind"] == "python" and shown["result"]["tests"]["folder"] == "backend"
+    assert shown["request"] == {"folder": "backend", "install": True}  # still said after it is done
+    extras = [e for e in lab.runner.extras if e]
+    assert extras and all(e["workdir"] == "/skill/backend" and e["env"] == {"PYTHONPATH": "/deps"} and e["mounts"] for e in extras)
+    assert not leaks(lab.root, shown)
+
+
+def test_a_working_check_shows_what_it_was_asked_for(make, repo):
+    lab = packages_lab(make, repo)
+    cid = working_check(lab, tests_choice="python-unittest", result={"request": {"folder": "backend", "install": True, "confirmed": True}})
+    shown = lab.checks.get(lab.rid, cid)
+    assert shown["status"] == "working" and shown["request"] == {"folder": "backend", "install": True} and shown["result"] is None  # the request is not a report
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [{}, {"request": None}, {"request": "x"}, {"request": {"folder": "backend"}}, {"request": {"folder": 5, "install": True, "confirmed": True}}, {"request": {"folder": "../x", "install": True, "confirmed": True}},
+     {"request": {"folder": "", "install": "yes", "confirmed": True}}],
+)
+def test_a_working_row_without_a_usable_request_is_run_as_the_project_folder_with_no_install(make, repo, damaged):
+    lab = packages_lab(make, repo)
+    cid = working_check(lab, tests_choice="python-unittest", result=damaged)
+    assert lab.checks.get(lab.rid, cid)["request"] == {"folder": "", "install": False}
+    lab.checks._execute(cid)
+    shown = lab.checks.get(lab.rid, cid)
+    assert shown["status"] == "done" and lab.installer.calls == [] and "packages" not in shown["result"]["tests"]
+    assert all(e == {} for e in lab.runner.extras)  # exactly as before slice AV
+
+
+def test_a_folder_that_is_no_longer_in_the_project_fails_the_check_in_words(make, repo):
+    lab = packages_lab(make, repo)
+    cid = working_check(lab, tests_choice="python-unittest", result={"request": {"folder": "gone", "install": False, "confirmed": False}})
+    lab.checks._execute(cid)
+    shown = lab.checks.get(lab.rid, cid)
+    assert shown["status"] == "failed" and "gone" in shown["error"] and "not in the project" in shown["error"]
+    assert not lab.checks.work_root.exists() or list(lab.checks.work_root.iterdir()) == []
+
+
+def test_an_install_that_could_not_run_is_a_finished_check_not_a_failed_one(make, repo):
+    lab = packages_lab(make, repo, result=not_installed("The install failed. What it printed: no matching distribution for requests==9"))
+    made = lab.checks.start(lab.rid, "python-unittest", folder="svc", install=True)
+    shown = lab.checks.get(lab.rid, made["id"])
+    assert shown["status"] == "done" and shown["outcome"] in OUTCOMES
+    by = {c["id"]: c for c in shown["result"]["checks"]}
+    assert by["packages"]["status"] == "could_not_run" and "no matching distribution" in by["packages"]["detail"] and by["tests"]["status"] == "could_not_run"
+    assert any(line.startswith("The project's packages:") for line in shown["result"]["did_not_run"])
+
+
+def test_another_persons_run_is_a_404_for_the_new_arguments_too(make, repo):
+    lab = packages_lab(make, repo)
+    with pytest.raises(SessionNotFound):
+        lab.checks.start(lab.rid, "python-unittest", user="f" * 32, folder="backend", install=True, confirm_packages_sent=True)
+    assert no_check_was_made(lab)
+
+
+def test_the_builder_owns_one_installer_over_the_installs_folder_and_sweeps_it_at_start(make, tmp_path, monkeypatch):
+    from skillforge.conductor.install import PackageInstaller
+    from skillforge.graph.store import data_dir
+
+    env = make(lambda schema, prompt, system: None)
+    assert isinstance(env.builder.installer, PackageInstaller) and env.builder.task_checks.installer is env.builder.installer
+    assert env.builder.installer.cache.root == tmp_path / "e0" / "installs"  # beside the builds, like the checks' copies
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    left = data_dir() / "installs" / ("tmp-" + "ab" * 8)  # the shape the cache gives its private folders: nothing else in there is ever removed
+    left.mkdir(parents=True)
+    (left / "a.txt").write_text("x", encoding="utf-8")
+    builder = Builder.default(Library(tmp_path / "lib"))
+    try:
+        assert not left.exists()  # an install an earlier server left half made is nobody's: removed at start
+    finally:
+        builder.close()

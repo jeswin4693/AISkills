@@ -494,15 +494,19 @@ class Installer(Protocol):
     def install(self, kind: str, root: Path, folder: str = "") -> InstallResult: ...
 
 
-def _plain_folder(folder: str) -> str:
-    """The sub-folder of the project the tests start in, in one plain form ("" for the project itself), or `ValueError`. It becomes part of a path inside the sandbox, so each part must be one
-    the sandbox accepts (letters, digits, `_`, `.` and `-`, a dot never first): a name that is anything else is refused here, before anything is copied."""
+class FolderRefused(ValueError):
+    """The folder the tests were to start in is not one they can start in. Its words are about a folder name that was already checked to be plain, so they are safe to show."""
+
+
+def plain_test_folder(folder: str) -> str:
+    """The sub-folder of the project the tests start in, in one plain form ("" for the project itself), or `FolderRefused`. It becomes part of a path inside the sandbox, so each part must be
+    one the sandbox accepts (letters, digits, `_`, `.` and `-`, a dot never first): a name that is anything else is refused here, before anything is copied."""
     try:
         clean = plain_relative(folder, folder=True)
     except Refused as exc:
-        raise ValueError(f"That is not a folder the tests can start in: {exc}") from exc
+        raise FolderRefused(f"That is not a folder the tests can start in: {exc}") from exc
     if any(not SAFE_SEGMENT.match(part) for part in clean.split("/") if part):
-        raise ValueError("That is not a folder the tests can start in: every name in it may hold only letters, digits, '_', '.' and '-', and may not start with a dot.")
+        raise FolderRefused("That is not a folder the tests can start in: every name in it may hold only letters, digits, '_', '.' and '-', and may not start with a dot.")
     return clean
 
 
@@ -532,7 +536,7 @@ def run_checks(
     ordered = sorted(proposals, key=lambda p: p.path)
     if not ordered:
         raise ValueError("There is nothing to check: the run proposed no edit.")
-    clean = _plain_folder(folder)
+    clean = plain_test_folder(folder)
     suite = SUITES.get(tests)
     install = installer if suite is not None else None  # with no tests chosen there is nothing to install for
     copy_root = Path(work)
@@ -543,7 +547,7 @@ def run_checks(
         plan = make_copy(root, copy_root)
         copy = {"files": plan.files, "bytes": plan.bytes, "skipped": dict(plan.skipped)}
         if clean and not (copy_root / clean).is_dir():
-            raise ValueError(f"The folder '{clean}' is not in the project, so the tests cannot start there.")
+            raise FolderRefused(f"The folder '{clean}' is not in the project, so the tests cannot start there.")
         stale = stale_files(copy_root, ordered)
         if stale:
             why = "Not tried: the files changed after the run read them."

@@ -13,9 +13,10 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
 from ..builder.task_runs import MAX_MODEL_CAP, MIN_MODEL_CAP
+from ..conductor.checks import plain_test_folder
 from .builds import get_builder
 from .scope import user_id
 
@@ -58,6 +59,17 @@ class StartCheckBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     tests: Literal["none", "python-unittest", "python-pytest", "node-test"]
+    # Slice AV (docs/install-packages.md). `folder` is where in the project the tests start ("" is the project itself; the service says which folders the project offers). `install` asks for the
+    # project's own packages to be installed first, and `confirm_packages_sent` is the person's tick that their names and versions go to the public registry: both must be a real true or false, so
+    # nothing a client sends as a word or a number is taken for consent.
+    folder: str = Field(default="", max_length=200)
+    install: StrictBool = False
+    confirm_packages_sent: StrictBool = False
+
+    @field_validator("folder")
+    @classmethod
+    def _plain(cls, value: str) -> str:
+        return plain_test_folder(value)  # a name the sandbox would not accept as a place to start is a 422, in one plain form otherwise
 
 
 def _off(request: Request) -> None:
@@ -145,9 +157,12 @@ def task_runs_router() -> APIRouter:
     @r.post("/task-runs/{rid}/checks", status_code=201)
     def start_check(rid: str, body: StartCheckBody, request: Request) -> dict:
         """Check the change on a throwaway copy, in the background: poll the check. Refused (and nothing made) with 400 for no edit, a moved folder, a test command the project has no tests for or
-        a project too large to copy, and with 409 for a run that is still going or a check of it already going. Your folder is only read."""
+        a project too large to copy, and with 409 for a run that is still going or a check of it already going. Your folder is only read. `install` also needs `confirm_packages_sent` unless the
+        packages are already saved: the preview says which."""
         _off(request)
-        return get_builder(request.app).task_checks.start(rid, body.tests, user=user_id(request))
+        return get_builder(request.app).task_checks.start(
+            rid, body.tests, user=user_id(request), folder=body.folder, install=body.install, confirm_packages_sent=body.confirm_packages_sent,
+        )
 
     @r.get("/task-runs/{rid}/checks")
     def list_checks(rid: str, request: Request) -> list[dict]:

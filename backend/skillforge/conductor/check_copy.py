@@ -214,9 +214,3 @@ def offered_tests(root: Path) -> list[TestOffer]:
         if folder in found
     ]
     return sorted(offers, key=lambda o: (o.folder, o.command))[:OFFERS_MAX]
-
-
-def offered_test_commands(root: Path) -> list[str]:
-    """The commands offered for the project folder itself, in the order the page has always listed them. Kept only until the service offers a folder for each (slice AV, task 8)."""
-    here = {o.command for o in offered_tests(root) if o.folder == ""}
-    return [c for c in ("python-unittest", "node-test") if c in here]

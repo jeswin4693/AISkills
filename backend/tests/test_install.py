@@ -234,6 +234,27 @@ def test_a_second_install_of_the_same_list_uses_the_cache(tmp_path: Path):
     assert len(runner.calls) == 2 and third.info["from_cache"] is False and third.mounts != first.mounts
 
 
+def test_without_permission_to_use_the_network_a_missing_entry_is_not_made_and_a_saved_one_is_used(tmp_path: Path):
+    # a check that was asked for without the "send the package names" confirmation (because the packages were saved then) must never reach the network if they are gone by the time it runs
+    installer, runner, cache = maker(tmp_path)
+    project = python_project(tmp_path)
+    refused = installer.install("python", project, "", allow_network=False)
+    assert refused.status == "could_not_run" and runner.calls == []  # the container was never started
+    assert "no longer saved" in refused.detail and "confirm" in refused.detail and refused.mounts == () and refused.env == {}
+    assert refused.info["packages"] == 2 and refused.info["from_cache"] is False  # what would have been installed is still said
+    assert nothing_left(tmp_path, cache)
+    made = installer.install("python", project, "")  # with permission (the default) it is made ...
+    assert made.status == "passed" and len(runner.calls) == 1
+    again = installer.install("python", project, "", allow_network=False)  # ... and then it is used, with no new run
+    assert again.status == "passed" and again.info["from_cache"] is True and len(runner.calls) == 1 and again.mounts == made.mounts
+
+
+def test_a_list_that_cannot_be_read_says_so_even_without_permission_to_use_the_network(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path)
+    result = installer.install("python", tmp_path / "proj", "", allow_network=False)  # no such folder: the reading fails before the network matters
+    assert result.status == "could_not_run" and "cannot be installed" in result.detail and runner.calls == []
+
+
 def test_a_comment_or_a_different_spelling_is_the_same_list(tmp_path: Path):
     installer, runner, _ = maker(tmp_path)
     project = python_project(tmp_path, "Flask==3.0.0\n")
@@ -337,6 +358,14 @@ def test_plan_uses_no_runner_and_says_what_it_found(tmp_path: Path):
     installer.install("python", project, "")
     after = installer.plan("python", project, "")
     assert after.cached is not None and after.cached.packages == 2 and len(runner.calls) == 1  # now it is in the cache; the plan still ran nothing
+
+
+def test_plan_says_whether_pytest_is_among_the_packages(tmp_path: Path):
+    installer, _, _ = maker(tmp_path)
+    assert installer.plan("python", python_project(tmp_path, "flask==3.0.0\npytest==9.2.0\n"), "").has_pytest is True
+    assert installer.plan("python", python_project(tmp_path, "flask==3.0.0\n"), "").has_pytest is False
+    assert installer.plan("python", tmp_path / "nowhere", "").has_pytest is False  # a list that cannot be read says nothing about pytest
+    assert installer.plan("node", node_project(tmp_path), "").has_pytest is False  # pytest is a Python test runner
 
 
 def test_plan_reports_refusals_and_node_install_scripts(tmp_path: Path):

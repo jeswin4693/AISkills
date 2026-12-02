@@ -2,11 +2,14 @@
 
 A run reads a folder on the machine the server runs on, sends the text of the files it reads to that machine's model, and keeps the folder the person gave so a paused run can resume. So it is
 off in the hosted version, like every route that reads a folder. The person's own folder path is never sent back: a run names the folder by its name, and a GitHub link as `owner/repo`.
+
+The same file also holds the routes of a run's **checks** (slice AU, docs/check-the-change.md): the proposed change is put into a throwaway copy of the project and four checks run on the copy in the
+Docker sandbox. They are off in the hosted version for the same reason and act for the person the request names.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -46,6 +49,15 @@ class RevBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     rev: int = Field(ge=0, le=1_000_000)
+
+
+class StartCheckBody(BaseModel):
+    """Starting a check of a run's change (slice AU). Which test command to run, or none; a command the project has no tests for is refused in words by the service. A test pins this list
+    to `conductor.checks.TEST_CHOICES`, so the two cannot drift apart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tests: Literal["none", "python-unittest", "node-test"]
 
 
 def _off(request: Request) -> None:
@@ -118,6 +130,41 @@ def task_runs_router() -> APIRouter:
     def delete(rid: str, request: Request) -> dict:
         _off(request)
         get_builder(request.app).task_runs.delete(rid, user=user_id(request))
+        return {"deleted": True}
+
+    # ---- checks of a run's proposed change (slice AU) -----------------------------------------------------------------
+    # The static path is registered before /checks/{cid}, or "preview" would be read as a check id.
+
+    @r.get("/task-runs/{rid}/checks/preview")
+    def check_preview(rid: str, request: Request) -> dict:
+        """What a check of this run's change would do: the files, what the copy would hold, which test commands the project offers, whether the sandbox is there. No model is asked; 400 when the
+        run proposed no edit or the folder moved."""
+        _off(request)
+        return get_builder(request.app).task_checks.preview(rid, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/checks", status_code=201)
+    def start_check(rid: str, body: StartCheckBody, request: Request) -> dict:
+        """Check the change on a throwaway copy, in the background: poll the check. Refused (and nothing made) with 400 for no edit, a moved folder, a test command the project has no tests for or
+        a project too large to copy, and with 409 for a run that is still going or a check of it already going. Your folder is only read."""
+        _off(request)
+        return get_builder(request.app).task_checks.start(rid, body.tests, user=user_id(request))
+
+    @r.get("/task-runs/{rid}/checks")
+    def list_checks(rid: str, request: Request) -> list[dict]:
+        """This run's checks, newest first, at most ten."""
+        _off(request)
+        return get_builder(request.app).task_checks.list(rid, user=user_id(request))
+
+    @r.get("/task-runs/{rid}/checks/{cid}")
+    def get_check(rid: str, cid: str, request: Request) -> dict:
+        _off(request)
+        return get_builder(request.app).task_checks.get(rid, cid, user=user_id(request))
+
+    @r.delete("/task-runs/{rid}/checks/{cid}")
+    def delete_check(rid: str, cid: str, request: Request) -> dict:
+        """Delete a finished check. 409 while it is still going."""
+        _off(request)
+        get_builder(request.app).task_checks.delete(rid, cid, user=user_id(request))
         return {"deleted": True}
 
     return r

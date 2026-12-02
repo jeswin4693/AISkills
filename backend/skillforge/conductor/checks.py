@@ -7,6 +7,9 @@ Four checks, in this order, each reported as passed, failed or could not run (wi
 3. **compiles**: each changed Python and JavaScript file passes a syntax check in the sandbox;
 4. **tests, before and after**: a test command from a fixed list is run on the unchanged copy and on the changed one, in the sandbox, and the two are compared.
 
+Since slice AV (docs/install-packages.md) a fifth row can sit between the first and the second: **the project's packages**, installed by `conductor/install.py` from the project's own lists, with
+no setup code run, and given to the tests read-only. It is a precondition like the first row, never a finding: a run in which only the install worked is still "not run".
+
 Code decides every verdict. "Could not run" is never counted as a pass; the check of the files being unchanged is a precondition and never counts as finding nothing; the sentence for each outcome
 never says the change works, is safe or is right. The person's folder is only read, the sandbox's isolation flags are not touched (`sandbox/docker.py` builds the command), and the copy is removed
 in a `finally`.
@@ -22,17 +25,21 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ..library.remove import remove_tree
 from ..sandbox import DockerRunner, ImageNotPulled, InstallRun, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable, Watch, probe_sandbox, run_install
-from ..sandbox.docker import bounded_run
+from ..sandbox.docker import SAFE_SEGMENT, bounded_run
 from ..sandbox.images import RUNNERS
-from .actions import Proposal, patch_text
+from .actions import Proposal, Refused, patch_text, plain_relative
 from .check_copy import make_copy, stale_files, write_proposals
-from .check_parse import SuiteResult, clean_output, parse_tap, parse_unittest
+from .check_parse import SuiteResult, clean_output, parse_pytest, parse_tap, parse_unittest
+from .deps import edits_dependencies
+
+if TYPE_CHECKING:
+    from .install import InstallResult
 
 log = logging.getLogger(__name__)
 
@@ -42,11 +49,12 @@ OUTCOMES = (STALE, PATCH_FAILS, SYNTAX_ERRORS, TESTS_REGRESSED, NOTHING_FOUND, N
 
 TITLES = {
     "same_files": "The files are still as the run read them",
+    "packages": "The project's packages",
     "patch_applies": "The patch applies cleanly (git apply --check)",
     "compiles": "The changed files compile",
     "tests": "Tests, before and after the change",
 }
-FINDING_CHECKS = ("patch_applies", "compiles", "tests")  # the checks whose passing counts as "nothing found" (the first one is a precondition, not a finding)
+FINDING_CHECKS = ("patch_applies", "compiles", "tests")  # the checks whose passing counts as "nothing found" (the first one, and the packages, are preconditions, not findings)
 
 TEST_LIMITS = Limits(timeout_s=120, memory="512m")  # tests are heavier than a script; the safety is in the flags, which are not changed
 COMPILE_LIMITS = Limits()
@@ -65,15 +73,22 @@ class SuiteCommand:
     argv: tuple[str, ...]
     parse: Callable[[str], SuiteResult]
     no_tests: str  # what to say when it finds nothing to run
+    kind: str  # which packages it needs installed: "python" or "node"
 
 
 SUITES: dict[str, SuiteCommand] = {
     "python-unittest": SuiteCommand(
         "python-unittest", "Python unittest (python -m unittest discover)", PY_IMAGE, ("python", "-m", "unittest", "discover"), parse_unittest,
-        "unittest found no tests. It finds only unittest-style tests in importable folders; tests written for pytest need pytest, which is not in the sandbox.",
+        "unittest found no tests. It finds only unittest-style tests in importable folders; tests written for pytest need pytest, which has to be among the project's own packages.", "python",
+    ),
+    # No cache folder (the copy is read-only), no colour, failures and errors listed by name at the end, and none of the project's own options: an option for a plugin that is not installed
+    # would stop the whole run, and a project's `addopts` is text a project chose.
+    "python-pytest": SuiteCommand(
+        "python-pytest", "Python pytest (python -m pytest)", PY_IMAGE, ("python", "-m", "pytest", "-p", "no:cacheprovider", "--color=no", "-rfE", "-o", "addopts="), parse_pytest,
+        "pytest found no tests.", "python",
     ),
     "node-test": SuiteCommand(
-        "node-test", "Node's test runner (node --test)", NODE_IMAGE, ("node", "--test", "--test-reporter=tap"), parse_tap, "Node's test runner found no tests.",
+        "node-test", "Node's test runner (node --test)", NODE_IMAGE, ("node", "--test", "--test-reporter=tap"), parse_tap, "Node's test runner found no tests.", "node",
     ),
 }
 TEST_CHOICES = ("none", *SUITES)
@@ -326,22 +341,39 @@ class _Ran:
         }
 
 
-def _run_suite(runner: CheckRunner, suite: SuiteCommand, folder: Path) -> tuple[_Ran | None, str]:
+@dataclass(frozen=True)
+class _Where:
+    """What the test command is given beyond the copy (slice AV): the installed packages (read-only folders and the variables that point at them) and the folder it starts in. All empty means the
+    call is made exactly as it was before there was an install, and `_Deadline` then passes none of them on."""
+
+    mounts: tuple[Mount, ...] = ()
+    env: Mapping[str, str] = field(default_factory=dict)
+    workdir: str = ""
+
+
+def _run_suite(runner: CheckRunner, suite: SuiteCommand, folder: Path, where: _Where | None = None) -> tuple[_Ran | None, str]:
     """One run of the test command: what it said, or why it could not be asked."""
+    where = where or _Where()
     try:
-        result = runner(suite.image, folder, list(suite.argv), TEST_LIMITS)
+        result = runner(suite.image, folder, list(suite.argv), TEST_LIMITS, mounts=where.mounts, env=where.env, workdir=where.workdir)
     except SandboxUnavailable as exc:
         return None, str(exc)
     text = f"{result.stdout}\n{result.stderr}"  # unittest writes to standard error and node to standard output
     return _Ran(result.exit_code, result.timed_out, result.truncated, suite.parse(text), clean_output(text)), ""
 
 
-def _baseline_problem(run: _Ran, suite: SuiteCommand) -> str:
-    """Why the run on the UNCHANGED copy cannot be compared with anything ("" when it can). A project whose packages are missing must never look like one whose tests failed."""
+def _baseline_problem(run: _Ran, suite: SuiteCommand, installed: bool = False) -> str:
+    """Why the run on the UNCHANGED copy cannot be compared with anything ("" when it can). A project whose packages are missing must never look like one whose tests failed. `installed` says the
+    project's own packages were installed first, so the reasons a module can still be missing are named (none of them is guessed to be the one)."""
     if run.timed_out:
         return f"The tests ran out of time ({TEST_LIMITS.timeout_s} seconds) before the change."
     if run.suite.missing_module and run.exit_code != 0:  # a run that passed imported everything it needed, whatever it printed
-        return f"The tests need a package that is not installed in the sandbox ({run.suite.missing_module}). Installing a project's packages is not built yet."
+        if installed:
+            return (
+                f"The tests need a package that is not there ({run.suite.missing_module}), even after the project's own list was installed. The usual reasons: it comes from a private package index, "
+                "it needs compiling or another setup step, which this install does not run, or the project does not list it."
+            )
+        return f"The tests need a package that is not installed in the sandbox ({run.suite.missing_module}). This check was run without installing the project's packages."
     if run.suite.no_tests:
         return suite.no_tests
     if run.exit_code != 0 and not run.suite.parsed:
@@ -355,13 +387,15 @@ def _info(suite: SuiteCommand | None, before: _Ran | None = None, after: _Ran | 
     }
 
 
-def _tests_check(runner: CheckRunner, suite: SuiteCommand | None, copy_root: Path, before: _Ran | None, blocked: str) -> tuple[CheckResult, dict[str, Any]]:
+def _tests_check(
+    runner: CheckRunner, suite: SuiteCommand | None, copy_root: Path, before: _Ran | None, blocked: str, where: _Where | None = None, installed: bool = False,
+) -> tuple[CheckResult, dict[str, Any]]:
     title = TITLES["tests"]
     if suite is None:
         return CheckResult("tests", title, COULD_NOT_RUN, "You chose not to run tests."), _info(None)
     if before is None or blocked:
         return CheckResult("tests", title, COULD_NOT_RUN, blocked, before.output if before else ""), _info(suite, before)
-    after, reason = _run_suite(runner, suite, copy_root)
+    after, reason = _run_suite(runner, suite, copy_root, where)
     if after is None:
         return CheckResult("tests", title, COULD_NOT_RUN, reason, before.output), _info(suite, before)
 
@@ -377,10 +411,13 @@ def _tests_check(runner: CheckRunner, suite: SuiteCommand | None, copy_root: Pat
     if after.suite.missing_module:
         # The run before the change had everything the tests need (a run that could not import something was stopped above), so a module they cannot import NOW is the change's doing: a typo or a
         # missed rename, which is the likely mistake, or a new dependency the sandbox does not have. Calling it "could not run" let a plain break come out as "nothing found". Both are said.
+        if installed:
+            second = "it adds a dependency that is not among the packages installed from the project's own list."
+        else:
+            second = "it adds a dependency the sandbox does not have (this check ran without installing the project's packages)."
         return result(
             FAILED,
-            f"After the change the tests cannot import '{after.suite.missing_module}', which they did not need before. Either the change imports something that does not exist, or it adds a dependency "
-            "the sandbox does not have (installing a project's packages is not built yet).",
+            f"After the change the tests cannot import '{after.suite.missing_module}', which they did not need before. Either the change imports something that does not exist, or {second}",
             (), "import",
         )
     if after.suite.parsed and after.suite.names_complete and not after.truncated and after.suite.failed:
@@ -450,39 +487,95 @@ class _Deadline:
         return self._runner.status()
 
 
+class Installer(Protocol):
+    """What a check needs to get the project's packages (`conductor/install.py::PackageInstaller`): read the project's own lists from `root` (the person's folder, so the bytes read are the bytes
+    installed) and say what the tests are to be given. It never raises for a problem of the project's: that is a `could_not_run` result with the reason."""
+
+    def install(self, kind: str, root: Path, folder: str = "") -> InstallResult: ...
+
+
+def _plain_folder(folder: str) -> str:
+    """The sub-folder of the project the tests start in, in one plain form ("" for the project itself), or `ValueError`. It becomes part of a path inside the sandbox, so each part must be one
+    the sandbox accepts (letters, digits, `_`, `.` and `-`, a dot never first): a name that is anything else is refused here, before anything is copied."""
+    try:
+        clean = plain_relative(folder, folder=True)
+    except Refused as exc:
+        raise ValueError(f"That is not a folder the tests can start in: {exc}") from exc
+    if any(not SAFE_SEGMENT.match(part) for part in clean.split("/") if part):
+        raise ValueError("That is not a folder the tests can start in: every name in it may hold only letters, digits, '_', '.' and '-', and may not start with a dot.")
+    return clean
+
+
+def _dependency_edit_problem(proposals: Sequence[Proposal]) -> str:
+    """"" or the sentence for a change that edits a file deciding what gets installed. The packages were installed from those files as they are now, so tests run after the change would show how the
+    OLD packages behave, which says nothing about the new list either way (a package it adds is missing, one it drops is still there)."""
+    edited = edits_dependencies(p.path for p in proposals)
+    if not edited:
+        return ""
+    return (
+        f"This change edits {_names(edited)}, which decide what gets installed. The packages were installed from those files as they are now, so the tests were not run after the change: they would "
+        "only show how the old packages behave. The run before the change is shown."
+    )
+
+
 def run_checks(
-    root: Path, proposals: Sequence[Proposal], tests: str, runner: CheckRunner, work: Path, *, deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic,
+    root: Path, proposals: Sequence[Proposal], tests: str, runner: CheckRunner, work: Path, *, folder: str = "", installer: Installer | None = None,
+    deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic,
 ) -> CheckReport:
-    """Make the copy in `work` (which must not exist), run the four checks and return what they found. The copy is removed whatever happens. A project too large to copy raises `CheckRefused`;
-    a problem of the project's (a missing package, a failing test) is a result, never an exception. No sandbox call starts after `deadline_s` seconds."""
+    """Make the copy in `work` (which must not exist), run the checks and return what they found. The copy is removed whatever happens. A project too large to copy raises `CheckRefused`;
+    a problem of the project's (a missing package, a failing test) is a result, never an exception. No sandbox call starts after `deadline_s` seconds.
+
+    `folder` is the sub-folder of the project the tests start in ("" for the project itself); it must be a plain one and must exist in the copy, else `ValueError`. With an `installer` (and a test
+    command chosen) the project's packages are installed after the files are found unchanged and given to the tests; without one nothing is installed, as before slice AV."""
     if tests not in TEST_CHOICES:
         raise ValueError(f"Unknown test command: {tests!r}")
     ordered = sorted(proposals, key=lambda p: p.path)
     if not ordered:
         raise ValueError("There is nothing to check: the run proposed no edit.")
+    clean = _plain_folder(folder)
     suite = SUITES.get(tests)
+    install = installer if suite is not None else None  # with no tests chosen there is nothing to install for
     copy_root = Path(work)
     runner = _Deadline(runner, deadline_s, clock)
+    extra: dict[str, Any] = {"folder": clean} if clean or installer is not None else {}  # what the report says beyond what it said before slice AV
+    where = _Where(workdir=f"/skill/{clean}" if clean else "")
     try:
         plan = make_copy(root, copy_root)
         copy = {"files": plan.files, "bytes": plan.bytes, "skipped": dict(plan.skipped)}
+        if clean and not (copy_root / clean).is_dir():
+            raise ValueError(f"The folder '{clean}' is not in the project, so the tests cannot start there.")
         stale = stale_files(copy_root, ordered)
         if stale:
-            results = [_same_files(stale), *_not_tried("Not tried: the files changed after the run read them.")]
-            return _report(results, _info(suite), copy)
+            why = "Not tried: the files changed after the run read them."
+            results = [_same_files(stale), *([CheckResult("packages", TITLES["packages"], COULD_NOT_RUN, why)] if install else []), *_not_tried(why)]
+            return _report(results, {**_info(suite), **extra}, copy)
         results = [_same_files(())]
+        not_installed = ""
+        if install is not None and suite is not None:
+            got = install.install(suite.kind, root, clean)  # read from the person's folder, never from the copy
+            results.append(CheckResult("packages", TITLES["packages"], got.status, got.detail))
+            extra["packages"] = got.info
+            if got.status == PASSED:
+                where = _Where(tuple(got.mounts), dict(got.env), where.workdir)
+            else:
+                not_installed = got.detail
         results.append(_patch_check(copy_root, ordered))
         before: _Ran | None = None
         blocked = ""
         if suite is not None:
-            before, blocked = _run_suite(runner, suite, copy_root)  # on the copy as it is, before any proposal is written
-            if before is not None:
-                blocked = _baseline_problem(before, suite)
+            if not_installed:
+                blocked = f"The tests were not run, because the packages could not be installed: {not_installed}"  # tests that need packages are not run without them
+            else:
+                before, blocked = _run_suite(runner, suite, copy_root, where)  # on the copy as it is, before any proposal is written
+                if before is not None:
+                    blocked = _baseline_problem(before, suite, install is not None)
+                    if not blocked and install is not None:
+                        blocked = _dependency_edit_problem(ordered)
         write_proposals(copy_root, ordered)
         results.append(_compile_check(runner, copy_root, ordered))
-        tests_result, info = _tests_check(runner, suite, copy_root, before, blocked)
+        tests_result, info = _tests_check(runner, suite, copy_root, before, blocked, where, install is not None)
         results.append(tests_result)
-        return _report(results, info, copy)
+        return _report(results, {**info, **extra}, copy)
     finally:
         _remove(copy_root)
 

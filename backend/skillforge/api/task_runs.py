@@ -57,7 +57,7 @@ class StartCheckBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tests: Literal["none", "python-unittest", "node-test"]
+    tests: Literal["none", "python-unittest", "python-pytest", "node-test"]
 
 
 def _off(request: Request) -> None:

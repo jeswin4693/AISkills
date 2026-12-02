@@ -52,7 +52,7 @@ NOT_RUN = (
     "Linting, type checking, builds and security scans.",
     "Whether the change is right: a check finds the problems it can see, and a change can pass every check and still be wrong.",
 )
-_NOUN = {"python-unittest": "Python unittest", "node-test": "Node"}  # what to call the tests of a command that the project does not have
+_NOUN = {"python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node"}  # what to call the tests of a command that the project does not have
 
 
 def check_view(row: TaskCheck) -> dict[str, Any]:

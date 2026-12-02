@@ -21,15 +21,19 @@ from skillforge.conductor.check_copy import CheckRefused
 from skillforge.conductor.checks import (
     COULD_NOT_RUN,
     FAILED,
+    FINDING_CHECKS,
     OUTCOMES,
     PASSED,
+    SUITES,
+    TEST_CHOICES,
     SandboxCheckRunner,
     CheckResult,
     headline,
     run_checks,
     verdict_of,
 )
-from skillforge.sandbox import ImageNotPulled, Limits, RunResult, SandboxStatus, SandboxUnavailable
+from skillforge.conductor.install import InstallResult
+from skillforge.sandbox import ImageNotPulled, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable
 from skillforge.sandbox.docker import bounded_run
 
 OK = RunResult(0, "", "", False, False)
@@ -49,22 +53,55 @@ class FakeRunner:
     def __init__(self, respond=None) -> None:
         self.respond = respond or (lambda image, folder, argv, limits: OK)
         self.calls: list[tuple[str, tuple[str, ...], Limits]] = []
+        self.extras: list[dict] = []  # what each call was given beyond the four (slice AV: mounts, env, workdir), in the same order as `calls`
 
     def status(self) -> tuple[bool, str]:
         return True, "fake"
 
-    def __call__(self, image, folder, argv, limits):
+    def __call__(self, image, folder, argv, limits, **extra):
         self.calls.append((image, tuple(argv), limits))
+        self.extras.append(dict(extra))
         out = self.respond(image, folder, argv, limits)
         if isinstance(out, Exception):
             raise out
         return out
 
     def test_calls(self):
-        return [c for c in self.calls if "unittest" in c[1] or "--test" in c[1]]
+        return [c for c in self.calls if "unittest" in c[1] or "--test" in c[1] or "pytest" in c[1]]
+
+    def test_extras(self):
+        return [e for c, e in zip(self.calls, self.extras) if "unittest" in c[1] or "--test" in c[1] or "pytest" in c[1]]
 
     def compile_calls(self):
         return [c for c in self.calls if "-c" in c[1] or "--check" in c[1]]
+
+    def compile_extras(self):
+        return [e for c, e in zip(self.calls, self.extras) if "-c" in c[1] or "--check" in c[1]]
+
+
+class FakeInstaller:
+    """A scripted `PackageInstaller`: `install(kind, root, folder)` answers `result` and records what it was asked."""
+
+    def __init__(self, result: InstallResult | None = None) -> None:
+        self.result = result or installed()
+        self.calls: list[tuple[str, Path, str]] = []
+
+    def install(self, kind, root, folder=""):
+        self.calls.append((kind, root, folder))
+        return self.result
+
+
+def installed(*, kind: str = "python", from_cache: bool = False, packages: int = 3) -> InstallResult:
+    if kind == "python":
+        mounts, env = (Mount(Path("/cache/entry/site"), "/deps"),), {"PYTHONPATH": "/deps"}
+    else:
+        mounts, env = (Mount(Path("/cache/entry/node_modules"), "/node_modules"),), {}
+    info = {"kind": kind, "packages": packages, "floating": False, "install_scripts": [], "files": ["requirements.txt"], "from_cache": from_cache}
+    return InstallResult(PASSED, f"Installed {packages} packages, wheels only, so no setup code ran.", mounts, env, info)
+
+
+def not_installed(why: str = "The install failed. What it printed: no matching distribution") -> InstallResult:
+    return InstallResult(COULD_NOT_RUN, why, (), {}, {"kind": "python", "packages": 0, "floating": False, "install_scripts": [], "files": [], "from_cache": False})
 
 
 def project(tmp_path: Path, files: Mapping[str, str | bytes]) -> Path:
@@ -698,3 +735,253 @@ def test_no_sandbox_call_starts_after_the_checks_overall_time_is_used_up(tmp_pat
 
 def test_the_check_runner_reads_a_runs_output_through_the_bounded_reader_by_default():
     assert SandboxCheckRunner(probe=ready)._execute is bounded_run
+
+
+# ---- slice AV: the packages step, pytest, and the folder the tests run from -------------------------------------------------------------------
+
+LAYOUT = {
+    "backend/src/util.py": "def add(a, b):\n    return a + b\n",
+    "backend/tests/test_util.py": "import unittest\n",
+    "backend/requirements.txt": "left-pad==1.3.0\n",
+    "package.json": "{}\n",
+    "pyproject.toml": "[project]\n",
+}
+LAYOUT_EDIT = {"backend/src/util.py": "def add(a, b):\n    return a - b\n"}
+PYTEST_PASS = RunResult(0, (Path(__file__).parent / "fixtures" / "pytest" / "pass.txt").read_text(encoding="utf-8"), "", False, False)
+PYTEST_FAIL = RunResult(1, (Path(__file__).parent / "fixtures" / "pytest" / "fail.txt").read_text(encoding="utf-8"), "", False, False)
+
+
+def answer_tests(*answers: RunResult):
+    """A runner whose test command (any suite) answers these in order and whose other calls (compiling) answer OK."""
+    results = iter(answers)
+    return FakeRunner(lambda i, f, argv, l: next(results) if ("unittest" in argv or "--test" in argv or "pytest" in argv) else OK)
+
+
+def test_the_packages_row_follows_same_files_and_is_not_a_finding(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller(installed(from_cache=True, packages=4))
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", answer_tests(UT_OK, UT_OK), tmp_path / "work", folder="backend", installer=installer)
+    assert [c.id for c in report.checks] == ["same_files", "packages", "patch_applies", "compiles", "tests"]
+    row = by_id(report)["packages"]
+    assert row.status == PASSED and row.detail == installer.result.detail and row.title == "The project's packages"
+    assert "packages" not in FINDING_CHECKS  # installing is not a finding: it can never make a change look checked, or worse
+    assert verdict_of([CheckResult("same_files", "t", PASSED), CheckResult("packages", "t", PASSED)]) == "not_run"
+
+
+def test_a_run_in_which_only_the_install_worked_is_still_not_run(tmp_path, monkeypatch):
+    root = project(tmp_path, LAYOUT)
+    monkeypatch.setattr(checks, "_find_git", lambda: None)
+    runner = FakeRunner(lambda *a: SandboxUnavailable("Not run. There is no sandbox."))
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend", installer=FakeInstaller())
+    assert by_id(report)["packages"].status == PASSED
+    assert report.outcome == "not_run"
+
+
+def test_without_an_installer_there_is_no_packages_row_and_the_report_has_the_same_keys_as_before(tmp_path):
+    root = project(tmp_path, BASE)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK), tmp_path / "work")
+    assert [c.id for c in report.checks] == ["same_files", "patch_applies", "compiles", "tests"]
+    assert set(report.tests) == {"command", "before", "after", "newly_failing", "compared_by"}
+
+
+def test_the_install_reads_the_persons_folder_and_runs_once_after_same_files_passed(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller()
+    run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", answer_tests(UT_OK, UT_OK), tmp_path / "work", folder="backend", installer=installer)
+    assert installer.calls == [("python", root, "backend")]  # the bytes read from the person's own folder are the bytes installed
+
+
+def test_node_tests_ask_for_a_node_install(tmp_path):
+    root = project(tmp_path, {**LAYOUT, "a.js": "let a = 1;\n"})
+    installer = FakeInstaller(installed(kind="node"))
+    tap = RunResult(0, "TAP version 13\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n", "", False, False)
+    run_checks(root, propose(root, {"a.js": "let a = 2;\n"}), "node-test", answer_tests(tap, tap), tmp_path / "work", installer=installer)
+    assert installer.calls == [("node", root, "")]
+
+
+def test_a_stale_file_installs_nothing_and_says_so(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    proposals = propose(root, LAYOUT_EDIT)
+    (root / "backend/src/util.py").write_bytes(b"changed\n")
+    installer = FakeInstaller()
+    report = run_checks(root, proposals, "python-unittest", FakeRunner(), tmp_path / "work", folder="backend", installer=installer)
+    assert report.outcome == "stale" and installer.calls == []
+    assert by_id(report)["packages"].status == COULD_NOT_RUN  # every row is always there
+
+
+def test_choosing_no_tests_installs_nothing_and_has_no_packages_row(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller()
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "none", FakeRunner(), tmp_path / "work", folder="backend", installer=installer)
+    assert installer.calls == [] and "packages" not in by_id(report)  # nothing needs them
+
+
+def test_an_install_that_could_not_run_means_the_tests_could_not_run_and_no_test_command_is_called(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller(not_installed("The install failed. What it printed: no matching distribution for left-pad==9"))
+    runner = answer_tests(UT_OK, UT_OK)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend", installer=installer)
+    row, tests = by_id(report)["packages"], by_id(report)["tests"]
+    assert row.status == COULD_NOT_RUN and "no matching distribution" in row.detail
+    assert tests.status == COULD_NOT_RUN and "the packages could not be installed" in tests.detail and "no matching distribution" in tests.detail
+    assert runner.test_calls() == []  # tests that need packages are not run without them: that would only show a missing module
+    assert report.tests["before"] is None and report.tests["after"] is None
+    assert report.tests["packages"]["packages"] == 0  # what the installer said is kept
+    assert any("The project's packages" in line for line in report.did_not_run)
+
+
+def test_the_tests_are_run_with_the_installers_mounts_env_and_the_folder_they_start_in(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller()
+    runner = answer_tests(UT_OK, UT_OK)
+    run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend", installer=installer)
+    extras = runner.test_extras()
+    assert len(extras) == 2  # before and after the change
+    for extra in extras:
+        assert extra == {"mounts": installer.result.mounts, "env": {"PYTHONPATH": "/deps"}, "workdir": "/skill/backend"}
+    assert runner.compile_extras() == [{}]  # compiling needs no packages and starts where it always did
+
+
+def test_a_node_install_gives_a_mount_and_no_env(tmp_path):
+    root = project(tmp_path, {"a.js": "let a = 1;\n"})
+    installer = FakeInstaller(installed(kind="node"))
+    tap = RunResult(0, "TAP version 13\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n", "", False, False)
+    runner = answer_tests(tap, tap)
+    run_checks(root, propose(root, {"a.js": "let a = 2;\n"}), "node-test", runner, tmp_path / "work", installer=installer)
+    assert runner.test_extras() == [{"mounts": installer.result.mounts}] * 2
+
+
+def test_with_no_installer_and_no_folder_every_call_is_exactly_as_before(tmp_path):
+    root = project(tmp_path, BASE)
+    runner = FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK)
+    run_checks(root, propose(root, EDIT), "python-unittest", runner, tmp_path / "work")
+    assert runner.extras and all(extra == {} for extra in runner.extras)
+
+
+def test_a_folder_without_an_installer_still_sets_where_the_tests_start(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    runner = answer_tests(UT_OK, UT_OK)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend")
+    assert runner.test_extras() == [{"workdir": "/skill/backend"}] * 2
+    assert report.tests["folder"] == "backend" and "packages" not in report.tests
+
+
+def test_the_report_carries_what_was_installed_and_the_folder(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller(installed(from_cache=True))
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", answer_tests(UT_OK, UT_OK), tmp_path / "work", folder="backend", installer=installer)
+    assert report.tests["packages"] == installer.result.info and report.tests["folder"] == "backend"
+
+
+@pytest.mark.parametrize("path", ["backend/requirements.txt", "package.json", "pyproject.toml"])
+def test_change_that_edits_a_dependency_file(tmp_path, path):
+    # the packages were installed from the files AS THEY ARE; a change to them would be tested against the old packages, which proves nothing either way
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller()
+    runner = answer_tests(UT_OK, unittest_run("tests.test_util.T.test_a"))  # an "after" run that would fail, were it ever asked
+    edits = {**LAYOUT_EDIT, path: "something-else==2.0\n"}
+    report = run_checks(root, propose(root, edits), "python-unittest", runner, tmp_path / "work", folder="backend", installer=installer)
+    tests = by_id(report)["tests"]
+    assert tests.status == COULD_NOT_RUN and path in tests.detail
+    assert len(runner.test_calls()) == 1  # the run before the change still happened
+    assert report.tests["before"] is not None and report.tests["after"] is None
+    assert report.outcome != "tests_regressed"
+
+
+def test_a_dependency_file_edit_without_an_installer_changes_nothing(tmp_path):
+    # no installer: nothing was installed from those files, so the rule that protects an install does not apply
+    root = project(tmp_path, LAYOUT)
+    report = run_checks(root, propose(root, {**LAYOUT_EDIT, "backend/requirements.txt": "x==2\n"}), "python-unittest", answer_tests(UT_OK, UT_OK), tmp_path / "work", folder="backend")
+    assert by_id(report)["tests"].status == PASSED
+
+
+def test_a_missing_module_before_the_change_names_the_likely_reasons_when_packages_were_installed(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    missing = RunResult(1, "", "ModuleNotFoundError: No module named 'requests'\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n", False, False)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", answer_tests(missing), tmp_path / "work", folder="backend", installer=FakeInstaller())
+    detail = by_id(report)["tests"].detail
+    assert "requests" in detail and "not built yet" not in detail
+    assert "private" in detail and "compil" in detail and "does not list" in detail  # three honest reasons: none of them is guessed to be THE one
+
+
+def test_a_missing_module_without_an_installer_no_longer_says_installing_is_not_built(tmp_path):
+    root = project(tmp_path, BASE)
+    missing = RunResult(1, "", "ModuleNotFoundError: No module named 'requests'\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n", False, False)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", answer_tests(missing), tmp_path / "work")
+    detail = by_id(report)["tests"].detail
+    assert "requests" in detail and "not built yet" not in detail and "without installing" in detail
+
+
+def test_a_module_only_the_change_cannot_import_says_it_is_not_among_the_installed_packages(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    needs = RunResult(1, "", "ModuleNotFoundError: No module named 'helperz'\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n", False, False)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", answer_tests(UT_OK, needs), tmp_path / "work", folder="backend", installer=FakeInstaller())
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and "helperz" in t.detail and "does not exist" in t.detail and "not built yet" not in t.detail
+    assert "installed" in t.detail and "dependency" in t.detail.lower()
+
+
+# ---- pytest -----------------------------------------------------------------------------------------------------------------------------------
+
+
+def test_pytest_is_a_choice_of_the_python_kind_with_a_fixed_command():
+    assert "python-pytest" in TEST_CHOICES
+    suite = SUITES["python-pytest"]
+    assert suite.kind == "python" and SUITES["python-unittest"].kind == "python" and SUITES["node-test"].kind == "node"
+    # no cache folder (the copy is read-only), no colour, failures and errors listed by name, and none of the project's own options (an option for a plugin that is not installed would stop the run)
+    assert suite.argv == ("python", "-m", "pytest", "-p", "no:cacheprovider", "--color=no", "-rfE", "-o", "addopts=")
+    assert suite.image.startswith("python:") and suite.no_tests == "pytest found no tests."
+
+
+def test_a_pytest_regression_is_found_by_test_names(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    installer = FakeInstaller()
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-pytest", answer_tests(PYTEST_PASS, PYTEST_FAIL), tmp_path / "work", folder="backend", installer=installer)
+    t = by_id(report)["tests"]
+    assert report.outcome == "tests_regressed" and t.status == FAILED
+    assert report.tests["compared_by"] == "names"
+    assert report.tests["newly_failing"] == ["test_x.py::test_bad", "test_x.py::test_p[2]"]
+    assert installer.calls == [("python", root, "backend")]
+
+
+def test_a_pytest_failure_that_was_already_there_is_not_counted_against_the_change(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-pytest", answer_tests(PYTEST_FAIL, PYTEST_FAIL), tmp_path / "work", folder="backend", installer=FakeInstaller())
+    t = by_id(report)["tests"]
+    assert t.status == PASSED and report.tests["newly_failing"] == [] and "failed before it too" in t.detail
+
+
+def test_a_pytest_run_that_printed_nothing_of_its_own_is_compared_by_exit_code_and_says_so(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    crash = RunResult(1, "boom\n", "", False, False)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-pytest", answer_tests(PYTEST_PASS, crash), tmp_path / "work", folder="backend", installer=FakeInstaller())
+    assert report.tests["compared_by"] == "exit_code" and report.tests["after"]["parsed"] is False
+    assert "exit code" in by_id(report)["tests"].detail
+
+
+# ---- the folder the tests start in ------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["../x", "/abs", "C:/x", "a b", "backend/.hidden", ".hidden", "back\\..\\..", "x" * 101, "a\nb", "backend:stream"])
+def test_a_folder_that_is_not_plain_is_refused_before_anything_is_copied(tmp_path, folder):
+    root = project(tmp_path, LAYOUT)
+    runner, installer = FakeRunner(), FakeInstaller()
+    with pytest.raises(ValueError):
+        run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder=folder, installer=installer)
+    assert not (tmp_path / "work").exists() and runner.calls == [] and installer.calls == []
+
+
+@pytest.mark.parametrize("folder", ["nope", "backend/nope", "backend/src/util.py"])
+def test_a_folder_that_is_not_in_the_copy_is_refused_and_the_copy_is_removed(tmp_path, folder):
+    root = project(tmp_path, LAYOUT)
+    runner, installer = FakeRunner(), FakeInstaller()
+    with pytest.raises(ValueError):
+        run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder=folder, installer=installer)
+    assert not (tmp_path / "work").exists() and runner.calls == [] and installer.calls == []
+
+
+def test_a_folder_may_be_written_with_either_slash_and_a_trailing_one(tmp_path):
+    root = project(tmp_path, LAYOUT)
+    runner = answer_tests(UT_OK, UT_OK)
+    report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend\\", installer=FakeInstaller())
+    assert report.tests["folder"] == "backend" and runner.test_extras()[0]["workdir"] == "/skill/backend"

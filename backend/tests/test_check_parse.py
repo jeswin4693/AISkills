@@ -6,7 +6,11 @@ name, and output that does not look like the runner's own is said to be unparsed
 
 from __future__ import annotations
 
-from skillforge.conductor.check_parse import OUTPUT_SHOWN, SuiteResult, clean_output, missing_module, parse_tap, parse_unittest
+from pathlib import Path
+
+import pytest
+
+from skillforge.conductor.check_parse import OUTPUT_SHOWN, SuiteResult, clean_output, missing_module, parse_pytest, parse_tap, parse_unittest
 
 UNITTEST_FAILED = """\
 F.E
@@ -193,3 +197,121 @@ def test_tap_says_when_a_failing_name_had_to_be_left_out():
     r = parse_tap("TAP version 13\nnot ok 1 - fine\nnot ok 2 - bad\x1b[31mname\nnot ok 3 - " + "x" * 300 + "\n# tests 3\n")
     assert r.failed == ("fine",) and r.names_complete is False
     assert parse_tap("TAP version 13\nnot ok 1 - fine\n# tests 1\n").names_complete is True
+
+
+# ---- pytest (slice AV): real outputs from `python -m pytest -p no:cacheprovider --color=no -rfE -o addopts=` in the sandbox (tests/fixtures/pytest/) ----------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures" / "pytest"
+
+
+def fixture(name: str) -> str:
+    return (FIXTURES / f"{name}.txt").read_text(encoding="utf-8")
+
+
+def test_pytest_pass():
+    result = parse_pytest(fixture("pass"))
+    assert (result.ran, result.failed, result.parsed, result.no_tests, result.names_complete, result.missing_module) == (2, (), True, False, True, "")
+
+
+def test_pytest_failures_are_named_from_the_short_summary_only():
+    result = parse_pytest(fixture("fail"))
+    # the closing line says 2 failed, 2 passed; a test printed "FAILED fake.py::forged - x" under "Captured stdout", before the summary header, and it is not a failure
+    assert (result.ran, result.parsed, result.names_complete) == (4, True, True)
+    assert result.failed == ("test_x.py::test_bad", "test_x.py::test_p[2]")  # the name stops at " - ", brackets are kept
+
+
+def test_pytest_a_setup_error_is_named_and_counted():
+    result = parse_pytest(fixture("error"))
+    assert (result.ran, result.failed, result.names_complete) == (2, ("test_x.py::test_uses",), True)
+
+
+def test_pytest_a_collection_error_has_a_bare_name_and_a_missing_module():
+    result = parse_pytest(fixture("collection"))
+    assert (result.ran, result.failed, result.names_complete, result.no_tests) == (1, ("test_x.py",), True, False)  # "ERROR test_x.py" has no " - message", and "1 error" is singular
+    assert result.missing_module == "not_installed_mod"
+
+
+def test_pytest_a_syntax_error_is_a_collection_error_without_a_missing_module():
+    result = parse_pytest(fixture("syntax"))
+    assert (result.failed, result.missing_module, result.parsed) == (("test_x.py",), "", True)
+
+
+def test_pytest_skipped_xfailed_and_xpassed_are_not_failures():
+    result = parse_pytest(fixture("skips"))
+    assert (result.ran, result.failed, result.names_complete) == (4, (), True)  # passed, skipped, xfailed and xpassed all ran
+
+
+def test_pytest_no_tests_ran():
+    result = parse_pytest(fixture("notests"))
+    assert (result.no_tests, result.parsed, result.ran, result.failed) == (True, True, 0, ())
+
+
+def test_pytest_closing_line_that_claims_more_failures_than_names_is_incomplete():
+    text = fixture("fail").replace("2 failed, 2 passed", "3 failed, 2 passed")
+    result = parse_pytest(text)
+    assert result.names_complete is False and len(result.failed) == 2  # a failure that could not be named must never be taken for one that failed before
+
+
+def test_pytest_names_without_a_closing_claim_of_that_size_are_incomplete_the_other_way_too():
+    text = fixture("fail").replace("2 failed, 2 passed", "1 failed, 3 passed")
+    assert parse_pytest(text).names_complete is False
+
+
+def test_pytest_the_last_closing_line_wins():
+    forged = "======================== 9 failed in 0.1s ========================\n"  # printed by a test, before pytest's own closing line
+    result = parse_pytest(forged + fixture("pass"))
+    assert (result.ran, result.failed, result.names_complete) == (2, (), True)
+
+
+def test_pytest_a_forged_header_and_failure_line_cannot_make_a_wrong_list_look_complete():
+    forged = "=== short test summary info ===\nFAILED fake.py::early - x\n"  # a passing run, and a test that printed what a failure looks like
+    result = parse_pytest(forged + fixture("pass"))
+    assert result.names_complete is False  # the closing line says nothing failed, so one name is one too many: names are not trusted
+
+
+def test_pytest_a_name_with_spaces_and_a_message_with_a_dash():
+    text = fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", "FAILED test_x.py::test_bad[a b] - boom - more")
+    assert "test_x.py::test_bad[a b]" in parse_pytest(text).failed
+
+
+def test_pytest_a_name_that_holds_a_dash_is_cut_at_the_first_one_and_is_still_complete():
+    text = fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", "FAILED t.py::test_p[a - b] - boom")
+    result = parse_pytest(text)
+    assert "t.py::test_p[a" in result.failed and result.names_complete  # cut, but the same cut before and after a change, which is what a comparison needs
+
+
+@pytest.mark.parametrize("closing", ["2 failed, 2 passed in 0.82s", "=== 2 failed, 2 passed in 61.20s (0:01:01) ===", "2 failed, 2 passed, 3 warnings in 0.8s"])
+def test_pytest_closing_line_shapes(closing: str):
+    text = fixture("fail").replace("========================= 2 failed, 2 passed in 0.82s ==========================", closing)
+    result = parse_pytest(text)
+    assert (result.parsed, result.ran, result.names_complete) == (True, 4, True)  # warnings are not tests
+
+
+def test_pytest_plural_errors():
+    text = fixture("error").replace("1 passed, 1 error in 0.79s", "1 passed, 2 errors in 0.79s")
+    result = parse_pytest(text)
+    assert result.ran == 3 and result.names_complete is False  # two errors claimed, one name found
+
+
+def test_pytest_windows_line_endings_read_the_same():
+    assert parse_pytest(fixture("fail").replace("\n", "\r\n")) == parse_pytest(fixture("fail"))
+
+
+@pytest.mark.parametrize("text", ["", "hello", "Ran 2 tests in 0.001s\n\nOK\n", "FAILED a::b - x\n", "=== short test summary info ===\nFAILED a::b\n", "TAP version 13\n# tests 2\n"])
+def test_pytest_output_that_is_not_pytests_is_not_parsed(text: str):
+    result = parse_pytest(text)
+    assert result.parsed is False and result.ran == 0 and result.no_tests is False
+
+
+def test_pytest_hostile_names_are_left_out_and_make_the_list_incomplete():
+    long_name = "t.py::" + "x" * 300
+    for name in (long_name, "t.py::a\x1b[31mred", "t.py::a‮b", "t.py::a\tb"):
+        text = fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", f"FAILED {name} - boom")
+        result = parse_pytest(text)
+        assert result.names_complete is False, name
+        assert name not in result.failed, name
+
+
+def test_pytest_a_closing_line_made_of_other_words_is_not_one():
+    text = fixture("pass").replace("2 passed in 0.07s", "2 cats in 0.07s")
+    assert parse_pytest(text).parsed is False

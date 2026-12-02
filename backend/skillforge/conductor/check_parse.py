@@ -92,3 +92,57 @@ def parse_tap(output: str) -> SuiteResult:
         ran=count, failed=tuple(sorted(names)), missing_module=missing_module(output), no_tests=total is not None and count == 0, parsed=total is not None or "TAP version" in output,
         names_complete=len(names) == len(seen),
     )
+
+
+# ---- pytest (slice AV) --------------------------------------------------------------------------------------------------------------------------
+# The command is `python -m pytest -p no:cacheprovider --color=no -rfE -o addopts=`. What it prints was settled by running it in the sandbox (docs/install-packages.md): the failures are listed
+# under `=== short test summary info ===` as `FAILED path::name - message` and `ERROR path::name - message` (a collection error is just `ERROR path`), and a closing line counts every kind.
+
+_PYTEST_HEADER = re.compile(r"^=+ short test summary info =+[ \t]*$", re.MULTILINE)
+_PYTEST_CLOSING = re.compile(r"^(?:=+ )?(?P<body>[a-z0-9 ,]{1,200}?) in \d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))?(?: =+)?[ \t]*$", re.MULTILINE)
+_PYTEST_COUNT = re.compile(r"(\d+) ([a-z]+)")
+_PYTEST_RAN = frozenset({"passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed"})  # what the runner ran: every one of these is a test (or a collection) that happened
+_PYTEST_BAD = frozenset({"failed", "error", "errors"})  # what is listed by name in the short summary
+_PYTEST_OTHER = frozenset({"deselected", "warning", "warnings", "rerun", "reruns"})  # on the line, but not tests
+_PYTEST_NAME = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$", re.MULTILINE)
+
+
+def _pytest_counts(body: str) -> tuple[int, int] | None:
+    """(how many ran, how many went wrong) from the words of a closing line such as `1 failed, 2 passed, 3 warnings`, or None when a word is not one pytest uses (then it is not pytest's line)."""
+    ran = bad = 0
+    for index, part in enumerate(body.split(", ")):
+        if index == 0 and part == "no tests ran":
+            continue
+        found = _PYTEST_COUNT.fullmatch(part)
+        if found is None:
+            return None
+        count, word = int(found.group(1)), found.group(2)
+        if word in _PYTEST_RAN:
+            ran += count
+        elif word not in _PYTEST_OTHER:
+            return None
+        if word in _PYTEST_BAD:
+            bad += count
+    return ran, bad
+
+
+def parse_pytest(output: str) -> SuiteResult:
+    """pytest's output. The LAST closing line gives the counts; failing tests are named only from the lines between the LAST `short test summary info` header before it and that closing line (what a
+    test printed earlier, even a line that looks like a failure, is above the header). The names are said to be incomplete when their number is not what the closing line claims, when one had to
+    be left out (too long, or not plain text), so a failure that could not be named is never taken for one that failed before."""
+    text = output.replace("\r\n", "\n").replace("\r", "\n")
+    closing = None
+    for found in _PYTEST_CLOSING.finditer(text):
+        counts = _pytest_counts(found.group("body"))
+        if counts is not None:
+            closing = (found, counts)
+    if closing is None:
+        return SuiteResult(ran=0, failed=(), missing_module=missing_module(text), no_tests=False, parsed=False)
+    match, (ran, bad) = closing
+    headers = [h for h in _PYTEST_HEADER.finditer(text) if h.end() <= match.start()]
+    region = text[headers[-1].end():match.start()] if headers else ""
+    seen = _PYTEST_NAME.findall(region)
+    names = [name for name in seen if len(name) <= NAME_MAX and name.isprintable()]
+    return SuiteResult(
+        ran=ran, failed=tuple(sorted(names)), missing_module=missing_module(text), no_tests=ran == 0, parsed=True, names_complete=len(seen) == len(names) == bad,
+    )

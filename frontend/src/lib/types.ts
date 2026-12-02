@@ -1671,3 +1671,63 @@ export interface TaskRunStart {
   max_model_tokens: number | null;
   confirm_contents_sent: boolean;
 }
+
+// ---- a check of a run's proposed change (slice AU, docs/check-the-change.md): on a throwaway copy, in the sandbox, nothing in the person's folder touched ----
+
+export type TaskCheckStatus = "working" | "done" | "failed";
+/** The worst thing the checks found, by code: stale, patch_fails, syntax_errors, tests_regressed, nothing_found, or not_run. Never "safe" or "works". */
+export type TaskCheckOutcome = "stale" | "patch_fails" | "syntax_errors" | "tests_regressed" | "nothing_found" | "not_run";
+export type TaskCheckItemStatus = "passed" | "failed" | "could_not_run";
+export type TaskCheckTests = "none" | "python-unittest" | "node-test";
+
+/** What a check would do, before anything is made. No model is asked, and the folder's path is not in it. */
+export interface TaskCheckPreview {
+  run_id: string;
+  files: string[];
+  copy: { files: number; bytes: number; skipped: Record<string, number>; /** A sentence when the project is too large to copy, else "". */ refused: string };
+  sandbox: { available: boolean; reason: string };
+  /** The test commands the project has tests for ("Do not run tests" is always there and is not listed). */
+  tests: { id: Exclude<TaskCheckTests, "none">; label: string }[];
+  sends: string;
+  limits: { tests_timeout_s: number; tests_memory: string; copy_max_files: number; copy_max_bytes: number; output_chars: number };
+  not_run: string[];
+}
+
+export interface TaskCheckItem {
+  id: string;
+  title: string;
+  status: TaskCheckItemStatus;
+  detail: string;
+  /** The project's own text (a tool's complaint, a test's failure), cleaned and clipped. Shown as plain text only. */
+  output: string;
+}
+
+export interface TaskCheckSuiteRun {
+  exit_code: number | null;
+  timed_out: boolean;
+  ran: number;
+  failed: string[];
+  parsed: boolean;
+}
+
+export interface TaskCheckResult {
+  outcome: TaskCheckOutcome;
+  checks: TaskCheckItem[];
+  tests: { command: string | null; before: TaskCheckSuiteRun | null; after: TaskCheckSuiteRun | null; newly_failing: string[]; compared_by: string };
+  copy: { files: number; bytes: number; skipped: Record<string, number> };
+  did_not_run: string[];
+}
+
+export interface TaskCheck {
+  id: string;
+  run_id: string;
+  status: TaskCheckStatus;
+  outcome: TaskCheckOutcome | "";
+  /** Written by code from the outcome, then everything that did not run. It never says the change works, is safe or is right. Empty until the check is done. */
+  headline: string;
+  tests_choice: TaskCheckTests;
+  created_at: string;
+  updated_at: string;
+  error: string;
+  result: TaskCheckResult | null;
+}

@@ -4,7 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
-import type { TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
+import type { TaskCheck, TaskCheckPreview, TaskCheckTests, TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -217,6 +217,16 @@ export const api = {
     return res.blob();
   },
   deleteTaskRun: async (id: string) => json<{ deleted: boolean }>(await send(`/api/task-runs/${encodeURIComponent(id)}`, { method: "DELETE" })),
+
+  // ---- a check of a run's proposed change (slice AU): a throwaway copy, four checks in the sandbox, nothing in the person's folder touched; the hosted version refuses all of these ----
+  /** What a check would do, before anything is made: the files, what the copy would hold, which test commands the project has tests for, whether the sandbox is there. No model is asked. */
+  taskCheckPreview: (run: string) => get<TaskCheckPreview>(`/api/task-runs/${encodeURIComponent(run)}/checks/preview`),
+  /** Begin a check: it runs in the background, so poll it. 400 and 409 carry the reason in words (no edit, the folder moved, a check already going). */
+  startTaskCheck: (run: string, tests: TaskCheckTests) => post<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks`, { tests }),
+  taskChecks: (run: string) => get<TaskCheck[]>(`/api/task-runs/${encodeURIComponent(run)}/checks`),
+  taskCheck: (run: string, id: string) => get<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`),
+  deleteTaskCheck: async (run: string, id: string) =>
+    json<{ deleted: boolean }>(await send(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`, { method: "DELETE" })),
   startSuggest: (path: string, focus: string | undefined, withIdeas: boolean) =>
     post<SuggestRun>("/api/suggestions", { path, focus: focus || null, with_ideas: withIdeas }),
   suggestRun: (id: string) => get<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}`),

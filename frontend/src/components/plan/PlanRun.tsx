@@ -7,6 +7,7 @@ import { CONSENT_LABEL, canStart, capProblem, runLine, startBody } from "@/lib/t
 import type { TaskRunPreview, TaskRunSummary } from "@/lib/types";
 import { useTaskRun } from "@/lib/useTaskRun";
 import { Alert, Button, Spinner } from "../ui";
+import { PlanCheck } from "./PlanCheck";
 import { RunView } from "./RunView";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
@@ -207,6 +208,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
           }}
         />
       )}
+      {run && <PlanCheck key={run.id} run={run} />}
 
       {earlier && earlier.length > 0 && (
         <div>

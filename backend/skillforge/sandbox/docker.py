@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -169,6 +170,66 @@ def docker_run_args(
 def _clip(data: bytes | str | None, limit: int) -> tuple[str, bool]:
     raw = data if isinstance(data, bytes) else (data or "").encode("utf-8", "replace")
     return raw[:limit].decode("utf-8", "replace"), len(raw) > limit
+
+
+KEEP_BYTES = 1_000_000  # what `bounded_run` keeps of each stream: more than any `Limits.max_output_bytes`, so `_clip` still sees that a run printed more than it may
+
+
+def bounded_run(cmd: list[str], *, capture_output: bool = True, timeout: float | None = None, input: bytes | None = None, keep: int = KEEP_BYTES) -> subprocess.CompletedProcess:
+    """`subprocess.run(cmd, capture_output=True, timeout=timeout, input=input)` that holds only the first `keep` bytes of each of standard output and standard error in memory.
+
+    `subprocess.run` keeps everything a run prints until it ends, so a test that prints in a loop for two minutes would grow the server by gigabytes before anything clipped it (slice AU's
+    independent review). Here two reader threads read as fast as the program writes and throw away what is past `keep`, so memory is bounded and neither stream can block the other. The result and
+    the way a timeout is raised (`subprocess.TimeoutExpired`, with what was printed so far) are the same as `subprocess.run`'s, which is why `DockerRunner` can use either. `capture_output` exists
+    only to take the same call: output is always captured. Without `input` the program gets no input at all (not this process's terminal).
+    """
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = bytearray(), bytearray()
+
+    def drain(stream, into: bytearray) -> None:
+        try:
+            while chunk := stream.read1(65536):
+                room = keep - len(into)
+                if room > 0:
+                    into += chunk[:room]
+        except (OSError, ValueError):  # the pipe was closed under us: the program was killed
+            pass
+
+    stdin = proc.stdin
+
+    def feed() -> None:
+        if stdin is None or input is None:
+            return
+        try:
+            stdin.write(input)
+        except OSError:  # the program stopped reading
+            pass
+        finally:
+            try:
+                stdin.close()
+            except OSError:
+                pass
+
+    workers = [threading.Thread(target=drain, args=(proc.stdout, out), daemon=True), threading.Thread(target=drain, args=(proc.stderr, err), daemon=True)]
+    if input is not None:
+        workers.append(threading.Thread(target=feed, daemon=True))
+    for worker in workers:
+        worker.start()
+    try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        for worker in workers:
+            worker.join(timeout=5)
+        raise subprocess.TimeoutExpired(cmd, timeout if timeout is not None else 0, output=bytes(out), stderr=bytes(err)) from None
+    except BaseException:
+        proc.kill()
+        proc.wait()
+        raise
+    for worker in workers:
+        worker.join(timeout=10)  # at the end of the program its pipes close; a grandchild that kept one open must not hold us
+    return subprocess.CompletedProcess(cmd, proc.returncode, bytes(out), bytes(err))
 
 
 class DockerRunner:

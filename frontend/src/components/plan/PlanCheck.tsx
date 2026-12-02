@@ -285,7 +285,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
                       </ul>
                     </div>
                   )}
-                  {result.tests.compared_by === "exit_code" && <p className="text-xs text-muted">No test name could be read, so this was compared by exit code only.</p>}
+                  {result.tests.compared_by === "exit_code" && <p className="text-xs text-muted">The failing tests could not be named reliably (or the end of the output was cut), so this was compared by exit code only.</p>}
                 </div>
               )}
 

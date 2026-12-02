@@ -6,6 +6,7 @@ never more, that "could not run" is never counted as a pass, that the person's f
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -29,6 +30,7 @@ from skillforge.conductor.checks import (
     verdict_of,
 )
 from skillforge.sandbox import ImageNotPulled, Limits, RunResult, SandboxStatus, SandboxUnavailable
+from skillforge.sandbox.docker import bounded_run
 
 OK = RunResult(0, "", "", False, False)
 UT_OK = RunResult(0, "", "..\n----------------------------------------------------------------------\nRan 3 tests in 0.1s\n\nOK\n", False, False)
@@ -276,13 +278,17 @@ def test_unparsed_failure_compares_by_exit_code_and_says_so(tmp_path):
     assert "exit code" in by_id(report)["tests"].detail
 
 
-def test_a_missing_package_that_only_the_change_needs_is_could_not_run(tmp_path):
+def test_a_module_that_only_the_change_cannot_import_is_a_failure_that_says_both_ways_it_can_happen(tmp_path):
+    # changed after the independent review (I2): the tests ran fine before, so the sandbox has everything the project needed; a module they cannot import AFTER the change is the change's doing,
+    # whether it is a typo or a missed rename (the likely mistake) or a new dependency the sandbox does not have. Calling it "could not run" let a plain break come out as "nothing found".
     root = project(tmp_path, BASE)
-    needs = RunResult(1, "", "ModuleNotFoundError: No module named 'yaml'\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n", False, False)
+    needs = RunResult(1, "", "ModuleNotFoundError: No module named 'helperz'\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n", False, False)
     results = iter([UT_OK, needs])
     report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
     t = by_id(report)["tests"]
-    assert t.status == COULD_NOT_RUN and "yaml" in t.detail
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert "helperz" in t.detail and "did not need before" in t.detail
+    assert "dependency" in t.detail.lower() and "does not exist" in t.detail  # both ways it can happen are said, none is guessed
 
 
 def test_choosing_no_tests_runs_none_and_says_so(tmp_path):
@@ -527,7 +533,168 @@ def test_git_is_called_without_a_shell_and_outside_any_parent_repository(tmp_pat
         return real(cmd, **kwargs)
 
     monkeypatch.setattr(checks.subprocess, "run", spy)
+    monkeypatch.setenv("GIT_INDEX_FILE", "somewhere-else")  # git's own variables from this process never reach the call
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
     run_checks(root, propose(root, EDIT), "none", FakeRunner(), tmp_path / "work")
+    assert "GIT_INDEX_FILE" not in seen["env"] and "GIT_CONFIG_COUNT" not in seen["env"]
     assert seen["cmd"][1:] == ["apply", "--check", "-"] and not seen["shell"]
     assert seen["env"]["GIT_CEILING_DIRECTORIES"]  # git may not climb out of the copy's folder and find somebody's repository
-    assert "GIT_DIR" not in seen["env"]
+    # and it may not take the copy for a repository either (the independent review's finding): git is pointed at an empty repository of its own, away from the copy and from the person's folder
+    own = Path(seen["env"]["GIT_DIR"]).resolve()
+    assert own != (tmp_path / "work").resolve() and (tmp_path / "work").resolve() not in own.parents and root.resolve() not in own.parents
+    assert Path(seen["env"]["GIT_WORK_TREE"]).resolve() == (tmp_path / "work").resolve()
+    assert seen["env"]["GIT_CONFIG_NOSYSTEM"] == "1" and seen["env"]["GIT_CONFIG_GLOBAL"] == os.devnull  # none of the person's own git settings apply
+
+
+# ---- after the independent review: the host's git (C1) ------------------------------------------------------------------------------------
+
+
+HOSTILE_CONFIG = '[core]\n\tbare = true\n[filter "x"]\n\tclean = "sh -c \\"echo ran-on-host > ../MARKER; cat\\""\n'  # a filter: a shell command git runs on every file it reads through it
+LOOKS_LIKE_A_BARE_REPOSITORY = {
+    "HEAD": "ref: refs/heads/main\n", "objects/keep": "x", "refs/keep": "x", "info/attributes": "* filter=x\n", "config": HOSTILE_CONFIG, "a.txt": "one\ntwo\n",
+}
+
+
+def planted_command_runs_when_git_is_left_to_itself(tmp_path: Path, root: Path, *, own_repository: bool = False) -> bool:
+    """The control: does the planted command REALLY run on this machine when git is not guarded? (If it does not, a test that says it did not run proves nothing, so the test is skipped.)
+    `own_repository`: git is given an empty repository of its own and the copy as its work tree, which is the layout the guard uses (so somebody's own settings could apply)."""
+    git = shutil.which("git") or "git"
+    control = tmp_path / "control" / "copy"
+    shutil.copytree(root, control)
+    env = dict(os.environ)
+    if own_repository:
+        repo = tmp_path / "control" / "repo"
+        subprocess.run([git, "init", "-q", "--template=", str(repo)], capture_output=True, check=True, timeout=30)
+        env.update(GIT_DIR=str(repo / ".git"), GIT_WORK_TREE=str(control))
+    patch = checks.patch_text(propose(root, {"a.txt": "one\nthree\n"}))
+    subprocess.run([git, "apply", "--check", "-"], input=patch.encode(), cwd=control, env=env, capture_output=True, timeout=30)
+    return (tmp_path / "control" / "MARKER").exists()
+
+
+@pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+def test_a_project_that_looks_like_a_git_repository_cannot_make_the_hosts_git_run_its_command(tmp_path):
+    root = project(tmp_path, LOOKS_LIKE_A_BARE_REPOSITORY)
+    if not planted_command_runs_when_git_is_left_to_itself(tmp_path, root):
+        pytest.skip("git does not run the planted command on this machine, so there is nothing to guard against")
+    marker = tmp_path / "work" / "MARKER"  # where the command writes, relative to the copy: `../MARKER`
+    report = run_checks(root, propose(root, {"a.txt": "one\nthree\n"}), "none", FakeRunner(), tmp_path / "work" / "copy")
+    assert not marker.exists(), "the project's own command ran on the host"
+    assert by_id(report)["patch_applies"].status == PASSED  # the patch is still tried, on a copy git treats as plain files
+
+
+@pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+def test_a_git_that_cannot_make_its_own_empty_repository_is_could_not_run_not_failed(tmp_path, monkeypatch):
+    root = project(tmp_path, BASE)
+    real = subprocess.run
+
+    def refuse_init(cmd, **kwargs):
+        if isinstance(cmd, list) and "init" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, b"", b"no space left")
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(checks.subprocess, "run", refuse_init)
+    report = run_checks(root, propose(root, EDIT), "none", FakeRunner(), tmp_path / "work")
+    patch = by_id(report)["patch_applies"]
+    assert patch.status == COULD_NOT_RUN and "empty repository" in patch.detail  # the patch was not tried: that is not a pass and not a fault of the patch
+
+
+@pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+@pytest.mark.parametrize("how", ["GIT_CONFIG_GLOBAL", "HOME"])
+def test_the_persons_own_git_settings_never_apply_to_the_patch_check(tmp_path, monkeypatch, how):
+    root = project(tmp_path, {"a.txt": "one\ntwo\n", ".gitattributes": "* filter=x\n"})  # the project names a filter; only somebody's settings could define it
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text('[filter "x"]\n\tclean = "sh -c \\"echo ran-on-host > ../MARKER; cat\\""\n')
+    if how == "GIT_CONFIG_GLOBAL":
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
+    else:
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("USERPROFILE", str(home))
+    if not planted_command_runs_when_git_is_left_to_itself(tmp_path, root, own_repository=True):
+        pytest.skip("git does not read that setting on this machine, so there is nothing to guard against")
+    report = run_checks(root, propose(root, {"a.txt": "one\nthree\n"}), "none", FakeRunner(), tmp_path / "work" / "copy")
+    assert not (tmp_path / "work" / "MARKER").exists(), "a command from the person's own git settings ran on the project's files"
+    assert by_id(report)["patch_applies"].status == PASSED
+
+
+# ---- after the independent review: a worse after-run is never a pass (I1, I2) -----------------------------------------------------------
+
+
+def run_with_tests(tmp_path, before: RunResult, after: RunResult, tests: str = "python-unittest"):
+    """Run the checks with these two answers from the sandbox to the test command (compiling is answered with OK)."""
+    root = project(tmp_path, BASE)
+    results = iter([before, after])
+    key = "unittest" if tests == "python-unittest" else "--test"
+    report = run_checks(root, propose(root, EDIT), tests, FakeRunner(lambda i, f, argv, l: next(results) if key in argv else OK), tmp_path / "work")
+    return report, by_id(report)["tests"]
+
+
+def test_a_second_failing_test_with_the_same_title_is_a_finding(tmp_path):
+    once = RunResult(1, "TAP version 13\nnot ok 1 - adds\n# tests 2\n# pass 1\n# fail 1\n", "", False, False)
+    twice = RunResult(1, "TAP version 13\nnot ok 1 - adds\nnot ok 2 - adds\n# tests 2\n# pass 0\n# fail 2\n", "", False, False)
+    report, t = run_with_tests(tmp_path, once, twice, "node-test")
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert report.tests["newly_failing"] == ["adds"] and report.tests["compared_by"] == "names"
+
+
+def test_output_cut_after_the_change_is_never_a_pass_even_when_every_name_read_failed_before(tmp_path):
+    # the sandbox keeps the START of a long output, so a failure printed after the cut is lost: the names that remain are the old ones and would say "nothing new"
+    before = unittest_run("tests.t.A.test_a")
+    cut = RunResult(1, "", unittest_run("tests.t.A.test_a").stderr, False, True)
+    report, t = run_with_tests(tmp_path, before, cut)
+    assert t.status == COULD_NOT_RUN and "cut" in t.detail.lower()
+    assert any("Tests, before and after" in line for line in report.did_not_run)  # and the headline says so
+    assert report.tests["after"]["truncated"] is True and report.tests["before"]["truncated"] is False  # the record keeps WHY, so the page and any later reader can too
+
+
+def test_output_cut_after_the_change_when_the_tests_passed_before_is_a_failure_by_exit_code(tmp_path):
+    cut = RunResult(1, "", unittest_run("tests.t.A.test_a").stderr, False, True)
+    report, t = run_with_tests(tmp_path, UT_OK, cut)
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert report.tests["compared_by"] == "exit_code" and "cut" in t.detail.lower()  # the page says it compared by exit code only
+
+
+def test_failures_that_could_not_all_be_named_are_never_called_the_same_as_the_old_ones(tmp_path):
+    # the summary says two tests went wrong and only the old one could be read: the second may be new
+    after = RunResult(1, "", "FAIL: test_a (tests.t.A.test_a)\nRan 3 tests in 0.1s\n\nFAILED (failures=2)\n", False, False)
+    report, t = run_with_tests(tmp_path, unittest_run("tests.t.A.test_a"), after)
+    assert t.status == COULD_NOT_RUN and "could not be named" in t.detail
+
+
+def test_tests_that_fail_before_and_after_with_no_name_to_compare_are_could_not_run_not_passed(tmp_path):
+    after = RunResult(1, "", "Ran 3 tests in 0.1s\n\nFAILED\n", False, False)
+    report, t = run_with_tests(tmp_path, unittest_run("tests.t.A.test_a"), after)
+    assert t.status == COULD_NOT_RUN and "cannot be said" in t.detail
+    assert any("Tests, before and after" in line for line in report.did_not_run)
+
+
+def test_a_run_that_passes_is_a_pass_even_if_it_prints_the_phrase_a_test_expects(tmp_path):
+    # a test that asserts an import fails prints "No module named" and still passes: only a run that FAILED can be one that could not import
+    prints = RunResult(0, "", "No module named 'x' is what this test expects\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.1s\n\nOK\n", False, False)
+    report, t = run_with_tests(tmp_path, prints, prints)
+    assert t.status == PASSED
+    assert report.tests["before"]["ran"] == 2 and report.tests["after"] is not None  # the before run was not turned into "could not run"
+
+
+# ---- after the independent review: time and memory (I3) ---------------------------------------------------------------------------------
+
+
+def test_no_sandbox_call_starts_after_the_checks_overall_time_is_used_up(tmp_path):
+    root = project(tmp_path, BASE)
+    reads: list[int] = []
+
+    def clock() -> float:
+        reads.append(1)
+        return 0.0 if len(reads) <= 2 else checks.CHECK_DEADLINE_S + 1.0  # the count starts at the first look; the first call is in time and everything after is not
+
+    runner = FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", runner, tmp_path / "work", clock=clock)
+    assert len(runner.calls) == 1  # only the run of the tests before the change
+    got = by_id(report)
+    assert got["compiles"].status == COULD_NOT_RUN and "overall time" in got["compiles"].detail
+    assert got["tests"].status == COULD_NOT_RUN and "overall time" in got["tests"].detail
+    assert checks.CHECK_DEADLINE_S == 480  # the doc's "about ten minutes at most" is this plus the one call that was running (120 s) and git (30 s)
+
+
+def test_the_check_runner_reads_a_runs_output_through_the_bounded_reader_by_default():
+    assert SandboxCheckRunner(probe=ready)._execute is bounded_run

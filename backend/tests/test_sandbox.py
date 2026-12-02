@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
 from skillforge import cli
 from skillforge.sandbox import DockerRunner, Limits, SandboxStatus, SandboxUnavailable, docker_run_args, probe_docker
+from skillforge.sandbox.docker import bounded_run
 
 AVAILABLE = SandboxStatus(True, "Docker is running Linux containers.", "linux")
 UNAVAILABLE = SandboxStatus(False, "Docker is in Windows-container mode; the sandbox needs Linux containers.", "windows")
@@ -269,3 +271,32 @@ def test_compiled_languages_are_not_runnable_because_the_strict_sandbox_cannot_b
     assert runnable_languages() == ["bash", "java", "javascript", "php", "python", "ruby", "typescript"]
     for compiled in ("go", "rust", "c", "cpp", "csharp", "kotlin"):
         assert command_for(compiled, "x") is None
+
+
+# ---- the bounded reader (slice AU's independent review, I3): a run that floods its output cannot grow the server's memory ------------------
+
+
+def test_bounded_run_keeps_only_the_first_bytes_of_a_flood_and_still_reports_the_exit_code():
+    flood = "import sys; sys.stdout.write('x' * 3_000_000); sys.stderr.write('e' * 3_000_000); sys.exit(3)"  # both streams at once: neither may block the other
+    done = bounded_run([sys.executable, "-c", flood], capture_output=True, timeout=60, keep=1000)
+    assert done.returncode == 3
+    assert done.stdout == b"x" * 1000 and done.stderr == b"e" * 1000
+
+
+def test_bounded_run_times_out_like_subprocess_run_and_hands_back_what_was_printed():
+    slow = "import time; print('early', flush=True); time.sleep(60)"
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        bounded_run([sys.executable, "-c", slow], capture_output=True, timeout=5)
+    assert b"early" in caught.value.stdout
+
+
+def test_bounded_run_pipes_input_in_and_gives_a_run_without_input_no_input_at_all():
+    shout = [sys.executable, "-c", "import sys; sys.stdout.write(sys.stdin.read().upper())"]
+    assert bounded_run(shout, capture_output=True, timeout=30, input=b"hello").stdout == b"HELLO"
+    assert bounded_run(shout, capture_output=True, timeout=30).stdout == b""  # end of input at once, not the server's own terminal
+
+
+def test_a_docker_runner_given_the_bounded_reader_still_clips_and_says_it_was_cut(tmp_path):
+    flood = lambda cmd, **kw: bounded_run([sys.executable, "-c", "import sys; sys.stdout.write('y' * 500_000)"], keep=400_000, **kw)  # noqa: E731 - stands in for docker
+    result = DockerRunner("python:3.13-slim", Limits(max_output_bytes=100), probe=lambda: AVAILABLE, runner=flood).run(tmp_path, ["python"])
+    assert result.truncated and len(result.stdout) == 100

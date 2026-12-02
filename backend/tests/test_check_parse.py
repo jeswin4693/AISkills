@@ -151,3 +151,45 @@ def test_output_that_is_not_the_runners_is_not_parsed():
         r = parse("Segmentation fault")
         assert r.parsed is False
         assert r.failed == () and r.ran == 0 and r.missing_module == "" and r.no_tests is False
+
+
+# ---- after the independent review: a failure must never be lost in the reading (I1) ------------------------------------------------------
+
+
+def test_tap_keeps_two_failures_that_share_a_title():
+    # node names a test by its title only and two files often share one: a set of names would call the second failure "the same one"
+    r = parse_tap("TAP version 13\nnot ok 1 - adds\nnot ok 2 - adds\n# tests 2\n# fail 2\n")
+    assert r.failed == ("adds", "adds")
+
+
+def test_unittest_keeps_two_failing_subtests_of_one_test():
+    r = parse_unittest("FAIL: test_x (tests.test_a.A.test_x) (i=1)\nFAIL: test_x (tests.test_a.A.test_x) (i=2)\nRan 1 test in 0.1s\n\nFAILED (failures=2)\n")
+    assert r.failed == ("tests.test_a.A.test_x", "tests.test_a.A.test_x") and r.names_complete
+
+
+def test_unittest_names_a_test_whose_id_has_a_letter_outside_ascii():
+    r = parse_unittest("FAIL: test_é (tests.test_é.Calc.test_é)\nRan 1 test in 0.1s\n\nFAILED (failures=1)\n")
+    assert r.failed == ("tests.test_é.Calc.test_é",) and r.names_complete
+
+
+def test_unittest_says_when_it_could_not_name_every_failure():
+    # the summary says three tests went wrong and only two lines could be read: the list of names must not be believed
+    out = "FAIL: test_a (tests.t.A.test_a)\nERROR: test_b (tests.t.A.test_b)\nRan 5 tests in 0.1s\n\nFAILED (failures=1, errors=2)\n"
+    r = parse_unittest(out)
+    assert r.failed == ("tests.t.A.test_a", "tests.t.A.test_b") and r.names_complete is False
+    # an unexpected success is a failure for the exit code and has no FAIL line, so it counts too
+    r = parse_unittest("UNEXPECTED SUCCESS: test_c (tests.t.A.test_c)\nRan 1 test in 0.1s\n\nFAILED (unexpected successes=1)\n")
+    assert r.failed == () and r.names_complete is False
+    # skipped and expected failures are not failures
+    r = parse_unittest("FAIL: test_a (tests.t.A.test_a)\nRan 3 tests in 0.1s\n\nFAILED (failures=1, skipped=1, expected failures=1)\n")
+    assert r.names_complete is True
+
+
+def test_unittest_without_a_failure_summary_is_complete():
+    assert parse_unittest("..\nRan 2 tests in 0.001s\n\nOK\n").names_complete is True
+
+
+def test_tap_says_when_a_failing_name_had_to_be_left_out():
+    r = parse_tap("TAP version 13\nnot ok 1 - fine\nnot ok 2 - bad\x1b[31mname\nnot ok 3 - " + "x" * 300 + "\n# tests 3\n")
+    assert r.failed == ("fine",) and r.names_complete is False
+    assert parse_tap("TAP version 13\nnot ok 1 - fine\n# tests 1\n").names_complete is True

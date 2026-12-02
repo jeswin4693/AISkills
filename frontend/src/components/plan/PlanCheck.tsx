@@ -73,9 +73,23 @@ export function PlanCheck({ run }: { run: TaskRun }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each run: the page mounts this section again for another run
   }, [run.id]);
 
+  // What a start may send depends on what is saved on this computer: a saved copy of the packages needs no confirmation and sends nothing. A check that ends may have saved them, and a start the
+  // server refused may mean they are gone, so the preview is read again. A confirmation belongs to what the page showed when it was given (which packages, and whether a copy was saved), and what
+  // was just read may differ, so it is cleared: the next install that would send names asks again. If the preview cannot be read, what is shown stays: the server judges every start again.
+  async function reloadPreview() {
+    try {
+      const next = await api.taskCheckPreview(run.id);
+      setPreview(next);
+      setConfirmed(false);
+    } catch {
+      /* keep the preview that is shown, and the tick with it */
+    }
+  }
+
   const status = check?.status;
   useEffect(() => {
     if (status) void refresh(); // a check that ended changes the list
+    if (status === "done" || status === "failed") void reloadPreview(); // and may have saved the project's packages
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
 
@@ -113,6 +127,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
       void refresh();
     } catch (err) {
       setStartError(err instanceof Error ? err.message : String(err));
+      void reloadPreview(); // the refusal may be about what the page believed (a saved copy that is gone): show what is true now
     } finally {
       setStarting(false);
     }

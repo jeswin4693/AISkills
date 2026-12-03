@@ -25,14 +25,15 @@ from sqlalchemy import select
 
 from ..conductor import check_copy
 from ..conductor.actions import Proposal
-from ..conductor.check_copy import CheckRefused, offered_tests, survey
+from ..conductor.check_copy import CheckRefused, survey
 from ..conductor.check_parse import OUTPUT_SHOWN
-from ..conductor.checks import OUTCOMES, SUITES, TEST_CHOICES, TEST_LABELS, TEST_LIMITS, CheckRunner, FolderRefused, headline, plain_test_folder, run_checks
-from ..conductor.install import InstallPlan, InstallResult, PackageInstaller
+from ..conductor.checks import OUTCOMES, TEST_CHOICES, TEST_LIMITS, CheckRunner, FolderRefused, headline, plain_test_folder, run_checks
+from ..conductor.install import PackageInstaller
 from ..conductor.runner import RunState
 from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
 from ..library.remove import remove_tree
 from ..sandbox import INSTALL_LIMITS
+from .check_request import SENDS_PACKAGES, Bound, offers, request_for
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
 from .repository import display_name, resolve_repo, source_of
@@ -49,14 +50,6 @@ SENDS = (
     "leaves out names that look like keys or secrets, the folders of the tool and of installed packages, links, and very large files. If you choose to run tests, the project's own test code "
     "runs inside that container."
 )
-SENDS_PACKAGES = (
-    "Installing sends the names and versions of the packages the project lists to the public registry (pypi.org for Python, registry.npmjs.org for Node). No file contents leave, and no "
-    "package's setup code is run: only prebuilt Python wheels, and npm with its install scripts switched off. The packages are saved on this computer, so the same list is not sent again. "
-    "The tests then run with no network."
-)
-CONFIRM_PACKAGES = (
-    "Installing these packages sends their names and versions to the public package registry. Nothing has been sent: tick the box that confirms it, then start the check again."
-)
 NOT_RUN = (
     "Tests for any other runner (jest, vitest and the like).",
     "Packages that need compiling or another setup step, that come from a private index, a URL or git, or that a list does not pin to the public registry: they are refused with the reason, "
@@ -64,7 +57,6 @@ NOT_RUN = (
     "Linting, type checking, builds and security scans.",
     "Whether the change is right: a check finds the problems it can see, and a change can pass every check and still be wrong.",
 )
-_NOUN = {"python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node"}  # what to call the tests of a command that the project does not have
 _NO_REQUEST = {"folder": "", "install": False, "confirmed": False}  # what a record without a usable request is run as: exactly the check that existed before packages could be installed
 
 
@@ -91,28 +83,6 @@ def check_view(row: TaskCheck) -> dict[str, Any]:
         "headline": headline(row.outcome, result["did_not_run"]) if result is not None and row.outcome in OUTCOMES else "",
         "tests_choice": row.tests_choice, "request": {"folder": asked["folder"], "install": asked["install"]},
         "created_at": row.created_at, "updated_at": row.updated_at, "error": row.error, "result": result,
-    }
-
-
-class _Bound:
-    """The installer as `run_checks` uses it (`install(kind, root, folder)`), with the one thing the person decided fixed in it: whether the network may be used. A check asked for without the
-    confirmation that package names are sent (the packages were saved then) gets `allow_network=False`, so if they are gone by the time it runs nothing is sent."""
-
-    def __init__(self, installer: PackageInstaller, allow_network: bool) -> None:
-        self._installer = installer
-        self._allow_network = allow_network
-
-    def install(self, kind: str, root: Path, folder: str = "") -> InstallResult:
-        return self._installer.install(kind, root, folder, allow_network=self._allow_network)
-
-
-def _install_view(plan: InstallPlan) -> dict[str, Any]:
-    """What an install of this list would do, as the page reads it: what was read, how many packages, the reasons a list is refused (fixed words, line numbers and strict tokens only), the
-    date of the saved copy (never where it is kept) and whether starting would use the network."""
-    return {
-        "kind": plan.kind, "files": list(plan.files), "packages": plan.packages, "install_scripts": plan.install_scripts, "floating": plan.floating, "refused": list(plan.refused),
-        "cached": {"installed_at": plan.cached.installed_at, "floating": plan.cached.floating} if plan.cached is not None else None,
-        "needs_network": not plan.refused and plan.cached is None,
     }
 
 
@@ -158,22 +128,8 @@ class TaskChecks:
         return {"available": bool(available), "reason": str(reason)}
 
     def _offers(self, root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Every (folder, test command) the project offers, each with what an install of its packages would do, and the ones that are NOT offered with the reason. The packages are read once for
-        each (kind, folder). `python-pytest` is offered only where `pytest` is among the project's own packages: the check never adds a package the project did not list. Nothing here uses
-        the network or a container."""
-        plans: dict[tuple[str, str], InstallPlan] = {}
-        offered: list[dict[str, Any]] = []
-        not_offered: list[dict[str, Any]] = []
-        for offer in offered_tests(root):
-            kind = SUITES[offer.command].kind
-            plan = plans.setdefault((kind, offer.folder), self.installer.plan(kind, root, offer.folder))
-            item = {"id": offer.command, "folder": offer.folder, "label": TEST_LABELS[offer.command]}
-            if offer.command == "python-pytest" and not plan.has_pytest:
-                reason = "The project's packages cannot be read, so it is not known whether pytest is among them." if plan.refused else "pytest is not among the project's packages."
-                not_offered.append({**item, "reason": reason})
-            else:
-                offered.append({**item, "install": _install_view(plan)})
-        return offered, not_offered
+        """Every (folder, test command) the project offers and the ones that are not, with the reason: `check_request.offers`, which a run that checks its own change asks too."""
+        return offers(self.installer, root)
 
     def preview(self, rid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """What a check of this run's change would do, before anything is made. The folder is read (bounded); no model is asked, no network is used and no container is started; the folder's path
@@ -207,33 +163,8 @@ class TaskChecks:
         return row
 
     def _request_for(self, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool) -> dict[str, Any]:
-        """What this start asks for, or a `BadRequest` in words (nothing is made for a refusal). The test command must be one the project offers in that folder; an install must be possible
-        (the readers accept the list, pytest is among the packages for the pytest command) and, unless the packages are already saved, the person must have confirmed that their names are sent."""
-        try:
-            where = plain_test_folder(folder)
-        except FolderRefused as exc:
-            raise BadRequest(str(exc)) from exc
-        if tests == "none":
-            if install:
-                raise BadRequest("Installing packages is for running tests. Choose a test command, or leave Install unticked.")
-            if where:
-                raise BadRequest("A folder is for running tests. Choose a test command, or leave the folder empty.")
-            return {"folder": "", "install": False, "confirmed": False}
-        if not any(o.command == tests and o.folder == where for o in offered_tests(root)):
-            place = f' in "{where}"' if where else ""
-            raise BadRequest(f'The project has no {_NOUN[tests]} tests{place} that the check could find, so it cannot run them. Choose "{TEST_LABELS["none"]}" or another command.')
-        if not install:  # the confirmation belongs to an install: without one it is ignored, not stored
-            if tests == "python-pytest":
-                raise BadRequest("pytest has to be among the project's packages, so Install must be ticked for it.")
-            return {"folder": where, "install": False, "confirmed": False}
-        plan = self.installer.plan(SUITES[tests].kind, root, where)
-        if plan.refused:
-            raise BadRequest(f"These packages cannot be installed: {'; '.join(plan.refused)}")
-        if tests == "python-pytest" and not plan.has_pytest:
-            raise BadRequest("pytest is not among the project's packages.")
-        if plan.cached is None and not confirm_packages_sent:
-            raise BadRequest(CONFIRM_PACKAGES)
-        return {"folder": where, "install": True, "confirmed": bool(confirm_packages_sent)}
+        """What this start asks for, or a `BadRequest` in words (nothing is made for a refusal): `check_request.request_for`, the one place that decides it."""
+        return request_for(self.installer, root, tests, folder, install, confirm_packages_sent)
 
     def start(
         self, rid: str, tests: str, user: str = LOCAL_USER_ID, *, folder: str = "", install: bool = False, confirm_packages_sent: bool = False,
@@ -304,7 +235,7 @@ class TaskChecks:
                 request = request_of(check) if check is not None else dict(_NO_REQUEST)
             if check is None or run is None:
                 return
-            installer = _Bound(self.installer, request["confirmed"]) if request["install"] else None
+            installer = Bound(self.installer, request["confirmed"]) if request["install"] else None
             report = run_checks(
                 self._folder(run), self._proposals(run), check.tests_choice, self.checks, self.work_root / cid, folder=request["folder"], installer=installer,
             )

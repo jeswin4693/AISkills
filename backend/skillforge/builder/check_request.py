@@ -1,0 +1,99 @@
+"""What a check may be asked for, decided in one place (slice AU for the manual check, moved here in slice AW).
+
+A check of a run's change is asked for in two ways: a person presses **Check the change** after the run (`task_checks.py`), or turns on **checks** on the start form so that the run's model can ask
+for them itself (`task_runs.py`, slice AW). Both must answer the same question the same way: is this test command one the project offers, can its packages be installed, and has the person
+confirmed what is sent? That is `request_for`. It lives here, and not in either of them, because `task_checks.py` already imports `task_runs.py` and a rule held by both must be held by neither.
+
+Nothing here uses the network, a container or a model: it reads names and the project's own package lists.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from ..conductor.check_copy import offered_tests
+from ..conductor.checks import SUITES, TEST_LABELS, FolderRefused, plain_test_folder
+from ..conductor.install import InstallPlan, InstallResult, PackageInstaller
+from .errors import BadRequest
+
+SENDS_PACKAGES = (
+    "Installing sends the names and versions of the packages the project lists to the public registry (pypi.org for Python, registry.npmjs.org for Node). No file contents leave, and no "
+    "package's setup code is run: only prebuilt Python wheels, and npm with its install scripts switched off. The packages are saved on this computer, so the same list is not sent again. "
+    "The tests then run with no network."
+)
+CONFIRM_PACKAGES = (
+    "Installing these packages sends their names and versions to the public package registry. Nothing has been sent: tick the box that confirms it, then start the check again."
+)
+NOUN = {"python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node"}  # what to call the tests of a command that the project does not have
+
+
+class Bound:
+    """The installer as `run_checks` uses it (`install(kind, root, folder)`), with the one thing the person decided fixed in it: whether the network may be used. A check asked for without the
+    confirmation that package names are sent (the packages were saved then) gets `allow_network=False`, so if they are gone by the time it runs nothing is sent."""
+
+    def __init__(self, installer: PackageInstaller, allow_network: bool) -> None:
+        self._installer = installer
+        self._allow_network = allow_network
+
+    def install(self, kind: str, root: Path, folder: str = "") -> InstallResult:
+        return self._installer.install(kind, root, folder, allow_network=self._allow_network)
+
+
+def install_view(plan: InstallPlan) -> dict[str, Any]:
+    """What an install of this list would do, as the page reads it: what was read, how many packages, the reasons a list is refused (fixed words, line numbers and strict tokens only), the
+    date of the saved copy (never where it is kept) and whether starting would use the network."""
+    return {
+        "kind": plan.kind, "files": list(plan.files), "packages": plan.packages, "install_scripts": plan.install_scripts, "floating": plan.floating, "refused": list(plan.refused),
+        "cached": {"installed_at": plan.cached.installed_at, "floating": plan.cached.floating} if plan.cached is not None else None,
+        "needs_network": not plan.refused and plan.cached is None,
+    }
+
+
+def offers(installer: PackageInstaller, root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every (folder, test command) the project offers, each with what an install of its packages would do, and the ones that are NOT offered with the reason. The packages are read once for
+    each (kind, folder). `python-pytest` is offered only where `pytest` is among the project's own packages: the check never adds a package the project did not list. Nothing here uses
+    the network or a container."""
+    plans: dict[tuple[str, str], InstallPlan] = {}
+    offered: list[dict[str, Any]] = []
+    not_offered: list[dict[str, Any]] = []
+    for offer in offered_tests(root):
+        kind = SUITES[offer.command].kind
+        plan = plans.setdefault((kind, offer.folder), installer.plan(kind, root, offer.folder))
+        item = {"id": offer.command, "folder": offer.folder, "label": TEST_LABELS[offer.command]}
+        if offer.command == "python-pytest" and not plan.has_pytest:
+            reason = "The project's packages cannot be read, so it is not known whether pytest is among them." if plan.refused else "pytest is not among the project's packages."
+            not_offered.append({**item, "reason": reason})
+        else:
+            offered.append({**item, "install": install_view(plan)})
+    return offered, not_offered
+
+
+def request_for(installer: PackageInstaller, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool) -> dict[str, Any]:
+    """What this request asks for, or a `BadRequest` in words (nothing is made for a refusal). The test command must be one the project offers in that folder; an install must be possible
+    (the readers accept the list, pytest is among the packages for the pytest command) and, unless the packages are already saved, the person must have confirmed that their names are sent."""
+    try:
+        where = plain_test_folder(folder)
+    except FolderRefused as exc:
+        raise BadRequest(str(exc)) from exc
+    if tests == "none":
+        if install:
+            raise BadRequest("Installing packages is for running tests. Choose a test command, or leave Install unticked.")
+        if where:
+            raise BadRequest("A folder is for running tests. Choose a test command, or leave the folder empty.")
+        return {"folder": "", "install": False, "confirmed": False}
+    if not any(o.command == tests and o.folder == where for o in offered_tests(root)):
+        place = f' in "{where}"' if where else ""
+        raise BadRequest(f'The project has no {NOUN[tests]} tests{place} that the check could find, so it cannot run them. Choose "{TEST_LABELS["none"]}" or another command.')
+    if not install:  # the confirmation belongs to an install: without one it is ignored, not stored
+        if tests == "python-pytest":
+            raise BadRequest("pytest has to be among the project's packages, so Install must be ticked for it.")
+        return {"folder": where, "install": False, "confirmed": False}
+    plan = installer.plan(SUITES[tests].kind, root, where)
+    if plan.refused:
+        raise BadRequest(f"These packages cannot be installed: {'; '.join(plan.refused)}")
+    if tests == "python-pytest" and not plan.has_pytest:
+        raise BadRequest("pytest is not among the project's packages.")
+    if plan.cached is None and not confirm_packages_sent:
+        raise BadRequest(CONFIRM_PACKAGES)
+    return {"folder": where, "install": True, "confirmed": bool(confirm_packages_sent)}

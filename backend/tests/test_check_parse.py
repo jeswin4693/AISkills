@@ -269,6 +269,24 @@ def test_pytest_a_forged_header_and_failure_line_cannot_make_a_wrong_list_look_c
     assert result.names_complete is False  # the closing line says nothing failed, so one name is one too many: names are not trusted
 
 
+def test_pytest_names_are_read_after_the_last_header_when_a_test_printed_a_header_of_its_own():
+    text = (
+        "=== short test summary info ===\nFAILED fake.py::early - x\n"  # printed by a test, under "Captured stdout"
+        "=== FAILURES ===\n"
+        "=== short test summary info ===\nFAILED test_x.py::test_real - assert 1 == 2\n"  # pytest's own
+        "=== 1 failed, 1 passed in 0.1s ===\n"
+    )
+    result = parse_pytest(text)
+    assert result.failed == ("test_x.py::test_real",) and result.names_complete is True
+
+
+def test_pytest_a_failure_line_with_no_header_above_the_closing_line_is_never_a_name():
+    passed = parse_pytest("FAILED fake.py::forged - x\n=== 2 passed in 0.1s ===\n")
+    assert (passed.ran, passed.failed, passed.names_complete) == (2, (), True)
+    claimed = parse_pytest("FAILED fake.py::forged - x\n=== 1 failed in 0.1s ===\n")  # a failure is claimed, but nothing names it: the list is incomplete, and the forged line is not it
+    assert (claimed.failed, claimed.names_complete) == ((), False)
+
+
 def test_pytest_a_name_with_spaces_and_a_message_with_a_dash():
     text = fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", "FAILED test_x.py::test_bad[a b] - boom - more")
     assert "test_x.py::test_bad[a b]" in parse_pytest(text).failed

@@ -71,10 +71,27 @@ def test_run_args_refuse_a_bad_env_name(tmp_path: Path, name: str):
         docker_run_args("python:3.13-slim", tmp_path, TOOLS, Limits(), "n1", env={name: "x"})
 
 
-@pytest.mark.parametrize("value", ["a\nb", "a\x00b", "a\rb"])
+@pytest.mark.parametrize("value", ["a\nb", "a\x00b", "a\rb", "x" * 1001])  # a line break, a NUL, and one character more than the 1,000 a value may have
 def test_run_args_refuse_a_bad_env_value(tmp_path: Path, value: str):
     with pytest.raises(ValueError):
         docker_run_args("python:3.13-slim", tmp_path, TOOLS, Limits(), "n1", env={"A": value})
+
+
+def test_run_args_accept_an_env_value_of_exactly_the_longest_length(tmp_path: Path):
+    assert pairs(docker_run_args("python:3.13-slim", tmp_path, TOOLS, Limits(), "n1", env={"A": "x" * 1000}), "--env")[-1] == "A=" + "x" * 1000
+
+
+@pytest.mark.parametrize("value", [5, None, b"x", ["x"]])
+def test_run_args_refuse_an_env_value_that_is_not_text(tmp_path: Path, value):
+    with pytest.raises(ValueError):  # a ValueError in words, never a TypeError from somewhere inside
+        docker_run_args("python:3.13-slim", tmp_path, TOOLS, Limits(), "n1", env={"A": value})
+
+
+def test_run_args_refuse_a_folder_whose_path_holds_a_comma(tmp_path: Path):
+    folder = tmp_path / "a,b"  # in `-v host:target` a comma could be read as the start of another option by a tool that splits on it
+    folder.mkdir()
+    with pytest.raises(ValueError):
+        docker_run_args("python:3.13-slim", tmp_path, TOOLS, Limits(), "n1", mounts=[Mount(folder, "/deps")])
 
 
 @pytest.mark.parametrize("workdir", ["/etc", "/skill/../x", "/skill/a b", "skill", "/skill/", "/skill//a", "/skillx", "/skill/a/../..", "/skill/a:b"])
@@ -153,10 +170,21 @@ def test_install_args_allow_exactly_one_writable_mount_and_it_is_out(tmp_path: P
         install_cmd(tmp_path, mounts=bad)
 
 
-@pytest.mark.parametrize("workdir", ["/etc", "/out/../x", "/skill", "out", "/out/a b", "/tmp/../etc"])
+@pytest.mark.parametrize("workdir", ["/", "/etc", "/out/../x", "/skill", "out", "/out/a b", "/tmp/../etc", "/in", "/tools"])  # only the scratch disk and /out, never the root or the read-only inputs
 def test_install_args_refuse_a_bad_workdir(tmp_path: Path, workdir: str):
     with pytest.raises(ValueError):
         install_cmd(tmp_path, workdir=workdir)
+
+
+def test_install_args_allow_at_most_eight_folders(tmp_path: Path):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    reads = [Mount(shared, f"/m{i}") for i in range(7)]
+    assert len(pairs(install_cmd(tmp_path, mounts=[*reads, Mount(out, "/out", writable=True)]), "-v")) == 8  # eight is the most
+    with pytest.raises(ValueError):
+        install_cmd(tmp_path, mounts=[*reads, Mount(shared, "/m7"), Mount(out, "/out", writable=True)])  # nine
 
 
 @pytest.mark.parametrize("workdir", ["/tmp", "/tmp/work", "/out", "/out/work"])
@@ -285,6 +313,35 @@ def test_run_install_ignores_a_poll_that_fails(tmp_path: Path):
 
     run = installing(tmp_path, fake, Watch(measure, 100, 10))
     assert run.killed_for == "" and run.result.exit_code == 0 and len(polls) >= 3
+
+
+def test_run_install_gives_the_run_the_installs_own_time_limit(tmp_path: Path):
+    seen: list[tuple[str, object]] = []
+
+    def runner(cmd, *, capture_output=True, timeout=None, **kw):
+        seen.append((cmd[1], timeout))
+        return subprocess.CompletedProcess(cmd, 0, b"COPIED 1 SKIPPED 0\n", b"")
+
+    (tmp_path / "out").mkdir()
+    status = SandboxStatus(True, "ok", "linux")
+    run_install("python:3.13-slim", [Mount(tmp_path / "out", "/out", writable=True)], TOOLS, INSTALL_LIMITS, workdir="/tmp", env={}, watch=None, probe=lambda: status, runner=runner, poll_s=0.0, sleep=lambda s: None)
+    assert seen == [("run", INSTALL_LIMITS.timeout_s)]  # the limit the runner enforces is the install's 300 seconds, not the test box's and not longer
+
+
+def test_run_install_kills_the_container_when_the_wait_is_interrupted(tmp_path: Path):
+    fake = FakeDocker(hang=True)  # a run that only a kill ends
+    (tmp_path / "out").mkdir()
+    status = SandboxStatus(True, "ok", "linux")
+
+    def interrupted(seconds: float) -> None:
+        while not fake.calls:  # let the worker start its `docker run` first, so the test is not racing it
+            time.sleep(0.001)
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run_install("python:3.13-slim", [Mount(tmp_path / "out", "/out", writable=True)], TOOLS, INSTALL_LIMITS, workdir="/tmp", env={}, watch=None, probe=lambda: status, runner=fake, poll_s=0.0, sleep=interrupted)
+    assert fake.killed.wait(5)  # a container must never be left running because the server was stopped
+    assert len(fake.kills()) == 1 and fake.kills()[0][2] == pair_after(fake.calls[0], "--name")
 
 
 def test_run_install_passes_on_an_error_from_the_run_and_kills_nothing_it_did_not_start(tmp_path: Path):

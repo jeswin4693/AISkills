@@ -122,7 +122,12 @@ REFUSED_LINES = [
     "--prefer-binary", "--no-index", "https://example.com/pkg-1.0-py3-none-any.whl", "pkg @ https://example.com/pkg.whl", "pkg@https://example.com/pkg.whl",
     "git+https://github.com/x/y.git", "svn+https://x.example/repo", "./local", "../x", "/abs/path", "C:\\x\\y.whl", "file:///x/y.whl", "my pkg==1", "p\u00e4ckage==1", "pkg===1",
     "pkg==1 .2", "pkg==", "==1", "[extra]==1", "pkg[extra==1", "pkg>=1,", "pkg>=1,,<2", "-r", "-r ", "pkg --global-option=x", "pkg==1 --install-option=x", "pkg==1 --hash=md5:abc",
-    "pkg==1 --hash=sha256:short", "${HOME}/x", "pkg==${V}", "pkg==1; os_name == 'x'; extra", "pkg==1 ; $(touch x)", "pkg==1 ; `id`", "-", "--", "pkg\x00==1", "a" * 150 + "==1",
+    "pkg==1 --hash=sha256:short", "${HOME}/x", "pkg==${V}", "pkg==1; os_name == 'x'; extra", "pkg==1 ; $(touch x)", "pkg==1 ; `id`", "-", "--",
+    # near misses of the hash rule and the marker rule: the nearest thing that is NOT allowed (sha1, a short sha256), and characters a marker has no use for
+    "pkg==1 --hash=sha1:" + "ab" * 20, "pkg==1 --hash=sha256:" + "ab" * 20, "pkg==1 ; os_name == 'a@b'", "pkg==1 ; os_name == 'x:y'", "pkg==1 ; os_name == 'x/y'", "pkg==1 ; os_name == 'a|b'",
+    "pkg==1 ; os_name == 'a&b'",
+    # characters that look like nothing but that Python's split() (and pip's splitlines()) treat as white space or as a line end: only the printable check refuses them
+    "pkg==1" + chr(0xA0), "pkg==1" + chr(0x0B), "pkg==1" + chr(0x1C), "pkg==1" + chr(0x85), "pkg==1" + chr(0x2028), "pkg\x00==1", "a" * 150 + "==1",
 ]
 
 
@@ -237,13 +242,107 @@ def test_python_more_than_two_thousand_requirements_are_refused(tmp_path: Path):
 def test_python_a_file_over_the_size_limit_is_refused_before_it_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(deps, "REQ_FILE_MAX", 100)
     write(tmp_path, "requirements.txt", "a==1\n" * 100)
-    assert "too large" in " ".join(refused(read_python, tmp_path, "").reasons).lower()
+    assert "is too large (500 bytes; the most is 100)" in " ".join(refused(read_python, tmp_path, "").reasons)  # says how large it is: it was measured, not read
 
 
 def test_python_more_than_twenty_requirements_files_are_refused(tmp_path: Path):
     for i in range(21):
         write(tmp_path, f"requirements{i}.txt", "a==1\n")
     assert "20" in " ".join(refused(read_python, tmp_path, "").reasons)
+
+
+def test_python_more_than_twenty_files_in_the_folder_are_refused_before_any_of_them_is_read(tmp_path: Path):
+    for i in range(21):
+        write(tmp_path, f"requirements{i}.txt", "-e .\n")  # each would be refused for its own line if it were read
+    assert list(refused(read_python, tmp_path, "").reasons) == ["There are more than 20 requirements files in the chosen folder."]
+
+
+# ---- Python: the real limits, and the second line of defence behind each rule (found by the deliberate breaks) --------------------------------
+
+
+def padded(total: int, head: str = "a==1\n") -> str:
+    """`head`, then comment lines, in exactly `total` bytes (a comment is no requirement, and each line is far under the line limit)."""
+    parts, rest = [head], total - len(head)
+    while rest > 0:
+        step = min(rest, 100)
+        parts.append("#" * (step - 1) + "\n")
+        rest -= step
+    return "".join(parts)
+
+
+def test_python_a_requirements_file_may_be_two_hundred_thousand_bytes_and_not_one_more(tmp_path: Path):
+    write(tmp_path, "requirements.txt", padded(200_000))
+    assert read_python(tmp_path, "").packages == 1
+    write(tmp_path, "requirements.txt", padded(200_001))
+    assert "is too large (200,001 bytes; the most is 200,000)" in " ".join(refused(read_python, tmp_path, "").reasons)
+
+
+def test_python_a_line_may_be_a_thousand_characters_and_not_one_more(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "a==1\n#" + "x" * 999 + "\n")
+    assert read_python(tmp_path, "").packages == 1
+    write(tmp_path, "requirements.txt", "a==1\n#" + "x" * 1000 + "\n")
+    assert "requirements.txt line 2: the line is longer than 1000 characters" in " ".join(refused(read_python, tmp_path, "").reasons)
+
+
+@pytest.mark.parametrize("include", ["../outside.txt", "/etc/passwd", "C:/x/y.txt", "nested/../../outside.txt", "$HOME/x.txt", "${REQS}/x.txt", "a b.txt", "reqs/"])
+def test_python_an_odd_include_is_refused_as_not_a_plain_path_before_any_file_is_looked_for(tmp_path: Path, include: str):
+    write(tmp_path, "proj/requirements.txt", f"flask==3.0\n-r {include}\n")  # the file reader would refuse these too; this says the path rule did it first
+    assert "plain relative path" in " ".join(refused(read_python, tmp_path / "proj", "").reasons)
+
+
+def test_python_an_include_written_with_a_backslash_is_the_same_file(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "-r reqs\\base.txt\n")
+    write(tmp_path, "reqs/base.txt", "a==1\n")
+    found = read_python(tmp_path, "")
+    assert found.text == "a==1\n" and found.files == ("reqs/base.txt", "requirements.txt")
+
+
+def test_python_has_pytest_only_when_a_requirement_is_named_pytest(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "flask==3.0\npytest-cov==5.0\n")
+    assert read_python(tmp_path, "").has_pytest is False  # a plugin is not pytest
+    write(tmp_path, "requirements.txt", "flask==3.0\nPyTest>=8\n")
+    assert read_python(tmp_path, "").has_pytest is True  # spelled any way
+
+
+def test_python_one_package_pinned_to_different_versions_under_different_markers_is_allowed(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "numpy==1.26.4 ; python_version < '3.10'\nnumpy==2.0.0 ; python_version >= '3.10'\n")
+    found = read_python(tmp_path, "")
+    assert found.packages == 2 and found.floating is False
+
+
+def test_python_a_version_with_a_second_limit_is_not_a_pin(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "pkg==1.0,!=1.0.1\n")
+    assert read_python(tmp_path, "").floating is True  # what it installs can still change: it is not one exact version
+
+
+def test_python_a_comment_that_ends_with_a_backslash_does_not_join_the_line_after_it(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "# see the notes \\\nflask==3.0\n   # indented too \\\nrequests==2.0\n")
+    assert read_python(tmp_path, "").text == "flask==3.0\nrequests==2.0\n"
+
+
+def test_python_a_file_with_old_mac_line_endings_is_read_line_by_line(tmp_path: Path):
+    write(tmp_path, "requirements.txt", b"flask==3.0\rrequests==2.0\r")
+    assert read_python(tmp_path, "").text == "flask==3.0\nrequests==2.0\n"
+
+
+def test_python_a_tab_is_white_space_like_a_space(tmp_path: Path):
+    write(tmp_path, "requirements.txt", "flask\t>=\t3.0\n")
+    assert read_python(tmp_path, "").text == "flask>=3.0\n"
+
+
+def test_python_a_requirements_file_with_a_second_name_on_disk_is_refused(tmp_path: Path):
+    write(tmp_path, "elsewhere.txt", "a==1\n")
+    (tmp_path / "proj").mkdir()
+    try:
+        os.link(tmp_path / "elsewhere.txt", tmp_path / "proj" / "requirements.txt")
+    except OSError:
+        pytest.skip("this file system cannot make a hard link")
+    assert "hard link" in " ".join(refused(read_python, tmp_path / "proj", "").reasons)
+
+
+def test_python_a_requirements_txt_that_is_a_folder_is_refused_as_not_a_file(tmp_path: Path):
+    (tmp_path / "requirements.txt").mkdir()
+    assert "is not a file" in " ".join(refused(read_python, tmp_path, "").reasons)
 
 
 # ---- Node -----------------------------------------------------------------------------------------------------------------------------------
@@ -330,6 +429,8 @@ def test_node_a_package_json_that_is_not_an_object_is_refused(tmp_path: Path, te
         "https://registry.npmjs.org.evil.example/x/-/x-1.tgz", "https://registry.npmjs.org@evil.example/x/-/x-1.tgz", "https://user:pw@registry.npmjs.org/x/-/x-1.tgz",
         "https://registry.npmjs.org:444/x/-/x-1.tgz", "https://REGISTRY.npmjs.org.evil.example/x", "//registry.npmjs.org/x", "registry.npmjs.org/x", "", "https://registry.npmjs.org/x y",
         "https://registry.npmjs.org/x\n", "ftp://registry.npmjs.org/x", "https://registry.npmjs.org\\@evil.example/x", "https://registry.npmjs.org/../../x",
+        # an empty piece of the path, and a "." or ".." written with percent signs (a server may decode them): the path may not climb or be empty
+        "https://registry.npmjs.org/x//-/x-1.tgz", "https://registry.npmjs.org//x", "https://registry.npmjs.org/%2e%2e/x", "https://registry.npmjs.org/x/%2E%2E/y", "https://registry.npmjs.org/%2e/x",
     ],
 )
 def test_node_a_package_that_is_not_from_the_public_registry_is_refused(tmp_path: Path, resolved: str):
@@ -342,7 +443,7 @@ def test_node_the_registry_host_is_matched_in_any_letter_case(tmp_path: Path):
     assert read_node(tmp_path, "").packages == 2  # left-pad and x: the project's own entry ("") is not a package
 
 
-@pytest.mark.parametrize("entry", [{"version": "1.0.0", "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}, {"version": "1.0.0"}, {"link": True, "resolved": "packages/x"}, "not an object", 5, None])
+@pytest.mark.parametrize("entry", [{"version": "1.0.0", "resolved": "https://registry.npmjs.org/x/-/x-1.0.0.tgz"}, {"version": "1.0.0"}, {"link": True, "resolved": "packages/x"}, "not an object", 5, None, {"version": "1.0.0", "integrity": OK_INTEGRITY}, {**package("x"), "link": True}])
 def test_node_an_entry_without_integrity_without_an_address_that_is_a_link_or_not_an_object_is_refused(tmp_path: Path, entry):
     node_project(tmp_path, lockfile({"node_modules/x": entry}))
     refused(read_node, tmp_path, "")
@@ -373,6 +474,76 @@ def test_node_json_nested_ten_thousand_deep_is_refused_not_a_crash(tmp_path: Pat
     refused(read_node, tmp_path, "")
 
 
+# ---- Node: the real limits, and each rule when nothing else would refuse the same input (found by the deliberate breaks) ---------------------
+
+
+def nested(levels: int) -> list:
+    value: list = []
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+def test_node_json_may_nest_sixty_four_levels_and_not_more(tmp_path: Path):
+    # the file's own object is the first level, so a list of 63 levels inside it makes 64 (100 deep would not crash Python's own parser: the refusal is ours)
+    node_project(tmp_path, lockfile(), pkg=json.dumps({"name": "app", "deep": nested(63)}))
+    assert read_node(tmp_path, "").packages == 1
+    node_project(tmp_path, lockfile(), pkg=json.dumps({"name": "app", "deep": nested(64)}))
+    assert "nested too deeply" in " ".join(refused(read_node, tmp_path, "").reasons)
+    node_project(tmp_path, lockfile(deep=nested(64)))
+    assert "nested too deeply" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+def test_node_package_json_may_be_a_million_bytes_and_not_one_more(tmp_path: Path):
+    base = json.dumps({"name": "app", "pad": ""})
+    node_project(tmp_path, lockfile(), pkg=json.dumps({"name": "app", "pad": "x" * (1_000_000 - len(base))}))
+    assert read_node(tmp_path, "").packages == 1
+    node_project(tmp_path, lockfile(), pkg=json.dumps({"name": "app", "pad": "x" * (1_000_001 - len(base))}))
+    assert "is too large (1,000,001 bytes; the most is 1,000,000)" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+def test_node_a_lockfile_may_be_twelve_million_bytes_and_not_one_more(tmp_path: Path):
+    base = lockfile(pad="")
+    node_project(tmp_path, lockfile(pad="x" * (12_000_000 - len(base))))
+    assert read_node(tmp_path, "").packages == 1
+    node_project(tmp_path, lockfile(pad="x" * (12_000_001 - len(base))))
+    assert "is too large (12,000,001 bytes; the most is 12,000,000)" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_node_a_constant_that_is_not_json_is_refused_in_words(tmp_path: Path, constant: str):
+    node_project(tmp_path, lockfile(), pkg='{"name": "app", "x": ' + constant + "}")
+    assert "not valid JSON" in " ".join(refused(read_node, tmp_path, "").reasons)
+    node_project(tmp_path, lockfile().replace('"requires": true', '"requires": ' + constant))
+    assert "not valid JSON" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+def test_node_the_lockfile_is_written_again_with_only_the_parts_that_were_checked(tmp_path: Path):
+    node_project(tmp_path, lockfile(dependencies={"left-pad": {"version": "1.3.0"}}, evil="https://evil.example/"))
+    assert sorted(json.loads(read_node(tmp_path, "").lock)) == ["lockfileVersion", "name", "packages", "requires"]
+
+
+@pytest.mark.parametrize("own", [{"name": "app", "workspaces": ["packages/*"]}, "a string"])
+def test_node_a_lockfile_whose_own_entry_has_workspaces_or_is_not_an_object_is_refused(tmp_path: Path, own):
+    node_project(tmp_path, lockfile({"": own}))
+    assert "workspaces" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+@pytest.mark.parametrize("key", ["packages/x", "node_modules/../x", "node_modules/x/../../y", "node_modules/", "node_modules/a b", "x", "node_modules/" + "a" * 300])
+def test_node_a_lockfile_key_that_is_not_a_plain_node_modules_path_is_refused(tmp_path: Path, key: str):
+    node_project(tmp_path, lockfile({key: package("x")}))  # a perfectly good package under a bad name: only the key can be at fault
+    assert "node_modules path" in " ".join(refused(read_node, tmp_path, "").reasons)
+
+
+def test_node_a_bundled_package_needs_no_address_or_hash_but_a_bad_address_is_still_refused(tmp_path: Path):
+    node_project(tmp_path, lockfile({"node_modules/x": {"version": "1.0.0", "inBundle": True}}))
+    assert read_node(tmp_path, "").packages == 2
+    node_project(tmp_path, lockfile({"node_modules/x": {"version": "1.0.0", "inBundle": True, "resolved": "https://evil.example/x.tgz"}}))
+    refused(read_node, tmp_path, "")
+    node_project(tmp_path, lockfile({"node_modules/x": {"version": "1.0.0", "inBundle": "yes"}}))  # only the real `true` counts
+    refused(read_node, tmp_path, "")
+
+
 # ---- the files a change must not edit -------------------------------------------------------------------------------------------------------
 
 
@@ -381,6 +552,11 @@ def test_edits_dependencies_names_the_dependency_files_in_any_folder_and_letter_
         "requirements.txt", "backend/requirements-dev.txt", "Requirements_Test.TXT", "pyproject.toml", "setup.py", "SETUP.CFG", "Pipfile", "Pipfile.lock", "poetry.lock", "web/package.json",
         "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", ".npmrc", "a/b/pip.conf", "constraints.txt", "constraints-dev.txt", "app\\package.json",
     ]
+    assert edits_dependencies(paths) == sorted(paths)
+
+
+def test_edits_dependencies_sees_a_name_with_trailing_dots_or_spaces_which_windows_ignores():
+    paths = ["package.json.", "web/requirements.txt ", "pyproject.toml. ."]
     assert edits_dependencies(paths) == sorted(paths)
 
 

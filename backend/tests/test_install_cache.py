@@ -22,6 +22,7 @@ from skillforge.conductor.install_cache import (
     FLOATING_MAX_AGE_S,
     IN_USE_S,
     KEY_LENGTH,
+    READY_MAX,
     TOTAL_MAX_BYTES,
     InstallCache,
     InstallFailed,
@@ -84,6 +85,7 @@ def names(root: Path) -> list[str]:
 def test_the_bounds_are_the_designs():
     assert (KEY_LENGTH, ENTRY_MAX_BYTES, ENTRY_MAX_FILES, TOTAL_MAX_BYTES) == (32, 600_000_000, 60_000, 2_000_000_000)
     assert (FLOATING_MAX_AGE_S, IN_USE_S) == (7 * DAY, 15 * 60)
+    assert READY_MAX == 4_096
 
 
 # ---- the key ----------------------------------------------------------------------------------------------------------------------------------
@@ -272,6 +274,28 @@ def test_a_huge_ready_json_is_not_read(tmp_path: Path):
     assert cache.find(key(5), floating=False) is None
 
 
+def test_a_ready_json_may_be_four_kilobytes_and_not_one_byte_more(tmp_path: Path):
+    cache, _ = make_cache(tmp_path)
+    exact = json.dumps(GOOD)
+    plant(cache.root, key(5), exact + " " * (READY_MAX - len(exact)))  # white space after the JSON is still valid JSON: only the size can refuse it
+    assert cache.find(key(5), floating=False) is not None
+    over = json.dumps({**GOOD, "key": key(6)})
+    plant(cache.root, key(6), over + " " * (READY_MAX + 1 - len(over)))
+    assert cache.find(key(6), floating=False) is None
+
+
+def test_a_ready_json_that_is_a_link_is_not_believed(tmp_path: Path):
+    cache, _ = make_cache(tmp_path)
+    folder = plant(cache.root, key(5), None)
+    real = tmp_path / "somewhere-else.json"
+    real.write_text(json.dumps(GOOD))
+    try:
+        (folder / "ready.json").symlink_to(real)
+    except OSError:
+        pytest.skip("this account cannot make symbolic links")
+    assert cache.find(key(5), floating=False) is None
+
+
 def test_sweep_removes_private_folders_a_stopped_server_left_and_nothing_else(tmp_path: Path):
     cache, _ = make_cache(tmp_path)
     cache.make(key(1), floating=False, packages=1, build=filler())
@@ -281,6 +305,19 @@ def test_sweep_removes_private_folders_a_stopped_server_left_and_nothing_else(tm
     (cache.root / "someone").mkdir()
     assert cache.sweep() == 2
     assert names(cache.root) == [key(1), "notes.txt", "someone"]  # a valid entry, and what is not ours, stay
+
+
+def test_sweep_leaves_a_private_folder_that_is_being_built_right_now(tmp_path: Path):
+    cache, _ = make_cache(tmp_path)
+    seen: dict[str, object] = {}
+
+    def build(path: Path) -> None:
+        (path / "pkg.py").write_text("x = 1\n")
+        seen["removed"] = cache.sweep()  # another thread's start-up sweep, while this very build is still filling its folder
+        seen["still_there"] = path.exists()
+
+    entry = cache.make(key(1), floating=False, packages=1, build=build)
+    assert seen == {"removed": 0, "still_there": True} and (entry.path / "pkg.py").exists()
 
 
 def test_sweep_with_no_cache_folder_does_nothing(tmp_path: Path):
@@ -325,6 +362,16 @@ def test_a_pinned_entry_is_found_at_four_hundred_days(tmp_path: Path):
     cache.make(key(1), floating=False, packages=1, build=filler())
     clock.now += 400 * DAY
     assert cache.find(key(1), floating=False) is not None
+
+
+def test_either_the_asker_or_the_entry_saying_floating_makes_it_expire(tmp_path: Path):
+    cache, clock = make_cache(tmp_path)
+    cache.make(key(1), floating=False, packages=1, build=filler())  # the entry says: pinned
+    cache.make(key(2), floating=True, packages=1, build=filler())  # the entry says: floating
+    clock.now += FLOATING_MAX_AGE_S + 60
+    assert cache.find(key(1), floating=True) is None  # the asker says the list is floating (a damaged or out-of-date entry must not outlive that)
+    assert cache.find(key(2), floating=False) is None  # the entry itself says floating
+    assert cache.find(key(1), floating=False) is not None  # both say pinned: it does not expire
 
 
 def test_find_touches_the_entry(tmp_path: Path):
@@ -408,6 +455,19 @@ def test_prune_does_not_touch_an_entry_that_is_being_made_or_a_private_folder(tm
     release.set()
     thread.join(10)
     assert cache.find(key(4), floating=False) is not None
+
+
+def test_prune_skips_an_entry_whose_key_is_being_made_or_replaced_right_now(tmp_path: Path):
+    cache, clock = make_cache(tmp_path, total_max=1)  # everything is over the bound
+    cache.make(key(1), floating=False, packages=1, build=filler())
+    clock.now += DAY  # no longer "in use": only the lock can protect it now
+    held = cache._lock_for(key(1))  # what `make` holds while it finds, replaces or builds this key (white box: there is no other way to hold it still)
+    assert held.acquire(blocking=False)
+    try:
+        assert cache.prune() == 0 and (cache.root / key(1)).is_dir()
+    finally:
+        held.release()
+    assert cache.prune() == 1 and not (cache.root / key(1)).exists()  # once the lock is free it goes
 
 
 def test_a_successful_make_prunes_afterwards(tmp_path: Path):

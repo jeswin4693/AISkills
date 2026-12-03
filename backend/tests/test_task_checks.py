@@ -24,7 +24,7 @@ from test_runner_actions import link_to
 from test_task_runs import Lab, edit, finish, raw_row
 
 from skillforge.builder import BadRequest, Builder, SessionNotFound, WrongState
-from skillforge.builder.task_checks import CHECK_LIST_MAX
+from skillforge.builder.task_checks import CHECK_LIST_MAX, request_of
 from skillforge.conductor import check_copy
 from skillforge.conductor.checks import OUTCOMES, headline
 from skillforge.conductor.install import InstallPlan
@@ -791,6 +791,16 @@ def test_a_working_row_without_a_usable_request_is_run_as_the_project_folder_wit
     shown = lab.checks.get(lab.rid, cid)
     assert shown["status"] == "done" and lab.installer.calls == [] and "packages" not in shown["result"]["tests"]
     assert all(e == {} for e in lab.runner.extras)  # exactly as before slice AV
+
+
+def test_a_stored_confirmation_never_outlives_its_install():
+    def read(install: bool, confirmed: bool) -> dict:
+        row = raw_check("r1", result={"request": {"folder": "", "install": install, "confirmed": confirmed}})
+        return request_of(row)
+
+    assert read(False, True) == {"folder": "", "install": False, "confirmed": False}  # a tick with nothing to install is no consent to anything
+    assert read(True, True) == {"folder": "", "install": True, "confirmed": True}
+    assert read(True, False) == {"folder": "", "install": True, "confirmed": False}
 
 
 def test_a_folder_that_is_no_longer_in_the_project_fails_the_check_in_words(make, repo):

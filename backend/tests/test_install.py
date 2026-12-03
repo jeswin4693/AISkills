@@ -263,6 +263,22 @@ def test_a_comment_or_a_different_spelling_is_the_same_list(tmp_path: Path):
     assert installer.install("python", project, "").info["from_cache"] is True and len(runner.calls) == 1
 
 
+def test_the_node_key_covers_both_files_not_only_the_lockfile(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path, ok_node)
+    project = node_project(tmp_path)
+    installer.install("node", project, "")
+    assert installer.install("node", project, "").info["from_cache"] is True and len(runner.calls) == 1  # the same two files: the saved copy
+    package = project / "package.json"
+    package.write_text(json.dumps({"name": "app", "version": "1.0.0", "dependencies": {"left-pad": "^1.3.0"}, "description": "only package.json changed"}))
+    changed = installer.install("node", project, "")
+    assert len(runner.calls) == 2 and changed.info["from_cache"] is False  # same lockfile, another package.json: another folder
+    lock = project / "package-lock.json"
+    document = json.loads(lock.read_text())
+    document["packages"]["node_modules/left-pad"]["version"] = "1.0.1"
+    lock.write_text(json.dumps(document))
+    assert installer.install("node", project, "").info["from_cache"] is False and len(runner.calls) == 3  # and the lockfile alone changes it too
+
+
 def test_the_result_says_what_was_read_and_what_was_not_run(tmp_path: Path):
     installer, _, _ = maker(tmp_path)
     result = installer.install("python", python_project(tmp_path, "flask>=3\npytest==9.2.0\n", "app"), "app")
@@ -289,6 +305,7 @@ def bad_python(call: Call) -> InstallRun:
         ("files", lambda c: finished(code=137, killed_for="files"), None, "files"),
         ("offline", lambda c: finished(code=1, stderr="WARNING: Retrying after connection broken by NewConnectionError: Failed to establish a new connection: [Errno -3] Temporary failure in name resolution\nERROR: Could not find a version that satisfies the requirement flask==3\n"), None, "could not reach"),
         ("no_copy_line", lambda c: finished(stdout="Successfully installed flask\n"), None, "did not finish"),
+        ("no_copy_line_but_the_folder_is_there", lambda c: (ok_python(c), finished(stdout="Successfully installed flask\n"))[1], None, "did not finish"),  # exit 0 and the folder exists, but our copier never said it finished
         ("no_folder", lambda c: finished(), None, "did not finish"),
         ("not_writable", lambda c: finished(code=1, stderr="mkdir: cannot create directory '/out/site': Permission denied\n"), None, "Permission denied"),
         ("disk_full", lambda c: (_ for _ in ()).throw(OSError(28, "No space left on device")), None, "disk"),

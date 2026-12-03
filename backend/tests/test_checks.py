@@ -985,3 +985,17 @@ def test_a_folder_may_be_written_with_either_slash_and_a_trailing_one(tmp_path):
     runner = answer_tests(UT_OK, UT_OK)
     report = run_checks(root, propose(root, LAYOUT_EDIT), "python-unittest", runner, tmp_path / "work", folder="backend\\", installer=FakeInstaller())
     assert report.tests["folder"] == "backend" and runner.test_extras()[0]["workdir"] == "/skill/backend"
+
+
+# ---- the folder the tests start in (found by the deliberate breaks: no test named it) -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["my folder", "a b/c", ".hidden", "a/.cfg", "a$b", "a;b", "x" * 101, "a/" + "y" * 101])
+def test_a_folder_the_sandbox_would_not_accept_is_refused_in_words_before_anything_is_copied(folder):
+    with pytest.raises(checks.FolderRefused, match="letters, digits"):
+        checks.plain_test_folder(folder)
+
+
+@pytest.mark.parametrize("folder, clean", [("", ""), ("web", "web"), ("a/b", "a/b"), ("ok_dir-1.2", "ok_dir-1.2")])
+def test_a_plain_folder_is_kept_in_one_plain_form(folder, clean):
+    assert checks.plain_test_folder(folder) == clean

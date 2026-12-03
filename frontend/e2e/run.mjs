@@ -33,6 +33,7 @@ const modelFlag = path.join(scratch, "model-ready"); // the fake model counts as
 const regressFlag = path.join(scratch, "check-regress"); // while this file exists, the scripted sandbox fails one test of a project that holds a run's change (mock_server.py, ScriptedChecks)
 const installLog = path.join(scratch, "install-log"); // the scripted sandbox adds a line here for every INSTALL container a check starts, so the test can count them (slice AV)
 const installOfflineFlag = path.join(scratch, "install-offline"); // while this file exists, the scripted install container cannot reach the package registry
+const loopModeFile = path.join(scratch, "loop-mode"); // "fix" or "thrash": what a run that may check its own change does (mock_server.py, check_loop_action; slice AW)
 
 // ---- a store-only zip writer, so the test needs no zip library --------------------------------------
 function makeZip(entries) {
@@ -134,7 +135,7 @@ try {
   api = start(python, [path.join(here, "mock_server.py")], {
     cwd: backend,
     env: {
-      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag,
+      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag, E2E_LOOP_MODE_FILE: loopModeFile,
       E2E_API_PORT: API_PORT, SKILLFORGE_UI_ORIGINS: UI, // the API only accepts changes from origins it was told about
     },
   });
@@ -970,6 +971,7 @@ try {
   // Slice AS (Task Conductor step C5, first part): the approved plan can be RUN, read-only. The fake model (mock_server.py, conduct_action) reads api/routes.py, proposes an edit to it whose text
   // holds markup, asks one question, tries a file the plan does not allow, and finishes. The folder must be exactly as it was at the end.
   const runBox = () => page.getByRole("region", { name: "Run the plan" });
+  const contentsTick = () => runBox().getByRole("checkbox", { name: /^I understand that the contents of the files/ }); // the run form has more than one checkbox since slice AW
   const routesFile = path.join(mapDir, "api", "routes.py");
   const routesBefore = fs.readFileSync(routesFile, "utf8");
   // Slice AU: a unittest-style test file, so that the check of a run's change (section 9) has tests to offer. It is written BEFORE the first run (the page asks what a check would do as soon as a run has
@@ -990,7 +992,7 @@ try {
     assert.ok(await start.isDisabled(), "a run must not start before the consent is ticked");
     await runBox().getByText("Tick the box above: nothing is sent until you do.").waitFor();
     assert.equal(await runBox().getByLabel("Folder or GitHub link the plan was made for").inputValue(), mapDir, "the folder the plan was made from is offered");
-    await runBox().getByRole("checkbox").check();
+    await contentsTick().check();
     assert.ok(await start.isEnabled(), "with the folder and the consent a run can start");
     await shot(page, "35a-plan-run-start");
   });
@@ -1007,7 +1009,7 @@ try {
     await shot(page, "35e-plan-run-stopped");
   });
   await step("a run reads, changes part of a file and asks a question: it waits for the person, shows the diff as plain text, and the folder is untouched", async () => {
-    await runBox().getByRole("checkbox").check(); // a consent is for one run: the stopped one used it
+    await contentsTick().check(); // a consent is for one run: the stopped one used it
     await runBox().getByRole("button", { name: "Start the run" }).click();
     await runBox().getByText("Paused: the model asked a question that only you can answer.").waitFor({ timeout: 30000 });
     await runBox().getByLabel("Waiting for you").getByText("Should the tax also appear in the summary line?").waitFor(); // (the step's own result holds it too)
@@ -1310,6 +1312,195 @@ try {
     assert.deepEqual(copiesLeft(), [], "no copy is left in the data folder");
     assert.equal(dataFolder("installs").length, 1, "the saved packages are still there: another run of the same list can use them");
     for (const name of ["test_routes.py", "backend", "worker"]) fs.rmSync(path.join(mapDir, name), { recursive: true });
+    assert.deepEqual(treeOf(), mapTree.filter((name) => !FIXTURES.includes(name.replaceAll("\\", "/"))), "the folder is as it was before this slice's steps");
+  });
+  // Slice AW (Task Conductor step C5, fifth part, docs/check-loop.md): a run's model may ask for a check of its OWN change, read what it found and try again. The person turns it on (cleared by default)
+  // and chooses what the checks run; the model chooses none of it. The scripted model (mock_server.py, check_loop_action) edits, asks for a check, and either fixes the failing test ("fix") or edits
+  // again and leaves the same test failing ("thrash"); the scripted sandbox fails one test while a file holds the run's change. The gates, the copy, the verdicts and the stop rule are the real code.
+  const loopBox = () => runBox().getByRole("group", { name: "Let the model check its own change", exact: true });
+  const loopTick = () => loopBox().getByRole("checkbox", { name: "Let the model check its own change", exact: true });
+  const readOffers = () => loopBox().getByRole("button", { name: "Read what this project offers" });
+  const outputTick = () => loopBox().getByRole("checkbox", { name: /^I confirm that the end of my project's test output/ });
+  const loopPackages = () => loopBox().getByRole("group", { name: "The project's packages" });
+  const loopInstall = () => loopPackages().getByRole("checkbox", { name: "Install the project's packages first" });
+  const loopConfirm = () => loopPackages().getByRole("checkbox", { name: /^I confirm that the names and versions of these packages/ });
+  const loopUnittest = () => loopBox().getByRole("radio", { name: /^Python unittest/ });
+  const startRun = () => runBox().getByRole("button", { name: "Start the run" });
+  const runFolder = () => runBox().getByLabel("Folder or GitHub link the plan was made for");
+  const asked = () => runBox().locator('[aria-label="Checks the model asked for"]');
+  const noTestLine = () => runBox().locator("p").filter({ hasText: "no test or command is run" });
+  let optionAsks = 0; // how many times the page asked the server what the project offers for checks
+  page.on("request", (r) => {
+    if (r.url().endsWith("/api/task-runs/check-options")) optionAsks += 1;
+  });
+  // Everything a person ticks before a run with checks, in one place: the contents consent, the box, the offers read once for this folder, the root's unittest, and the output confirmation.
+  const armChecks = async () => {
+    await runFolder().fill(mapDir);
+    await contentsTick().check();
+    await loopTick().check();
+    if (!(await outputTick().isVisible())) await readOffers().click();
+    await loopUnittest().check();
+    await outputTick().check();
+  };
+  const planOfRuns = async () => (await (await fetch(`${API}/api/task-runs`)).json())[0].plan_id;
+  const runsOf = async (planId) => (await (await fetch(`${API}/api/task-runs?plan=${planId}`)).json()).length;
+  await step("a run may check its own change only if the person says so: the box is cleared, nothing is asked until the folder is given and the person clicks, and Start waits for every confirmation", async () => {
+    writeMap("test_routes.py", "import unittest\n\n\nclass Routes(unittest.TestCase):\n    def test_route(self):\n        self.assertTrue(True)\n");
+    writeMap("backend/requirements.txt", "pytest==8.3.4\nrequests==2.32.4\n"); // not the list the slice AV steps saved: an install of it still has to be confirmed
+    writeMap("backend/test_api.py", "def test_ok():\n    assert True\n");
+    await runFolder().fill(mapDir);
+    assert.ok(!(await loopTick().isChecked()), "the box that lets the model check its change starts cleared");
+    assert.equal(await readOffers().count(), 0, "until the box is ticked nothing about checks is offered or asked");
+    assert.equal(await noTestLine().count(), 1, "with checks off the page says that no test or command is run");
+    await contentsTick().check();
+    assert.ok(await startRun().isEnabled(), "a run without checks starts exactly as before");
+    await runFolder().fill("");
+    await loopTick().check();
+    assert.ok(await readOffers().isDisabled(), "without a folder there is nothing to read");
+    await loopBox().getByText("Give the folder or link above first.").waitFor();
+    await runFolder().fill(mapDir);
+    assert.ok(await readOffers().isEnabled(), "with a folder the offers can be read");
+    assert.equal(optionAsks, 0, "typing a folder asked the server nothing: only a click does (a GitHub link is downloaded by a read)");
+    assert.ok(await startRun().isDisabled(), "with checks on and the offers not read, Start waits");
+    await runBox().getByText(/^Read what this project offers before you start a run with checks/).waitFor();
+    await readOffers().click();
+    await loopBox().getByText("Test output leaves this computer, and the model's code runs unread", { exact: true }).waitFor();
+    assert.equal(optionAsks, 1, "one click, one read");
+    await loopUnittest().waitFor();
+    assert.ok(await loopUnittest().isChecked(), "the tests the project has are chosen to start with");
+    await loopBox().getByRole("radio", { name: "Do not run tests" }).waitFor();
+    assert.equal(await noTestLine().count(), 0, "with checks on the page no longer says that no test or command is run");
+    await runBox().getByText(/Because you turned checks on, the model may ask for up to 3 checks of its own proposed change/).waitFor();
+    assert.ok(await startRun().isDisabled(), "the offers are read, but the confirmation is not ticked");
+    await runBox().getByText(/^Tick the box that confirms what is sent to your model provider and that the model's code runs in the sandbox before you have read it\./).waitFor();
+    assert.ok(!(await outputTick().isChecked()), "the confirmation starts cleared");
+    await outputTick().check();
+    assert.ok(await startRun().isEnabled(), "with the contents consent and the output confirmation a run with checks can start");
+    // a folder that is not the one the offers were read for is stale: Start waits for a new read
+    await runFolder().fill(`${mapDir}-other`);
+    await loopBox().getByText(/^The folder in the box has changed since this was read\./).waitFor();
+    assert.ok(await startRun().isDisabled(), "offers read for another folder are not used");
+    await runFolder().fill(mapDir);
+    assert.ok(await startRun().isEnabled(), "back at the folder they were read for, they are good again");
+    assert.equal(optionAsks, 1, "none of that asked the server again");
+    await shot(page, "35h-run-checks-form");
+  });
+  await step("the packages follow the command: pytest needs its packages, an install that uses the network waits for its own confirmation, and choosing another command clears the install", async () => {
+    await loopBox().getByRole("radio", { name: /^backend: Python pytest/ }).check();
+    assert.ok(await startRun().isDisabled(), "pytest cannot start without its packages");
+    await runBox().getByText(/^pytest has to be one of the project's packages/).waitFor();
+    assert.ok(!(await loopInstall().isChecked()), "the Install box is cleared by default");
+    await loopInstall().check();
+    await runBox().getByText(/^Installing would send the names and versions of the packages to the registry\./).waitFor();
+    assert.ok(await startRun().isDisabled(), "an install that uses the network waits for its own confirmation");
+    await loopConfirm().check();
+    assert.ok(await startRun().isEnabled(), "with the packages confirmed too, it can start");
+    await loopUnittest().check(); // the root: another list of packages, another decision
+    assert.ok(!(await loopInstall().isChecked()), "choosing another command clears the install: it is not left ticked on a list that cannot be installed");
+    assert.ok(await startRun().isEnabled(), "and the root's unittest needs no packages");
+    await loopBox().getByRole("radio", { name: /^backend: Python pytest/ }).check();
+    assert.ok(!(await loopInstall().isChecked()) && (await startRun().isDisabled()), "coming back to pytest starts again from a cleared install");
+    // the list the slice AV steps already saved: a saved copy sends nothing, so no confirmation is asked for it
+    writeMap("backend/requirements.txt", "pytest==8.3.4\nrequests==2.32.3\n");
+    await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/task-runs/check-options")), readOffers().click()]); // a new read voids the choice made on the old one, so wait for it
+    await loopBox().getByRole("radio", { name: /^backend: Python pytest/ }).check();
+    await loopInstall().check();
+    await loopPackages().getByText(/A saved copy from \d{4}-\d{2}-\d{2} is used, so nothing is sent\./).waitFor();
+    assert.equal(await loopConfirm().count(), 0, "a saved copy needs no confirmation: none is asked for");
+    assert.ok(await startRun().isEnabled(), "so it can start with the output confirmation alone");
+    await loopUnittest().check();
+  });
+  await step("the server asks for the same things: no start without the output confirmation, a word is not a tick, and a field it does not know is refused (no run is made by any of them)", async () => {
+    const planId = await planOfRuns();
+    const before = await runsOf(planId);
+    const post = (checks) =>
+      fetch(`${API}/api/task-runs`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ plan_id: planId, repo: mapDir, max_model_tokens: null, confirm_contents_sent: true, checks }) });
+    const plain = { tests: "python-unittest", folder: "", install: false, confirm_packages_sent: false };
+    const noTick = await post({ ...plain, confirm_test_output_sent: false });
+    assert.equal(noTick.status, 400, "a start without the output confirmation is refused");
+    assert.match((await noTick.json()).detail, /^Confirm that what the project's checks print will be sent to your model provider/);
+    assert.equal((await post({ ...plain, confirm_test_output_sent: "yes" })).status, 422, "the word yes is not a tick");
+    assert.equal((await post({ ...plain, confirm_test_output_sent: true, command: "rm -rf /" })).status, 422, "nothing a client adds (a command, a folder to run) is accepted");
+    const pytest = await post({ tests: "python-pytest", folder: "", install: false, confirm_packages_sent: false, confirm_test_output_sent: true });
+    assert.equal(pytest.status, 400, "pytest without its packages is refused by the server too");
+    assert.equal(await runsOf(planId), before, "none of those made a run");
+  });
+  await step("a run that checks its own change: the first check finds a failing test, the model edits again, the second finds no problem, and the run ends in words that never say the change works", async () => {
+    fs.writeFileSync(regressFlag, "on");
+    fs.writeFileSync(loopModeFile, "fix");
+    await armChecks();
+    const sent = page.waitForRequest((r) => r.url().endsWith("/api/task-runs") && r.method() === "POST");
+    await startRun().click();
+    const body = (await sent).postDataJSON();
+    assert.deepEqual(body.checks, { tests: "python-unittest", folder: "", install: false, confirm_packages_sent: false, confirm_test_output_sent: true }, "the page sent real booleans and the person's choice");
+    const verdict = runBox().getByText(/^The model said it was finished, with 1 file with a proposed edit, after asking for 2 checks on a copy of the project\./);
+    await verdict.waitFor({ timeout: 60000 });
+    const said = await verdict.innerText();
+    assert.ok(said.includes("The last check: No problem found by the checks that ran."), "the verdict says what the last check found");
+    assert.ok(!/no test was run/i.test(said), "a run that checked does not say that no test was run");
+    assert.ok(!/\b(safe|works?|correct|verified)\b/i.test(said), "a run is never called safe or correct");
+    await runBox().getByRole("heading", { name: "Checks the model asked for (2 of 3)" }).waitFor();
+    await asked().getByText("2 checks made of up to 3.").waitFor();
+    await asked().getByText("The model's checks run: Python unittest in the project root.").waitFor();
+    const items = asked().getByRole("list", { name: "Checks", exact: true }).getByRole("listitem");
+    assert.equal(await items.count(), 2, "both checks are listed");
+    const line = (i) => items.nth(i).locator("p").first().innerText(); // the check's own line: the closed block under it holds the same sentence again
+    assert.match(await line(0), /^Check 1 \(asked in step 3\): Tests that did not fail before the change fail after it\./);
+    assert.match(await line(0), /\(newly failing: test_routes\.Routes\.test_route\)/);
+    assert.match(await line(1), /^Check 2 \(asked in step 5\): No problem found by the checks that ran\./);
+    assert.doesNotMatch(await line(1), /newly failing/, "the check that found nothing names no failing test");
+    const steps = runBox().getByRole("list", { name: "Steps" });
+    await steps.getByText("3. Ask for a check of the change").waitFor();
+    await steps.getByText("5. Ask for a check of the change").waitFor();
+    const notRun = runBox().getByRole("list", { name: "What did not run" });
+    await notRun.getByText(/^Nothing ran except inside the 2 checks the model asked for/).waitFor();
+    assert.equal(await notRun.getByText(/No test was run, and no command\./).count(), 0, "the list does not say what is no longer true");
+    assert.equal(await contentsTick().isChecked(), false, "a consent is for one run");
+    assert.ok(!(await loopTick().isChecked()), "and so is the box that turns checks on");
+    assert.equal(await page.locator('[aria-label="The run"]').count(), 1, "the run is shown once");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the model's own checks changed nothing in the folder");
+    assert.deepEqual(copiesLeft(), [], "no throwaway copy is left");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "no path is shown");
+    await shot(page, "35j-run-checks-done");
+  });
+  await step("what the model was shown of a check is the project's own text, shown as characters: markup in a test's output never becomes a tag or runs", async () => {
+    const first = asked().getByRole("list", { name: "Checks", exact: true }).getByRole("listitem").nth(0);
+    await first.getByText("What the model was shown of this check").click();
+    const shown = first.locator("pre");
+    assert.ok((await shown.innerText()).includes("AssertionError: <img src=x onerror=window.__pwned=1>"), "the project's output is visible as characters");
+    assert.equal(await asked().locator("img, b").count(), 0, "no tag was made from it anywhere in the section");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, "and nothing in it ran");
+  });
+  await step("the checks the run made never make the page scroll sideways at phone width", async () => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `the checks section makes the page scroll sideways by ${overflow}px`);
+    await shot(page, "35k-run-checks-phone");
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+  await step("a run whose two different changes leave the same test failing is stopped by code, which names the test and says it did not decide the change is wrong", async () => {
+    fs.writeFileSync(loopModeFile, "thrash");
+    await armChecks();
+    await startRun().click();
+    const verdict = runBox().getByText(/^Stopped: the same test failed after two different changes \(test_routes\.Routes\.test_route\)\./);
+    await verdict.waitFor({ timeout: 60000 });
+    assert.ok((await verdict.innerText()).includes("it did not decide the change is wrong"), "the stop is not a judgement");
+    await runBox().getByRole("heading", { name: "Checks the model asked for (2 of 3)" }).waitFor();
+    const items = asked().getByRole("list", { name: "Checks", exact: true }).getByRole("listitem");
+    assert.equal(await items.count(), 2, "it stopped at the second check, not after a third");
+    for (const i of [0, 1]) await items.nth(i).getByText(/\(newly failing: test_routes\.Routes\.test_route\)/).waitFor();
+    await runBox().getByText("Proposed edits (1)").waitFor();
+    await runBox().getByRole("list", { name: "Runs of this plan" }).getByRole("button", { name: /Stopped · 5 steps · 1 file with a proposed edit$/ }).waitFor();
+    assert.equal(await page.locator('[aria-label="The run"]').count(), 1, "the run is shown once");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the run changed nothing in the folder");
+    assert.deepEqual(copiesLeft(), [], "no throwaway copy is left");
+    await shot(page, "35l-run-checks-same-test");
+  });
+  await step("the files written for the checks are taken away again, and the folder is as it was", async () => {
+    fs.rmSync(regressFlag);
+    fs.rmSync(loopModeFile);
+    for (const name of ["test_routes.py", "backend"]) fs.rmSync(path.join(mapDir, name), { recursive: true });
     assert.deepEqual(treeOf(), mapTree.filter((name) => !FIXTURES.includes(name.replaceAll("\\", "/"))), "the folder is as it was before this slice's steps");
   });
   await step("reopening withdraws the approval and keeps the answers, and the history says it happened", async () => {

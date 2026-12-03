@@ -8,6 +8,8 @@ Markers in the person's words steer the scenarios:
   [model-down]  the model fails once ("unreachable"), then works: the builder shows a retryable failure
   [draft]       the design has no test covering the acceptance criterion, so the skill is a DRAFT
   [lab-down]    in a Testing Lab test message: the model fails once ("unreachable"), then works
+A run that may CHECK ITS OWN CHANGE (slice AW; the prompt then says "Checks made: n of 3") follows the script named in the file E2E_LOOP_MODE_FILE: "fix" edits, checks (a test fails),
+edits again, checks (it passes) and finishes; "thrash" makes two different edits that both leave the same test failing, so code stops it. A run without checks keeps its old script.
 A check of a run's change (the Task Plan page's section 9) runs in a scripted sandbox (ScriptedChecks): it fails one test while the file named by E2E_CHECK_REGRESS_FLAG exists, and its install
 container fakes "no network" while the file named by E2E_INSTALL_OFFLINE_FLAG exists and adds a line to E2E_INSTALL_LOG each time one is started.
 The model counts as "not set up" until the file named by E2E_MODEL_FLAG exists, like a missing .env.
@@ -225,10 +227,36 @@ def conduct_action(prompt: str) -> Action:
     return act("finish", text="Proposed one edit to api/routes.py.")
 
 
+LOOP_MODE = Path(os.environ.get("E2E_LOOP_MODE_FILE", "no-such-flag"))
+MARKUP = "# <b>bold</b></pre><img src=x onerror=window.__pwned=1>"  # a line the sandbox treats as "the run's change": it contains `bold`, so the scripted unittest fails while REGRESS exists
+
+
+def check_loop_action(prompt: str) -> Action:
+    """One action of a run that may check its own change (slice AW). The same read and the same first edit as the plain script (whose text holds markup, so the page can be seen to show it as
+    characters), then a check. `fix`: the second edit removes `bold`, so the second check passes. `thrash`: the second edit is different but keeps `bold`, so the same test fails twice."""
+    mode = LOOP_MODE.read_text(encoding="utf-8").strip() if LOOP_MODE.exists() else "fix"
+    n = int(re.search(r"Step (\d+) of \d+", prompt).group(1))
+
+    def act(action: str, path: str = "", text: str = "", old: str = "") -> Action:
+        return Action(action=action, path=path, first_line=0, last_line=0, old_text=old, text=text)
+
+    if n == 1:
+        return act("read_file", "api/routes.py")
+    if n == 2:
+        return act("replace_text", "api/routes.py", f"return tax()  {MARKUP}", old="return tax()")
+    if n in (3, 5):
+        return act("check_change")
+    if n == 4:
+        if mode == "thrash":
+            return act("replace_text", "api/routes.py", "<i>bold</i>", old="<b>bold</b>")
+        return act("replace_text", "api/routes.py", "# fixed", old=MARKUP)
+    return act("finish", text="Fixed the failing test and checked it again.")
+
+
 def respond(schema, prompt, system):
     time.sleep(DELAY)
     if schema is Action:  # one action of a run of an approved plan
-        return conduct_action(prompt)
+        return check_loop_action(prompt) if "Checks made:" in prompt else conduct_action(prompt)
     if schema is TaskReading:  # the Task Plan page: what the request contains
         return task_reading()
     if schema is RuleSelection:  # ... and which of the repository's rules apply (the browser test's repository has none, so it is rarely asked)

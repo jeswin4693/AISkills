@@ -64,7 +64,8 @@ export function useRunChecks(planId: string, repo: string) {
     setOn,
     setChoice: (key: string) => {
       setPicked(key);
-      setConfirmPackages(false); // a different command may install different packages: asking again is a new decision about what is sent
+      setInstallState(false); // what was ticked belonged to the offer before: another list of packages is another decision (the manual check does the same)
+      setConfirmPackages(false);
     },
     setInstall: (value: boolean) => {
       setInstallState(value);

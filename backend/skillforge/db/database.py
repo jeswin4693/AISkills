@@ -19,7 +19,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
 
 from ..graph.store import data_dir
-from .models import BuildSession, EvalRun, Job, ScanRun, SuggestRun, TaskCheck, TaskRun
+from .models import BuildSession, EvalRun, Job, ScanRun, SuggestRun, TaskApply, TaskCheck, TaskRun
 
 MIGRATIONS = Path(__file__).parent / "migrations"
 
@@ -109,7 +109,13 @@ class Database:
                     status="failed", updated_at=stamp, error="The server stopped while this was running. Press Check the change again.",
                 )
             )
-            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount + task_runs.rowcount + task_checks.rowcount
+            applies = s.execute(  # an apply that was writing when the server stopped: SOME files may already be changed, so it is not failed and not forgotten; it becomes `interrupted`, which still holds its backup and is the state Undo accepts any mix of old and new files in
+                update(TaskApply).where(TaskApply.status == "applying").values(
+                    status="interrupted", updated_at=stamp,
+                    error="The server stopped while this was writing. Some files may already be changed. Use Restore the originals.",
+                )
+            )
+            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount + task_runs.rowcount + task_checks.rowcount + applies.rowcount
 
     def close(self) -> None:
         self.engine.dispose()

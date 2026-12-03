@@ -6,7 +6,7 @@ what changes while someone is working: builder sessions and the background jobs 
 
 from __future__ import annotations
 
-from sqlalchemy import JSON, Boolean, ForeignKey, Integer, LargeBinary, String, Text
+from sqlalchemy import JSON, Boolean, ForeignKey, Index, Integer, LargeBinary, String, Text, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 LOCAL_USER_ID = "local"  # the one person who used the app before accounts existed: local mode, the access token and Bearer. Not a random id, and not a row of `users`.
@@ -251,6 +251,32 @@ class TaskCheck(Base):
     outcome: Mapped[str] = mapped_column(String(24), default="")  # the code the headline is written from: stale, patch_fails, ... (empty until done)
     tests_choice: Mapped[str] = mapped_column(String(24), default="none")
     result: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    # Slice AX: the fingerprint (`conductor.loop_check.digest_of`) of the proposals this check was made for, so the apply step can say what the last check found about THIS change and whether
+    # the proposals changed after it. None for a check made before this slice, which names no change.
+    proposals_digest: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class TaskApply(Base):
+    """One apply of a task run's proposed change to the person's own folder (slice AX, docs/apply-change.md): the record that keeps the way back.
+
+    `files` is a list of `conductor.apply.PlannedFile.as_record()` (paths, hashes and counts, never file text) and `dirs` the folders the apply made; the originals themselves are in a backup
+    folder named by this row's id. `digest` is the fingerprint of the proposals the person confirmed. A run has AT MOST ONE live apply (`applying`, `applied`, `interrupted`, `restore_failed`:
+    each still holds a way back): the database says so with a partial unique index, so no code above it can get this wrong. `undone`, `failed` and `kept` are history and can be many. An apply
+    goes with its run (`ON DELETE CASCADE`, which also holds for a bulk delete of runs)."""
+
+    __tablename__ = "task_applies"
+    __table_args__ = (Index("ux_task_applies_live", "run_id", unique=True, sqlite_where=text("status IN ('applying','applied','interrupted','restore_failed')")),)
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    created_at: Mapped[str] = mapped_column(String(32))
+    updated_at: Mapped[str] = mapped_column(String(32))
+    user_id: Mapped[str] = mapped_column(String(32), default=LOCAL_USER_ID, server_default=LOCAL_USER_ID, index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("task_runs.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), index=True)  # applying, applied, interrupted, restore_failed (live); undone, failed, kept (history)
+    files: Mapped[list] = mapped_column(JSON, default=list)
+    dirs: Mapped[list] = mapped_column(JSON, default=list)
+    digest: Mapped[str] = mapped_column(String(16))
     error: Mapped[str] = mapped_column(Text, default="")
 
 

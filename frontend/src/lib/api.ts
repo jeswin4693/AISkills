@@ -4,7 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
-import type { TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
+import type { TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunCheckOptions, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -203,6 +203,8 @@ export const api = {
   taskRunPreview: (plan: string) => get<TaskRunPreview>(`/api/task-runs/preview?plan=${encodeURIComponent(plan)}`),
   /** Begin a run: the model is asked in the background, so poll it. 409 and 400 carry the reason in words (the plan is not approved, the folder is not the plan's repository). */
   startTaskRun: (body: TaskRunStart) => post<TaskRun>("/api/task-runs", body),
+  /** What the project offers for letting the model check its own change (slice AW). A POST because it carries the folder; no model is asked. */
+  taskRunCheckOptions: (planId: string, repo: string) => post<TaskRunCheckOptions>("/api/task-runs/check-options", { plan_id: planId, repo }),
   taskRuns: (plan: string) => get<TaskRunSummary[]>(`/api/task-runs?plan=${encodeURIComponent(plan)}`),
   taskRun: (id: string) => get<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}`),
   /** Answer the model's question; `rev` is the state the person saw (409 if it moved, or if the plan was reopened or the folder moved). */

@@ -12,7 +12,7 @@ function run(over: Partial<TaskRun> = {}): TaskRun {
     task: "t", tier: 2, created_at: "2026-12-01T10:00:00.000+00:00", updated_at: "2026-12-01T10:00:00.000+00:00",
     meters: { reading: { used: 10, budget: 100, percent: 10 }, model: { used: 500, cap: 1000, percent: 50, basis: "reported" }, change: { used: 12, cap: 150, percent: 8 } },
     pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, stopping: false, steps: [], proposals: [], answers: [], refusals: 0, not_run: [],
-    limits: { max_steps: 30, max_refusals: 3, max_proposals: 20, warn_percent: 80 }, ...over,
+    limits: { max_steps: 30, max_refusals: 3, max_proposals: 20, warn_percent: 80 }, check_plan: null, checks: { made: 0, used: 0, max: 3, items: [] }, ...over,
   };
 }
 

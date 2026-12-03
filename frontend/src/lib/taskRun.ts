@@ -1,6 +1,6 @@
 import { ApiError } from "./api";
 import { formatWhen, plural } from "./format";
-import type { TaskRun, TaskRunMeters, TaskRunProposal, TaskRunStart, TaskRunStatus, TaskRunStep, TaskRunSummary } from "./types";
+import type { TaskRun, TaskRunMeters, TaskRunProposal, TaskRunStart, TaskRunStartChecks, TaskRunStatus, TaskRunStep, TaskRunSummary } from "./types";
 
 // The page's own rules for a run of an approved plan (slice AS, docs/runner.md). The SERVER runs the loop, judges every action and writes the verdict from a code; this only says what it found
 // and which buttons make sense. Nothing here says a run was right or safe: a finished run means the model said it was finished, and nothing was applied and no test was run.
@@ -63,8 +63,10 @@ export function capProblem(text: string, min: number, max: number): string | nul
 
 export const capValue = (text: string): number | null => (cleanNumber(text) === "" ? null : Number(cleanNumber(text)));
 
-export function startBody(planId: string, repo: string, capText: string, consent: boolean): TaskRunStart {
-  return { plan_id: planId, repo: repo.trim(), max_model_tokens: capValue(capText), confirm_contents_sent: consent };
+/** What starting a run sends. `checks` (slice AW) is added only when the person turned checks on: without it the body is exactly what it was before. */
+export function startBody(planId: string, repo: string, capText: string, consent: boolean, checks?: TaskRunStartChecks): TaskRunStart {
+  const body: TaskRunStart = { plan_id: planId, repo: repo.trim(), max_model_tokens: capValue(capText), confirm_contents_sent: consent };
+  return checks ? { ...body, checks } : body;
 }
 
 export type PauseAction = "answer" | "continue" | "stop";
@@ -112,6 +114,9 @@ export function stepLine(s: Pick<TaskRunStep, "n" | "action" | "path" | "first_l
       break;
     case "replace_text":
       what = `Change part of ${s.path}`;
+      break;
+    case "check_change":
+      what = "Ask for a check of the change";
       break;
     case "ask":
       what = "Ask you a question";

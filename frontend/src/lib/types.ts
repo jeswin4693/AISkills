@@ -1638,6 +1638,34 @@ export interface TaskRunSummary {
   stopping: boolean;
 }
 
+/** What a person chose when they let a run's model check its own change (slice AW, docs/check-loop.md), as the run keeps it. No path and no consent flag: the folder is a plain name inside the project. */
+export interface TaskRunCheckPlan {
+  tests: TaskCheckTests;
+  /** The test command in words (the server's own label). */
+  label: string;
+  folder: string;
+  install: boolean;
+}
+
+/** What one check the model asked for left behind: small plain data the server bounded. Every string here is project or model text or the server's words: shown as plain text only. */
+export interface TaskRunCheckRecord {
+  n: number;
+  /** The step of the run in which the model asked. */
+  step: number;
+  /** The code of slice AU's verdict, or `not_made` when the check could not be made at all. */
+  outcome: TaskCheckOutcome | "not_made";
+  headline: string;
+  /** `names` when the failing tests were compared by name, `exit_code` when only the exit codes could be compared, empty when nothing was compared. */
+  compared_by: "names" | "exit_code" | "";
+  /** Tests that failed after the change and not before it, by name. */
+  newly_failing: string[];
+  digest: string;
+  /** The proposed files that look like tests: a model can make a failing test pass by weakening it, so they are listed. */
+  changed_tests: string[];
+  /** Exactly what the model was shown of this check. */
+  shown: string;
+}
+
 export interface TaskRun extends TaskRunSummary {
   steps: TaskRunStep[];
   proposals: TaskRunProposal[];
@@ -1645,6 +1673,21 @@ export interface TaskRun extends TaskRunSummary {
   refusals: number;
   not_run: string[];
   limits: { max_steps: number; max_refusals: number; max_proposals: number; warn_percent: number };
+  /** What the model's checks run, or null when this run was started without checks (or its saved choice is damaged: the run says so in `error`). */
+  check_plan: TaskRunCheckPlan | null;
+  /** `made` counts checks that really ran (not those that could not be made), `used` counts every ask against the limit, `items` are the records. */
+  checks: { made: number; used: number; max: number; items: TaskRunCheckRecord[] };
+}
+
+/** What a person may choose about letting the model check its own change, before a run starts. No model is asked and no folder path is in it. */
+export interface TaskRunCheckOptions {
+  sandbox: { available: boolean; reason: string };
+  tests: TaskCheckOffer[];
+  not_offered: TaskCheckNotOffered[];
+  /** What turning checks on sends: the end of the project's test output and the names of failing tests go to the model provider; the model's code runs in the sandbox unread. */
+  sends_output: string;
+  sends_packages: string;
+  limits: { max_checks: number; output_chars: number; answer_chars: number };
 }
 
 /** What a run of an approved plan would use and send, before anything is sent. */
@@ -1665,11 +1708,23 @@ export interface TaskRunPreview {
   not_run: string[];
 }
 
+/** What starting a run with checks sends (slice AW). Every tick is a real true or false; the model never chooses any of it. */
+export interface TaskRunStartChecks {
+  tests: TaskCheckTests;
+  folder: string;
+  install: boolean;
+  confirm_packages_sent: boolean;
+  /** The tick that the end of the project's test output goes to the model provider and that the model's code runs in the sandbox before the person has read it. */
+  confirm_test_output_sent: boolean;
+}
+
 export interface TaskRunStart {
   plan_id: string;
   repo: string;
   max_model_tokens: number | null;
   confirm_contents_sent: boolean;
+  /** Absent: the run's model may not ask for checks, exactly as before slice AW. */
+  checks?: TaskRunStartChecks;
 }
 
 // ---- a check of a run's proposed change (slice AU, docs/check-the-change.md): on a throwaway copy, in the sandbox, nothing in the person's folder touched ----

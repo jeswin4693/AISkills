@@ -26,6 +26,26 @@ HOSTED_OFF = (
 )
 
 
+class StartChecksBody(BaseModel):
+    """What a person chose when they let the run's model check its own change (slice AW, docs/check-loop.md). The model never chooses any of it. `tests` pins its list to
+    `conductor.checks.TEST_CHOICES` (a test holds the two together); `folder` is where in the project the tests start; every tick is a real true or false and starts cleared, so nothing a client
+    sends as a word or a number is taken for consent: `confirm_test_output_sent` is the tick that the project's test output goes to the model and that the proposed code runs unseen in the sandbox,
+    `confirm_packages_sent` the tick that package names go to the public registry (only needed for an install whose packages are not already saved)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tests: Literal["none", "python-unittest", "python-pytest", "node-test"]
+    folder: str = Field(default="", max_length=200)
+    install: StrictBool = False
+    confirm_packages_sent: StrictBool = False
+    confirm_test_output_sent: StrictBool = False
+
+    @field_validator("folder")
+    @classmethod
+    def _plain(cls, value: str) -> str:
+        return plain_test_folder(value)  # a name the sandbox would not accept as a place to start is a 422, in one plain form otherwise
+
+
 class StartBody(BaseModel):
     """Starting a run. A body with a field that is not listed is refused, not ignored."""
 
@@ -35,6 +55,16 @@ class StartBody(BaseModel):
     repo: str = Field(max_length=4096)  # the folder, or public GitHub link, the plan was made for: a plan never keeps one
     max_model_tokens: int | None = Field(default=None, ge=MIN_MODEL_CAP, le=MAX_MODEL_CAP)  # none: the default, shown by the preview
     confirm_contents_sent: bool = False  # must be true: the page sends it only after the person ticked that file contents are sent to the model
+    checks: StartChecksBody | None = None  # slice AW: none means the run's model may not ask for checks, exactly as before
+
+
+class CheckOptionsBody(BaseModel):
+    """Asking what the project offers for checks. A POST because it carries the folder, which belongs in a body and never in an address that a log keeps."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_id: str = Field(max_length=64)
+    repo: str = Field(max_length=4096)
 
 
 class AnswerBody(BaseModel):
@@ -80,20 +110,29 @@ def _off(request: Request) -> None:
 def task_runs_router() -> APIRouter:
     r = APIRouter()
 
-    # The static path is registered before /task-runs/{rid}, or "preview" would be read as a run id.
+    # The static paths are registered before /task-runs/{rid}, or "preview" would be read as a run id.
     @r.get("/task-runs/preview")
     def preview(request: Request, plan: str = Query(max_length=64)) -> dict:
         """What a run of this approved plan would use and what it would send. No model is asked and no folder is read."""
         _off(request)
         return get_builder(request.app).task_runs.preview(plan, user=user_id(request))
 
+    @r.post("/task-runs/check-options")
+    def check_options(body: CheckOptionsBody, request: Request) -> dict:
+        """What a person may choose about letting the model check its own change, before they start: whether the sandbox is ready, the test commands the project offers (with what an install of
+        its packages would do), what turning checks on would send, and the limits. The folder must be the plan's. No model is asked, no container is used and no path is returned."""
+        _off(request)
+        return get_builder(request.app).task_runs.check_options(body.plan_id, body.repo, user=user_id(request))
+
     @r.post("/task-runs", status_code=201)
     def start(body: StartBody, request: Request) -> dict:
         """Begin a run. Refused before anything is sent unless the plan is approved and intact, the consent is given and the folder is the plan's own repository. The model is asked in the
-        background: poll the run. A second start of the same plan while one is going or paused returns that run."""
+        background: poll the run. A second start of the same plan while one is going or paused returns that run. With `checks` the model may ask for a check of its own change (refused with 400,
+        and no run made, unless the output consent is true, the test command is one the project offers and the sandbox is ready)."""
         _off(request)
         return get_builder(request.app).task_runs.start(
-            body.plan_id, body.repo, max_model_tokens=body.max_model_tokens, confirm_contents_sent=body.confirm_contents_sent, user=user_id(request),
+            body.plan_id, body.repo, max_model_tokens=body.max_model_tokens, confirm_contents_sent=body.confirm_contents_sent,
+            checks=body.checks.model_dump() if body.checks is not None else None, user=user_id(request),
         )
 
     @r.get("/task-runs")

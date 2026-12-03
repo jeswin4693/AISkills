@@ -187,7 +187,7 @@ def test_the_job_builds_its_checker_from_the_saved_row(make, root):
     assert not any(p.exists() for p in seen)  # and it is gone afterwards
     records = lab.records(view["id"])
     assert len(records) == 1 and (records[0]["n"], records[0]["step"]) == (1, 2)
-    assert records[0]["headline"] in lab.brain.prompts[-1] and "Checks made: 1 of 3." in lab.brain.prompts[-1]  # the model saw it, and the count
+    assert records[0]["headline"].split(" Did not run:")[0] in lab.brain.prompts[-1] and "Checks made: 1 of 3." in lab.brain.prompts[-1]  # the model saw the verdict (the page's sentence also lists what did not run), and the count
     assert lab.tree() == before  # the person's folder is byte for byte as it was
     assert view["checks"]["made"] == 1 and view["checks"]["used"] == 1 and view["checks"]["items"] == records
     assert "1 check" in view["not_run"][1] and "No test was run" not in " ".join(view["not_run"])

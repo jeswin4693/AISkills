@@ -25,7 +25,7 @@ from ..ai.tasks import Task
 from ..providers.base import LLMProvider, ProviderError
 from ..providers.retry import generate_with_retry
 from .actions import MAX_PROPOSALS, PROPOSED_MAX_CHARS, Action, Proposal, Refused, Stale, Unchanged, check_edit, list_folder, make_proposal, plain_relative, read_text, replace_in
-from .loop_check import MAX_CHECKS, READING_NEEDED, CheckNotRun, Checker, describe, digest_of, not_made_record, parse_records, record_of, repeated
+from .loop_check import MAX_CHECKS, READING_NEEDED, CheckNotRun, Checker, describe, digest_of, not_made_record, parse_records, quoted_name, record_of, repeated
 from .tokens import estimate_tokens
 
 log = logging.getLogger(__name__)
@@ -216,13 +216,13 @@ def verdict(outcome: str, state: RunState) -> str:
     if outcome == "finished":
         if state.checks:  # the model asked for checks, so "no test was run" would not be true: say what was asked and what the last one found (never that the change works)
             made = len(state.checks)
-            return (
-                f"The model said it was finished, with {kept}, after asking for {made} check{'s' if made != 1 else ''} on a copy of the project. "
-                f"The last check: {state.checks[-1]['headline']} Nothing was applied to your folder: read each diff before using it."
-            )
+            asked = f"The model said it was finished, with {kept}, after asking for {made} check{'s' if made != 1 else ''} on a copy of the project"
+            if digest_of([Proposal(**p) for p in state.proposals.values()]) != state.checks[-1]["digest"]:  # what is kept is not what the last check looked at, so what it found says nothing of it
+                return f"{asked}, but it changed its proposals after the last one, so no check describes what is kept. Nothing was applied to your folder: read each diff before using it."
+            return f"{asked}. The last check: {state.checks[-1]['headline']} Nothing was applied to your folder: read each diff before using it."
         return f"The model said it was finished, with {kept}. Nothing was applied and no test was run: read each diff before using it."
     if outcome == STOPPED_SAME_TEST:
-        names = ", ".join(repeated(state.checks)[:5])
+        names = ", ".join(quoted_name(n) for n in repeated(state.checks)[:5])  # each a quoted token: a test's name is the project's text, never a sentence of the verdict's
         return (
             f"Stopped: the same test failed after two different changes ({names}). It stopped so a person can look; it did not decide the change is wrong. "
             f"What was proposed is kept ({kept})."

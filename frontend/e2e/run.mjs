@@ -1446,7 +1446,7 @@ try {
     assert.equal(await items.count(), 2, "both checks are listed");
     const line = (i) => items.nth(i).locator("p").first().innerText(); // the check's own line: the closed block under it holds the same sentence again
     assert.match(await line(0), /^Check 1 \(asked in step 3\): Tests that did not fail before the change fail after it\./);
-    assert.match(await line(0), /\(newly failing: test_routes\.Routes\.test_route\)/);
+    assert.match(await line(0), /\(newly failing: "test_routes\.Routes\.test_route"\)/);
     assert.match(await line(1), /^Check 2 \(asked in step 5\): No problem found by the checks that ran\./);
     assert.doesNotMatch(await line(1), /newly failing/, "the check that found nothing names no failing test");
     const steps = runBox().getByRole("list", { name: "Steps" });
@@ -1483,13 +1483,13 @@ try {
     fs.writeFileSync(loopModeFile, "thrash");
     await armChecks();
     await startRun().click();
-    const verdict = runBox().getByText(/^Stopped: the same test failed after two different changes \(test_routes\.Routes\.test_route\)\./);
+    const verdict = runBox().getByText(/^Stopped: the same test failed after two different changes \("test_routes\.Routes\.test_route"\)\./);
     await verdict.waitFor({ timeout: 60000 });
     assert.ok((await verdict.innerText()).includes("it did not decide the change is wrong"), "the stop is not a judgement");
     await runBox().getByRole("heading", { name: "Checks the model asked for (2 of 3)" }).waitFor();
     const items = asked().getByRole("list", { name: "Checks", exact: true }).getByRole("listitem");
     assert.equal(await items.count(), 2, "it stopped at the second check, not after a third");
-    for (const i of [0, 1]) await items.nth(i).getByText(/\(newly failing: test_routes\.Routes\.test_route\)/).waitFor();
+    for (const i of [0, 1]) await items.nth(i).getByText(/\(newly failing: "test_routes\.Routes\.test_route"\)/).waitFor();
     await runBox().getByText("Proposed edits (1)").waitFor();
     await runBox().getByRole("list", { name: "Runs of this plan" }).getByRole("button", { name: /Stopped · 5 steps · 1 file with a proposed edit$/ }).waitFor();
     assert.equal(await page.locator('[aria-label="The run"]').count(), 1, "the run is shown once");

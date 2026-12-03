@@ -44,13 +44,23 @@ export function checkPlanLine(plan: TaskRunCheckPlan): string {
   return requestLine(plan.tests, plan);
 }
 
+const NAME_MAX = 120; // as on the server: one test name is never shown longer than this
+
+/**
+ * A failing test's name as ONE quoted, escaped token of at most `NAME_MAX` characters. A name is the project's text: a unittest name is a dotted path, but a Node test may be titled with any
+ * sentence, and bare inside a sentence the page wrote it would read as the page's own words. Inside quotes, with its own quotes and line breaks escaped, it cannot end the token.
+ */
+export function quotedName(name: string): string {
+  return JSON.stringify(name.length > NAME_MAX ? `${name.slice(0, NAME_MAX).trimEnd()}…` : name);
+}
+
 /**
  * One check in words: the server's own verdict sentence, then the tests that newly fail by name, or, when only exit codes could be compared, that the names could not be compared (so the
  * stop rule "the same test failed twice" could not be decided for this check). Every string is the server's, or a test's name from the project: shown as plain text only.
  */
 export function recordLine(r: TaskRunCheckRecord): string {
   const parts = [r.headline];
-  if (r.newly_failing.length > 0) parts.push(`(newly failing: ${r.newly_failing.join(", ")})`);
+  if (r.newly_failing.length > 0) parts.push(`(newly failing: ${r.newly_failing.map(quotedName).join(", ")})`);
   if (r.compared_by === "exit_code") parts.push("Compared by exit code only, so the names could not be compared and the same test could not be decided.");
   return parts.join(" ");
 }

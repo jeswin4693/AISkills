@@ -4,7 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
-import type { TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunCheckOptions, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
+import type { TaskApply, TaskApplyBody, TaskApplyPreview, TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunCheckOptions, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -229,6 +229,16 @@ export const api = {
   taskCheck: (run: string, id: string) => get<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`),
   deleteTaskCheck: async (run: string, id: string) =>
     json<{ deleted: boolean }>(await send(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`, { method: "DELETE" })),
+
+  // ---- applying a run's change to the person's own folder (slice AX): the only step that writes there. Each call needs a real confirmation; the hosted version refuses all of them ----
+  /** What applying would do, as of now: the files, a fingerprint of this exact change, what the last check of it found, and every reason it is refused. A read: nothing is written. */
+  taskApplyPreview: (run: string) => get<TaskApplyPreview>(`/api/task-runs/${encodeURIComponent(run)}/apply`),
+  /** Write the change, all files or none. 400 without the confirmation (or the second one a problem needs), 409 when the change is not the one that was read or is not allowed. */
+  applyTaskRun: (run: string, body: TaskApplyBody) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply`, body),
+  /** Put the originals back. 409, and nothing changed, when a file was edited after the apply. */
+  undoTaskApply: (run: string, confirmUndo: boolean) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply/undo`, { confirm_undo: confirmUndo }),
+  /** Keep the change and delete the saved originals: there is no undo after this. */
+  keepTaskApply: (run: string, confirmKeep: boolean) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply/keep`, { confirm_keep: confirmKeep }),
   startSuggest: (path: string, focus: string | undefined, withIdeas: boolean) =>
     post<SuggestRun>("/api/suggestions", { path, focus: focus || null, with_ideas: withIdeas }),
   suggestRun: (id: string) => get<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}`),

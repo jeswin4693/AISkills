@@ -1841,3 +1841,64 @@ export interface TaskCheck {
   error: string;
   result: TaskCheckResult | null;
 }
+
+// ---- applying a run's change to the person's own folder (slice AX, docs/apply-change.md): the only step that writes there, undone exactly or kept ----
+
+/** `applying`, `applied`, `interrupted` and `restore_failed` are the live ones (at most one per run); `undone`, `failed` and `kept` are history. */
+export type TaskApplyStatus = "applying" | "applied" | "interrupted" | "restore_failed" | "undone" | "failed" | "kept";
+/** The three problems a check can find that need a second confirmation before a change is written anyway. */
+export type TaskApplyAck = "patch_fails" | "syntax_errors" | "tests_regressed";
+
+export interface TaskApplyFile {
+  path: string;
+  /** True when the file did not exist and would be created. */
+  new: boolean;
+  added: number;
+  removed: number;
+}
+
+export interface TaskApply {
+  id: string;
+  status: TaskApplyStatus;
+  live: boolean;
+  created_at: string;
+  updated_at: string;
+  files: TaskApplyFile[];
+  /** Fixed words from the server (never a path or a project's text). Empty when nothing went wrong. */
+  error: string;
+  can_undo: boolean;
+  can_keep: boolean;
+}
+
+/** What the last check found about THESE proposals (a check of another change is never shown here). `needs_acknowledge` is true for a problem that needs the second tick. */
+export interface TaskApplyCheck {
+  outcome: TaskCheckOutcome | "not_made";
+  words: string;
+  needs_acknowledge: boolean;
+}
+
+/** What applying would do, as of now. A read: nothing is written, no model is asked, and the folder's path is not in it. */
+export interface TaskApplyPreview {
+  run_id: string;
+  allowed: boolean;
+  /** Every reason an apply is refused, in words. Empty when `allowed`. */
+  reasons: string[];
+  files: TaskApplyFile[];
+  run_status: string;
+  verdict: string;
+  /** A fingerprint of exactly this change: Apply sends it back, and a change that moved since is refused. */
+  digest: string;
+  check: TaskApplyCheck | null;
+  /** The proposed files that look like tests: a failing test can be made to pass by weakening it, so the page shows them. */
+  changed_tests: string[];
+  apply: TaskApply | null;
+  /** False for a run that read a copy of a public GitHub repository: there is no folder of the person's to write to. */
+  local: boolean;
+}
+
+/** The body of Apply. `confirm_apply` is exactly what was ticked, `acknowledge` is the check's code only when the second box was ticked and needed, else "". */
+export interface TaskApplyBody {
+  digest: string;
+  confirm_apply: boolean;
+  acknowledge: "" | TaskApplyAck;
+}

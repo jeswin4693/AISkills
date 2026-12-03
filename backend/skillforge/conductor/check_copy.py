@@ -177,6 +177,23 @@ def _is_project_file(name: str) -> bool:
     return low in _PROJECT_FILES or (low.startswith("requirements") and low.endswith(".txt"))
 
 
+def kind_of_test_file(name: str, in_test_folder: bool) -> str:
+    """What a file name says about tests: `"python"` for `test*.py` and `*_test.py`, `"node"` for `*.test.js|mjs|cjs` or any script in a folder called `test`, and `""` for anything else. The one place
+    these name rules live, so the tests a check OFFERS and the changed files a loop check lists as tests can never disagree. (Not called `test_kind`: a test module that imported it would have
+    pytest collect it as a test.)"""
+    if name.startswith("test") and name.endswith(".py") or name.endswith("_test.py"):
+        return "python"
+    if name.endswith((".test.js", ".test.mjs", ".test.cjs")) or (in_test_folder and name.endswith((".js", ".mjs", ".cjs"))):
+        return "node"
+    return ""
+
+
+def is_test_path(rel: str) -> bool:
+    """Whether a `/`-separated path inside a project looks like a test file: its name by `kind_of_test_file`, and a `test` folder among the folders above it counts for scripts."""
+    parts = rel.split("/")
+    return kind_of_test_file(parts[-1], "test" in parts[:-1]) != ""
+
+
 def offered_tests(root: Path) -> list[TestOffer]:
     """Where, and with what, the tests of this project folder (the project itself or its copy) can be run: `python-unittest` and `python-pytest` for a folder whose tree holds `test*.py` or
     `*_test.py` files, `node-test` for one that holds `*.test.js|mjs|cjs` files or scripts inside a `test` folder. The folders offered are the project itself, and any folder up to three levels down
@@ -195,9 +212,10 @@ def offered_tests(root: Path) -> list[TestOffer]:
         python = node = False
         for name in names:
             seen += 1
-            if name.startswith("test") and name.endswith(".py") or name.endswith("_test.py"):
+            kind = kind_of_test_file(name, in_test_folder)
+            if kind == "python":
                 python = True
-            elif name.endswith((".test.js", ".test.mjs", ".test.cjs")) or (in_test_folder and name.endswith((".js", ".mjs", ".cjs"))):
+            elif kind == "node":
                 node = True
             if len(parts) <= OFFER_DEPTH and _is_project_file(name):
                 candidates.add("/".join(parts))

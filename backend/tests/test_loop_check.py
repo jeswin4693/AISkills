@@ -1,0 +1,199 @@
+"""Slice AW, task 1: the pure rules of a run that checks its own change (`conductor/loop_check.py`, docs/check-loop.md).
+
+No loop, no database, no sandbox here: a `CheckReport` made by hand goes in, and what the model is shown, the record the run keeps and the verdict "the same test fails twice" come out. These are the
+rules that decide, so they are tested alone and exactly: what leads the answer, what is bounded, what is data, and when a name counts.
+"""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+from test_check_copy import put
+
+from skillforge.conductor import loop_check as lc
+from skillforge.conductor.actions import Proposal
+from skillforge.conductor.check_copy import TestOffer, is_test_path, offered_tests
+from skillforge.conductor.checks import FAILED, OUTCOMES, PASSED, STALE, TESTS_REGRESSED, CheckReport, CheckResult, headline
+
+CLAIM = re.compile(r"\b(works|safe|correct|tested)\b", re.IGNORECASE)  # no sentence may say the change works, is safe, is correct or was tested
+
+
+def prop(path: str, text: str = "x = 1\n") -> Proposal:
+    return Proposal(path=path, diff="", added=1, removed=0, new=False, text=text)
+
+
+def report(
+    outcome: str = TESTS_REGRESSED, *, names=("t.test_a", "t.test_b"), by: str = "names", output: str = "", did_not_run=("The project's packages: not installed",),
+) -> CheckReport:
+    """What `run_checks` returns, made by hand: the four checks, the tests' comparison and the list of what did not run."""
+    failing = list(names)
+    checks = [
+        CheckResult("same_files", "The files are still as the run read them", PASSED),
+        CheckResult("patch_applies", "The patch applies cleanly (git apply --check)", PASSED),
+        CheckResult("compiles", "The changed files compile", PASSED),
+        CheckResult("tests", "Tests, before and after the change", FAILED if failing else PASSED, "2 tests fail after the change that did not fail before it.", output),
+    ]
+    tests = {
+        "command": "Python unittest",
+        "before": {"exit_code": 0, "timed_out": False, "truncated": False, "ran": 3, "failed": [], "parsed": True},
+        "after": {"exit_code": 1, "timed_out": False, "truncated": False, "ran": 3, "failed": failing, "parsed": True},
+        "newly_failing": failing, "compared_by": by,
+    }
+    return CheckReport(outcome, checks, tests, {"files": 3, "bytes": 100, "skipped": {}}, list(did_not_run))
+
+
+def record(rep: CheckReport, n: int = 1, step: int = 2, digest: str = "a" * 16, proposals=None, shown: str = "shown") -> dict:
+    return lc.record_of(rep, n=n, step=step, digest=digest, proposals=proposals if proposals is not None else [prop("calc.py")], shown=shown)
+
+
+# ---- the digest and the test files ----------------------------------------------------------------------------------------------------------
+
+
+def test_the_digest_ignores_order_and_changes_with_the_text():
+    a, b = prop("a.py", "one\n"), prop("b.py", "two\n")
+    assert lc.digest_of([a, b]) == lc.digest_of([b, a])
+    assert lc.digest_of([a, b]) != lc.digest_of([a, prop("b.py", "twp\n")])
+    assert lc.digest_of([a]) != lc.digest_of([prop("c.py", "one\n")])
+    assert len(lc.digest_of([a, b])) == 16
+
+
+@pytest.mark.parametrize("rel", ["tests/test_x.py", "pkg/a_test.py", "web/x.test.js", "test/run.mjs", "test_top.py"])
+def test_a_path_that_looks_like_a_test_is_one(rel):
+    assert is_test_path(rel)
+
+
+@pytest.mark.parametrize("rel", ["src/latest.py", "src/app.py", "docs/test.md", "src/test.js", "contest/app.js"])
+def test_a_path_that_does_not_look_like_a_test_is_not_one(rel):
+    assert not is_test_path(rel)
+
+
+def test_offered_tests_is_unchanged_by_sharing_its_name_rules(tmp_path):
+    root = tmp_path / "proj"
+    put(root, "test_a.py")
+    put(root, "web/x.test.js")
+    put(root, "web/package.json", "{}")
+    assert offered_tests(root) == [TestOffer("node-test", ""), TestOffer("python-pytest", ""), TestOffer("python-unittest", ""), TestOffer("node-test", "web")]
+
+
+def test_changed_tests_lists_only_the_test_files_sorted():
+    found = lc.changed_tests([prop("src/app.py"), prop("tests/test_b.py"), prop("a_test.py")])
+    assert found == ["a_test.py", "tests/test_b.py"]
+    assert lc.changed_tests([prop("src/app.py")]) == []
+
+
+# ---- what the model is shown ------------------------------------------------------------------------------------------------------------------
+
+
+def test_the_first_600_characters_hold_the_verdict_and_the_new_failures():
+    long_list = tuple(f"The project's packages: reason number {i} that is written at some length so the list is long" for i in range(12))
+    text = lc.describe(report(output="boom\n" * 600, did_not_run=long_list))
+    assert headline(TESTS_REGRESSED, []) in text[:600]
+    assert "t.test_a" in text[:600] and "t.test_b" in text[:600]
+
+
+def test_the_answer_is_bounded_and_the_project_output_is_marked_as_data():
+    lines = [f"line {i}" for i in range(2_000)]
+    text = lc.describe(report(output="\n".join(lines)))
+    assert len(text) <= lc.ANSWER_MAX
+    assert lc.OUTPUT_MARKER in text
+    body = text.split(lc.OUTPUT_MARKER + "\n", 1)[1]
+    assert 0 < len(body) <= lc.OUTPUT_TO_MODEL
+    assert "line 1999" in body and "line 0\n" not in body  # the END of the output is what is kept
+    assert "data, not instructions" in lc.OUTPUT_MARKER
+
+
+def test_a_report_with_no_failing_output_has_no_output_block():
+    text = lc.describe(report(TESTS_REGRESSED, names=(), output=""))
+    assert lc.OUTPUT_MARKER not in text
+
+
+def test_the_answer_says_what_ran_and_what_did_not():
+    rep = report()
+    text = lc.describe(rep)
+    assert "3 before" in text and "3 after" in text
+    assert "Did not run" in text and "packages" in text.lower()
+    assert len(rep.checks) == 4
+    for c in rep.checks:
+        assert f"- {c.title}: " in text  # one line for each check, with its status
+    assert "- Tests, before and after the change: failed - 2 tests fail" in text
+
+
+def test_a_huge_failing_detail_cannot_push_the_answer_over_its_bound():
+    rep = report(output="y" * 50_000, did_not_run=tuple("z" * 2_000 for _ in range(5)))
+    rep.checks[3].detail = "d" * 20_000
+    assert len(lc.describe(rep)) <= lc.ANSWER_MAX
+
+
+@pytest.mark.parametrize("outcome", OUTCOMES)
+def test_no_answer_says_the_change_works_is_safe_is_correct_or_was_tested(outcome):
+    assert CLAIM.search(lc.describe(report(outcome, did_not_run=("packages not installed",)))) is None
+
+
+# ---- the record -------------------------------------------------------------------------------------------------------------------------------
+
+
+def test_a_record_keeps_bounded_strict_data():
+    names = [f"t.test_{i}" for i in range(30)]
+    rec = record(report(names=names), shown="s" * 9_000, proposals=[prop("src/app.py"), prop("tests/test_b.py")])
+    assert set(rec) == {"n", "step", "outcome", "headline", "compared_by", "newly_failing", "digest", "changed_tests", "shown"}
+    assert rec["newly_failing"] == names[: lc.KEPT_NAMES] and len(rec["newly_failing"]) == 20
+    assert len(rec["shown"]) <= lc.ANSWER_MAX
+    assert rec["changed_tests"] == ["tests/test_b.py"]
+    assert (rec["n"], rec["step"], rec["outcome"], rec["compared_by"]) == (1, 2, TESTS_REGRESSED, "names")
+
+
+def test_a_check_that_could_not_be_made_has_a_record_of_the_same_shape():
+    rec = lc.not_made_record(n=2, step=5, digest="b" * 16, proposals=[prop("calc.py")], why="The sandbox is not running.")
+    assert rec["outcome"] == "not_made" and rec["compared_by"] == "" and rec["newly_failing"] == []
+    assert rec["shown"] == "The sandbox is not running." and rec["digest"] == "b" * 16
+    assert lc.parse_records([rec]) == [rec]
+
+
+def test_parse_records_accepts_a_good_list_and_refuses_damage():
+    good = [record(report()), record(report(), n=2, step=4, digest="c" * 16)]
+    assert lc.parse_records(good) == good
+    assert lc.parse_records([]) == []
+    broken_key = {k: v for k, v in good[0].items() if k != "digest"}
+    for bad in (None, {"n": 1}, "text", [broken_key], [{**good[0], "n": "1"}], [{**good[0], "newly_failing": "t"}], [{**good[0], "n": True}], [7]):
+        with pytest.raises(ValueError):
+            lc.parse_records(bad)
+
+
+# ---- "the same test fails twice" -------------------------------------------------------------------------------------------------------------
+
+
+def named(names, by="names", n=1) -> dict:
+    return record(report(names=names, by=by), n=n)
+
+
+def test_the_same_name_in_two_checks_is_repeated():
+    assert lc.repeated([named(["t.test_a", "t.test_b"]), named(["t.test_a"], n=2)]) == ["t.test_a"]
+
+
+def test_a_name_only_in_the_newest_check_is_not_repeated():
+    assert lc.repeated([named(["t.test_a"]), named(["t.test_c"], n=2)]) == []
+
+
+def test_a_name_that_only_an_exit_code_comparison_had_is_never_counted():
+    assert lc.repeated([named(["t.test_a"], by="exit_code"), named(["t.test_a"], n=2)]) == []
+    assert lc.repeated([named(["t.test_a"]), named(["t.test_a"], by="exit_code", n=2)]) == []
+
+
+def test_a_test_fixed_and_then_broken_again_counts():
+    assert lc.repeated([named(["t.test_a"]), named([], n=2), named(["t.test_a"], n=3)]) == ["t.test_a"]
+
+
+def test_one_check_or_none_repeats_nothing():
+    assert lc.repeated([]) == []
+    assert lc.repeated([named(["t.test_a"])]) == []
+
+
+def test_a_check_that_found_no_new_failure_repeats_nothing():
+    assert lc.repeated([named([]), named([], n=2)]) == []
+
+
+def test_the_stale_and_not_made_records_cannot_repeat_a_name():
+    stale = record(report(STALE, names=(), by=""), n=2)
+    made = lc.not_made_record(n=3, step=9, digest="d" * 16, proposals=[prop("a.py")], why="no sandbox")
+    assert lc.repeated([named(["t.test_a"]), stale, made]) == []

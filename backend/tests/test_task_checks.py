@@ -60,6 +60,7 @@ def test_a_database_from_before_this_slice_upgrades_and_gets_an_empty_task_check
         assert "task_checks" in inspect(c).get_table_names()
         assert {col["name"] for col in inspect(c).get_columns("task_checks")} == {
             "id", "created_at", "updated_at", "user_id", "run_id", "status", "outcome", "tests_choice", "result", "error",
+            "proposals_digest",  # slice AX (migration 0017): the change a check was made for
         }
     with db.session() as s:
         assert s.execute(select(TaskCheck)).first() is None

@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import { Field } from "@/components/SkillVersionPicker";
 import { api } from "@/lib/api";
+import { runIntroSentence } from "@/lib/runChecks";
 import { CONSENT_LABEL, canStart, capProblem, runLine, startBody } from "@/lib/taskRun";
 import type { TaskRunPreview, TaskRunSummary } from "@/lib/types";
+import { useRunChecks } from "@/lib/useRunChecks";
 import { useTaskRun } from "@/lib/useTaskRun";
 import { Alert, Button, Spinner } from "../ui";
 import { PlanCheck } from "./PlanCheck";
+import { RunChecksChoice } from "./RunChecks";
 import { RunView } from "./RunView";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
@@ -17,6 +20,9 @@ const n = (value: number): string => value.toLocaleString("en-US");
  * Run an approved plan, read-only (slice AS, Task Conductor step C5, first part). A model works through the plan on the folder, one action at a time (read a file, list a folder, propose an
  * edit, ask you, finish); CODE judges every action first, and every edit is kept as a diff and never applied. This is the first thing on the page that sends file CONTENTS to a model, so it says
  * what leaves the computer before anything is sent and starts only after the box is ticked. The folder is given again (a plan never keeps one), and it is never shown back.
+ *
+ * Slice AW adds one more choice, cleared by default: let the model check its own change (docs/check-loop.md). It adds a second thing that leaves the computer (the end of the project's test output)
+ * and a second thing that runs unseen (the model's own code, in the sandbox), so it has its own confirmation, and the sentence below that says whether a test or command is run follows the box.
  */
 export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string }) {
   const [preview, setPreview] = useState<TaskRunPreview | null>(null);
@@ -29,6 +35,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
   const [runId, setRunId] = useState<string | null>(null);
   const [earlier, setEarlier] = useState<TaskRunSummary[] | null>(null);
   const { run, error, adopt, stalled, check } = useTaskRun(runId);
+  const checks = useRunChecks(planId, repo);
 
   async function refresh(adoptGoing = false) {
     try {
@@ -64,16 +71,17 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
 
   const going = (run ? run.status === "working" || run.status === "paused" : false) || (earlier ?? []).some((r) => r.status === "working" || r.status === "paused");
   const capIssue = preview ? capProblem(capText, preview.limits.min_model_tokens, preview.limits.max_model_tokens) : null;
-  const why = canStart({ approved: true, repo, consent, going, busy: starting }) ?? capIssue;
+  const why = canStart({ approved: true, repo, consent, going, busy: starting }) ?? capIssue ?? checks.why;
 
   async function start() {
     setStarting(true);
     setStartError(null);
     try {
-      const made = await api.startTaskRun(startBody(planId, repo, capText, consent));
+      const made = await api.startTaskRun(startBody(planId, repo, capText, consent, checks.body));
       setRunId(made.id);
       adopt(made);
       setConsent(false); // a consent is for one run
+      checks.reset(); // and so is the one for checks
       void refresh();
     } catch (err) {
       setStartError(err instanceof Error ? err.message : String(err));
@@ -87,7 +95,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
       <h3 className="text-base font-semibold">8. Run it (reads only)</h3>
       <p className="text-sm text-muted">
         A model works through this approved plan on your folder, one action at a time: read a file, list a folder, propose an edit, ask you a question, or finish. Code judges every action before it
-        happens. <strong>Nothing is changed</strong>: an edit is only kept as text you can read and download as a patch, and no test or command is run. It pauses and asks you when a budget is 80% used. A
+        happens. {runIntroSentence(checks.on && checks.options !== null, checks.options?.limits.max_checks ?? 0)} It pauses and asks you when a budget is 80% used. A
         read that would pass the reading budget is refused, and the run stops when a budget is used up.
       </p>
 
@@ -166,6 +174,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
               {(id) => <input id={id} value={capText} onChange={(e) => setCapText(e.target.value)} inputMode="numeric" autoComplete="off" className={INPUT} aria-invalid={capIssue ? true : undefined} />}
             </Field>
             {capIssue && <p className="-mt-1 text-xs text-bad">{capIssue}</p>}
+            <RunChecksChoice checks={checks} repoGiven={repo.trim() !== ""} />
             <label className="flex items-start gap-2 font-medium">
               <input type="checkbox" className="mt-1 size-4" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
               <span>{CONSENT_LABEL}</span>

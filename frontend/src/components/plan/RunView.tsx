@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { canRetry, downloadName, headline, meterLabel, meterTone, needsReload, pauseActions, proposalLine, statusLabel, stepLine, stopState, type MeterTone } from "@/lib/taskRun";
 import type { TaskRun, TaskRunStatus } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
+import { RunChecksList } from "./RunChecks";
 
 const TEXTAREA = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
 const BAR: Record<MeterTone, string> = { ok: "bg-ok", warn: "bg-warn", over: "bg-bad" };
@@ -31,7 +32,7 @@ function Meter({ label, percent, text }: { label: string; percent: number; text:
 /**
  * A run of an approved plan as it stands (slice AS): what it says about itself in words made by code, the three budgets (reading, model tokens, the size of the change), what it waits for, every step, and every edit it proposed as a diff.
  * Everything the model or the project wrote (a step's result, a diff, a question, a summary, a path) is shown as plain text and never as markup. The page never says a run was right or safe:
- * nothing was applied and no test was run, and the list at the end says so.
+ * nothing was applied, and the list at the end says what did not run (a check the model asked for, slice AW, is listed with its verdict, which never says the change is right).
  */
 export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: TaskRun; stalled: boolean; onAdopt: (r: TaskRun) => void; onCheck: () => void; onDeleted: () => void }) {
   const [answer, setAnswer] = useState("");
@@ -218,6 +219,8 @@ export function RunView({ run, stalled, onAdopt, onCheck, onDeleted }: { run: Ta
           </div>
         )}
       </div>
+
+      <RunChecksList run={run} />
 
       <div>
         <h4 className="font-medium">Steps ({run.steps.length})</h4>

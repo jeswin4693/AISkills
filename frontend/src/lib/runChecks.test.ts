@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  CHECKS_CONFIRM_LABEL, canStartChecks, checkPlanLine, checksCountLine, recordLine, startChecksBody, testFilesLine,
+  CHECKS_CONFIRM_LABEL, canStartChecks, checkPlanLine, checksCountLine, checksPick, recordLine, runIntroSentence, startChecksBody, testFilesLine,
 } from "./runChecks";
 import { startBody, stepLine } from "./taskRun";
 import type { TaskCheckInstall, TaskCheckOffer, TaskRunCheckOptions, TaskRunCheckRecord, TaskRunStep } from "./types";
@@ -114,6 +114,48 @@ describe("what starting sends", () => {
   });
 });
 
+describe("what a run is started with", () => {
+  const pick = (over: Partial<Parameters<typeof checksPick>[0]> = {}) =>
+    checksPick({ on: true, options: options(), choice: KEY, install: false, confirmPackages: false, confirmOutput: true, ...over });
+
+  it("is nothing when checks are off, whatever else is ticked or chosen", () => {
+    expect(pick({ on: false, install: true, confirmPackages: true, confirmOutput: true })).toEqual({ why: null, body: undefined });
+    expect(pick({ on: false, options: null })).toEqual({ why: null, body: undefined });
+  });
+
+  it("waits until what the project offers has been read, and says so", () => {
+    const r = pick({ options: null });
+    expect(r.body).toBeUndefined();
+    expect(r.why).toMatch(/read what this project offers/i);
+  });
+
+  it("is the gate's own reason while something is missing, and no body", () => {
+    const r = pick({ confirmOutput: false });
+    expect(r.body).toBeUndefined();
+    expect(r.why).toMatch(/confirm/i);
+    expect(pick({ options: options({ sandbox: { available: false, reason: "Docker is off." } }) }).why).toContain("Docker is off.");
+  });
+
+  it("is the body, and no reason, when everything is in place", () => {
+    expect(pick()).toEqual({ why: null, body: { tests: "python-unittest", folder: "", install: false, confirm_packages_sent: false, confirm_test_output_sent: true } });
+    expect(pick({ choice: "none" }).body?.tests).toBe("none");
+  });
+});
+
+describe("the sentence that says whether the run runs anything", () => {
+  it("is true either way: with checks off no test or command is run, with checks on the model's checks run on a throwaway copy", () => {
+    const off = runIntroSentence(false, 3);
+    const on = runIntroSentence(true, 3);
+    expect(off).toMatch(/no test or command is run/);
+    expect(on).not.toMatch(/no test or command is run/);
+    expect(on).toMatch(/up to 3 checks/);
+    expect(on).toMatch(/throwaway copy/);
+    expect(on).toMatch(/sandbox/);
+    expect(on).toMatch(/folder is never changed|nothing in your folder is changed/i);
+    expect(off).toMatch(/nothing is changed/i);
+  });
+});
+
 describe("the words about a check", () => {
   it("counts the checks a run made against the most it may", () => {
     expect(checksCountLine(0, 3)).toBe("No check made yet (up to 3).");
@@ -160,7 +202,8 @@ describe("the words about a check", () => {
       recordLine(record({ outcome: "nothing_found", headline: "No problem found by the checks that ran.", newly_failing: [] })), testFilesLine(record({ changed_tests: ["a_test.py"] })) ?? "",
       checkPlanLine({ tests: "none", label: "x", folder: "", install: false }), checkPlanLine({ tests: "node-test", label: "y", folder: "web", install: true }),
       canStartChecks(options({ sandbox: { available: false, reason: "off" } }), KEY, false, false, true).why, canStartChecks(options(), KEY, true, false, true).why,
-      canStartChecks(options(), KEY, false, false, false).why, canStartChecks(options(), PYTEST, false, false, true).why,
+      canStartChecks(options(), KEY, false, false, false).why, canStartChecks(options(), PYTEST, false, false, true).why, runIntroSentence(false, 3), runIntroSentence(true, 3),
+      checksPick({ on: true, options: null, choice: "none", install: false, confirmPackages: false, confirmOutput: false }).why ?? "",
     ];
     for (const l of lines) expect(l).not.toMatch(bad);
   });

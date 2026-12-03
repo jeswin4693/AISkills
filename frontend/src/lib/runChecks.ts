@@ -59,3 +59,31 @@ export function recordLine(r: TaskRunCheckRecord): string {
 export function testFilesLine(r: Pick<TaskRunCheckRecord, "changed_tests">): string | null {
   return r.changed_tests.length > 0 ? `Changed files that look like tests: ${r.changed_tests.join(", ")}` : null;
 }
+
+/**
+ * What the Start button sends for checks, and why it is off. Off: nothing is sent and nothing is asked, whatever else is ticked (a tick left behind is never consent). On: the project's offers
+ * must have been READ for the folder now in the box (the page asks the server only when the person clicks, never per keystroke), then every rule of `canStartChecks` applies. The one place that
+ * decides, so the component only draws.
+ */
+export function checksPick(p: { on: boolean; options: TaskRunCheckOptions | null; choice: string; install: boolean; confirmPackages: boolean; confirmOutput: boolean }): {
+  why: string | null;
+  body: TaskRunStartChecks | undefined;
+} {
+  if (!p.on) return { why: null, body: undefined };
+  if (!p.options) return { why: "Read what this project offers before you start a run with checks, or clear the box that turns them on.", body: undefined };
+  const gate = canStartChecks(p.options, p.choice, p.install, p.confirmPackages, p.confirmOutput);
+  if (!gate.ok) return { why: gate.why, body: undefined };
+  return { why: null, body: startChecksBody(p.options, p.choice, p.install, p.confirmPackages, p.confirmOutput) };
+}
+
+/**
+ * The sentence at the top of the run section that says what a run does to your computer. It is TRUE either way: without checks no test or command is run; with them the model may ask for a
+ * few checks, each on a throwaway copy in the sandbox, and your folder is still never changed. Two sentences, one chosen by the tick, never one that is wrong for the other case.
+ */
+export function runIntroSentence(checksOn: boolean, maxChecks: number): string {
+  if (!checksOn) return "Nothing is changed: an edit is only kept as text you can read and download as a patch, and no test or command is run.";
+  return (
+    "Nothing in your folder is changed: an edit is only kept as text you can read and download as a patch. Because you turned checks on, the model may ask for up to " +
+    `${plural(maxChecks, "check")} of its own proposed change. Each one runs on a throwaway copy of your project in the sandbox, and the project's tests run only if you chose a test command.`
+  );
+}

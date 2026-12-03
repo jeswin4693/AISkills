@@ -139,8 +139,8 @@ def test_python_install_runs_only_pip_with_wheels_only(tmp_path: Path):
     assert result.status == "passed", result.detail
     call = runner.calls[0]
     assert call.argv == ("sh", "-c", PY_INSTALL_SCRIPT)
-    for flag in ("--only-binary=:all:", "--no-input", "--no-cache-dir", "--disable-pip-version-check", "--no-compile", "--target /tmp/site", "-r /in/requirements.txt", "python /tools/copy_tree.py /tmp/site /out/site"):
-        assert flag in PY_INSTALL_SCRIPT, flag
+    for flag in ("--only-binary=:all:", "--no-input", "--no-cache-dir", "--disable-pip-version-check", "--no-compile", "--quiet", "--target /tmp/site", "-r /in/requirements.txt", "python /tools/copy_tree.py /tmp/site /out/site"):
+        assert flag in PY_INSTALL_SCRIPT, flag  # `--quiet`: pip's progress lines would push the line that says the copy finished past the 200,000 bytes the sandbox keeps (the independent review's I4)
     assert call.image == PY_IMAGE and call.limits == INSTALL_LIMITS and call.workdir == "/tmp"
     assert call.env == {"PIP_CONFIG_FILE": "/dev/null", "PIP_INDEX_URL": "https://pypi.org/simple", "TMPDIR": "/tmp"}
     assert call.inputs == {"requirements.txt": b"flask==3.0.0\npytest==9.2.0\n"}  # the normalised text, nothing else
@@ -156,8 +156,8 @@ def test_node_install_runs_only_npm_ci_with_scripts_off(tmp_path: Path):
     assert result.status == "passed", result.detail
     call = runner.calls[0]
     assert call.argv == ("sh", "-c", NODE_INSTALL_SCRIPT)
-    for flag in ("npm ci", "--ignore-scripts", "--no-audit", "--no-fund", "--registry https://registry.npmjs.org/", "--userconfig /tmp/none-user", "--globalconfig /tmp/none-global", "--cache /tmp/npm-cache",
-                 "cp /in/package.json /in/package-lock.json /tmp/work/", "node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"):
+    for flag in ("npm ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error", "--registry https://registry.npmjs.org/", "--userconfig /tmp/none-user", "--globalconfig /tmp/none-global",
+                 "--cache /tmp/npm-cache", "cp /in/package.json /in/package-lock.json /tmp/work/", "node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"):
         assert flag in NODE_INSTALL_SCRIPT, flag
     assert call.image == NODE_IMAGE and call.limits == INSTALL_LIMITS and call.workdir == "/tmp" and call.env == {"TMPDIR": "/tmp"}
     assert set(call.inputs) == {"package.json", "package-lock.json"}  # the project's .npmrc beside them is not staged
@@ -177,6 +177,26 @@ def test_no_project_text_reaches_the_shell_string(tmp_path: Path, folder: str):
     node_runner = Scripted(ok_node)
     PackageInstaller(InstallCache(tmp_path / "other" / "installs"), node_runner).install("node", node_project(tmp_path / "n", folder=folder), folder)
     assert node_runner.calls[0].argv == ("sh", "-c", NODE_INSTALL_SCRIPT)
+
+
+def cut_off(stdout: str) -> InstallRun:
+    return InstallRun(RunResult(0, stdout, "", False, True), "")  # the sandbox kept only the first part of what was printed
+
+
+def test_an_install_whose_output_was_cut_says_so_and_keeps_nothing(tmp_path: Path):
+    # the line that says the copy finished is the LAST one printed, so a cut loses exactly it; the reason must be the true one (the independent review's I4)
+    installer, _, cache = maker(tmp_path, lambda call: (ok_python(call), cut_off("pip noise\n" * 5))[1])
+    result = installer.install("python", python_project(tmp_path), "")
+    assert result.status == "could_not_run"
+    assert "printed more than" in result.detail and "cut off" in result.detail and "did not finish copying" not in result.detail
+    assert names(cache.root) == []  # nothing is kept
+
+
+def test_an_install_that_printed_nothing_of_the_kind_and_was_not_cut_says_it_did_not_finish(tmp_path: Path):
+    installer, _, cache = maker(tmp_path, lambda call: (ok_python(call), finished(stdout="pip noise\n"))[1])
+    result = installer.install("python", python_project(tmp_path), "")
+    assert result.status == "could_not_run" and "did not finish copying" in result.detail and "cut off" not in result.detail
+    assert names(cache.root) == []
 
 
 def test_the_scripts_are_constants_without_placeholders():
@@ -211,7 +231,7 @@ def test_result_mounts_for_the_tests_python(tmp_path: Path):
     assert result.env == {"PYTHONPATH": "/deps"}
     expected_key = cache_key("python", PY_IMAGE, INSTALL_FLAGS_VERSION, b"flask==3.0.0\npytest==9.2.0\n")
     assert mount.host.parent.name == expected_key  # the key is the documented one
-    assert INSTALL_FLAGS_VERSION == "1"
+    assert INSTALL_FLAGS_VERSION == "2"  # "1" before the quiet flags (the independent review's I4): an entry made with the old flags is never reused
 
 
 def test_result_mounts_for_the_tests_node(tmp_path: Path):
@@ -263,15 +283,35 @@ def test_a_comment_or_a_different_spelling_is_the_same_list(tmp_path: Path):
     assert installer.install("python", project, "").info["from_cache"] is True and len(runner.calls) == 1
 
 
+@pytest.mark.parametrize("kind", ["python", "node"])
+def test_a_reader_that_fails_unexpectedly_is_a_refusal_and_never_an_exception(tmp_path: Path, monkeypatch, caplog, kind: str):
+    # the files are the project's, so whatever a reader does not foresee must not end the check or its preview with a server error (the independent review's I3)
+    def broken(root, folder):
+        raise RuntimeError("secret detail /private/path")
+
+    monkeypatch.setattr(install_module, "read_python", broken)
+    monkeypatch.setattr(install_module, "read_node", broken)
+    installer, runner, _ = maker(tmp_path)
+    project = python_project(tmp_path) if kind == "python" else node_project(tmp_path)
+    with caplog.at_level("ERROR"):
+        plan = installer.plan(kind, project, "")
+        result = installer.install(kind, project, "")
+    assert plan.refused and plan.files == () and plan.cached is None and "secret detail" not in " ".join(plan.refused)
+    assert result.status == "could_not_run" and "cannot be installed" in result.detail and "secret detail" not in result.detail and runner.calls == []
+    assert "secret detail" in caplog.text  # the server's log has it, the page does not
+
+
 def test_the_node_key_covers_both_files_not_only_the_lockfile(tmp_path: Path):
     installer, runner, _ = maker(tmp_path, ok_node)
     project = node_project(tmp_path)
     installer.install("node", project, "")
     assert installer.install("node", project, "").info["from_cache"] is True and len(runner.calls) == 1  # the same two files: the saved copy
     package = project / "package.json"
-    package.write_text(json.dumps({"name": "app", "version": "1.0.0", "dependencies": {"left-pad": "^1.3.0"}, "description": "only package.json changed"}))
+    package.write_text(json.dumps({"name": "app", "version": "1.0.0", "dependencies": {"left-pad": "^1.3.0"}, "description": "a part npm is not given", "scripts": {"test": "node --test"}}))
+    assert installer.install("node", project, "").info["from_cache"] is True and len(runner.calls) == 1  # the key follows what npm is GIVEN, which is a rebuilt, smaller package.json
+    package.write_text(json.dumps({"name": "app", "version": "1.0.0", "dependencies": {"left-pad": "^1.3.0"}, "devDependencies": {"jest": "^29.0.0"}}))
     changed = installer.install("node", project, "")
-    assert len(runner.calls) == 2 and changed.info["from_cache"] is False  # same lockfile, another package.json: another folder
+    assert len(runner.calls) == 2 and changed.info["from_cache"] is False  # same lockfile, another list of packages in package.json: another folder
     lock = project / "package-lock.json"
     document = json.loads(lock.read_text())
     document["packages"]["node_modules/left-pad"]["version"] = "1.0.1"

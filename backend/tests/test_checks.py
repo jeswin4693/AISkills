@@ -91,12 +91,12 @@ class FakeInstaller:
         return self.result
 
 
-def installed(*, kind: str = "python", from_cache: bool = False, packages: int = 3) -> InstallResult:
+def installed(*, kind: str = "python", from_cache: bool = False, packages: int = 3, files: tuple[str, ...] = ("requirements.txt",)) -> InstallResult:
     if kind == "python":
         mounts, env = (Mount(Path("/cache/entry/site"), "/deps"),), {"PYTHONPATH": "/deps"}
     else:
         mounts, env = (Mount(Path("/cache/entry/node_modules"), "/node_modules"),), {}
-    info = {"kind": kind, "packages": packages, "floating": False, "install_scripts": [], "files": ["requirements.txt"], "from_cache": from_cache}
+    info = {"kind": kind, "packages": packages, "floating": False, "install_scripts": [], "files": list(files), "from_cache": from_cache}
     return InstallResult(PASSED, f"Installed {packages} packages, wheels only, so no setup code ran.", mounts, env, info)
 
 
@@ -886,6 +886,24 @@ def test_change_that_edits_a_dependency_file(tmp_path, path):
     assert len(runner.test_calls()) == 1  # the run before the change still happened
     assert report.tests["before"] is not None and report.tests["after"] is None
     assert report.outcome != "tests_regressed"
+
+
+def test_change_that_edits_a_file_the_install_read_even_when_it_does_not_look_like_a_dependency_file(tmp_path):
+    # `-r base.txt` may include any file inside the folder: the install read it, so editing it is editing what is installed (the independent review)
+    root = project(tmp_path, {**LAYOUT, "backend/base.txt": "requests==2.31.0\n"})
+    installer = FakeInstaller(installed(files=("backend/base.txt", "backend/requirements.txt")))
+    runner = answer_tests(UT_OK, unittest_run("tests.test_util.T.test_a"))  # an "after" run that would fail, were it ever asked
+    report = run_checks(root, propose(root, {**LAYOUT_EDIT, "backend/base.txt": "requests==9.9.9\n"}), "python-unittest", runner, tmp_path / "work", folder="backend", installer=installer)
+    tests = by_id(report)["tests"]
+    assert tests.status == COULD_NOT_RUN and "backend/base.txt" in tests.detail
+    assert len(runner.test_calls()) == 1 and report.tests["after"] is None and report.outcome != "tests_regressed"
+
+
+def test_a_file_the_install_did_not_read_is_edited_freely(tmp_path):
+    root = project(tmp_path, {**LAYOUT, "backend/notes.txt": "a note\n"})
+    installer = FakeInstaller(installed(files=("backend/requirements.txt",)))
+    report = run_checks(root, propose(root, {**LAYOUT_EDIT, "backend/notes.txt": "another note\n"}), "python-unittest", answer_tests(UT_OK, UT_OK), tmp_path / "work", folder="backend", installer=installer)
+    assert by_id(report)["tests"].status == PASSED
 
 
 def test_a_dependency_file_edit_without_an_installer_changes_nothing(tmp_path):

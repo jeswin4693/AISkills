@@ -36,18 +36,20 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 PASSED, COULD_NOT_RUN = "passed", "could_not_run"
-INSTALL_FLAGS_VERSION = "1"  # part of every cache key: change a flag below and bump this, so an entry made with the old flags is never reused
+INSTALL_FLAGS_VERSION = "2"  # part of every cache key: change a flag below and bump this, so an entry made with the old flags is never reused. 2: pip `--quiet` and npm `--loglevel=error`
 OUTPUT_SHOWN = 1000  # characters of pip's or npm's output shown when an install fails
 ASSETS = Path(__file__).parent / "install_assets"
 
 # The two constants the container is told to run. Fixed text: a test pins that no placeholder, quote, `$`, backtick or `;` is in them and that the argv is exactly ("sh", "-c", <one of these>).
+# The tools are run QUIET (`--quiet`, `--loglevel=error`; errors and warnings still print): the line that says the copy finished is the last one printed, the sandbox keeps only the first 200,000
+# bytes of output, and a long list of packages makes pip print more than that in progress lines alone (the independent review's I4).
 PY_INSTALL_SCRIPT = (
-    "python -m pip install --target /tmp/site --only-binary=:all: --no-cache-dir --no-input --disable-pip-version-check --no-compile -r /in/requirements.txt"
+    "python -m pip install --quiet --target /tmp/site --only-binary=:all: --no-cache-dir --no-input --disable-pip-version-check --no-compile -r /in/requirements.txt"
     " && python /tools/copy_tree.py /tmp/site /out/site"
 )
 NODE_INSTALL_SCRIPT = (
     "mkdir /tmp/work && cp /in/package.json /in/package-lock.json /tmp/work/ && cd /tmp/work"
-    " && npm ci --ignore-scripts --no-audit --no-fund --registry https://registry.npmjs.org/ --userconfig /tmp/none-user --globalconfig /tmp/none-global --cache /tmp/npm-cache"
+    " && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --registry https://registry.npmjs.org/ --userconfig /tmp/none-user --globalconfig /tmp/none-global --cache /tmp/npm-cache"
     " && node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"
 )  # two DIFFERENT nonexistent config paths: npm refuses /dev/null twice ("double-loading config")
 
@@ -132,7 +134,15 @@ class PackageInstaller:
 
     @staticmethod
     def _read(kind: str, root: Path, folder: str) -> PythonDeps | NodeDeps:
-        return read_python(root, folder) if kind == "python" else read_node(root, folder)
+        """The project's package files, read strictly. The files are the project's: whatever a reader does not foresee is a refusal in fixed words (the log has the details), never an exception
+        that ends the check or the page's preview."""
+        try:
+            return read_python(root, folder) if kind == "python" else read_node(root, folder)
+        except DepsRefused:
+            raise
+        except Exception:  # noqa: BLE001 - see above
+            log.exception("reading the project's package files failed unexpectedly")
+            raise DepsRefused(["The package files could not be read (an unexpected error; the server's log has the details)."]) from None
 
     @staticmethod
     def _key(kind: str, spec: _Kind, deps: PythonDeps | NodeDeps) -> str:
@@ -233,6 +243,10 @@ class PackageInstaller:
         if result.exit_code != 0:
             raise InstallFailed(_failure_text(result.stderr, result.stdout))
         if not _COPIED.search(result.stdout) or not (out / spec.folder).is_dir():
+            if result.truncated:  # the line is the last one printed, so a cut loses exactly it: say that, not that the copy did not finish
+                raise InstallFailed(
+                    f"The install printed more than {INSTALL_LIMITS.max_output_bytes:,} bytes, so the line that says the packages were copied was cut off, and none are kept."
+                )
             raise InstallFailed("The install did not finish copying the packages, so none are kept.")
 
     # ---- leftovers ------------------------------------------------------------------------------------------------------------------------

@@ -104,7 +104,29 @@ _PYTEST_COUNT = re.compile(r"(\d+) ([a-z]+)")
 _PYTEST_RAN = frozenset({"passed", "failed", "error", "errors", "skipped", "xfailed", "xpassed"})  # what the runner ran: every one of these is a test (or a collection) that happened
 _PYTEST_BAD = frozenset({"failed", "error", "errors"})  # what is listed by name in the short summary
 _PYTEST_OTHER = frozenset({"deselected", "warning", "warnings", "rerun", "reruns"})  # on the line, but not tests
-_PYTEST_NAME = re.compile(r"^(?:FAILED|ERROR) (.+?)(?: - .*)?$", re.MULTILINE)
+_PYTEST_LINE = re.compile(r"^(?:FAILED|ERROR) (.+)$", re.MULTILINE)
+
+
+def _pytest_name(rest: str) -> str | None:
+    """The test's name at the start of `rest` (a short-summary line after `FAILED `): everything up to the first ` - ` that is not inside `[...]`, because a parameter's own text may hold one
+    (`test_p[a - b]`). Cut at the first ` - ` whatever its place, `test_p[a - b]` and `test_p[a - c]` would both be `test_p[a`, and a failure that was already there would hide a new one.
+    None when the brackets do not balance or a name with brackets does not end at its closing one: a name that cannot be read whole is never cut short and guessed."""
+    depth = 0
+    end = len(rest)
+    for index, char in enumerate(rest):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth < 0:
+                return None
+        elif depth == 0 and rest.startswith(" - ", index):
+            end = index
+            break
+    name = rest[:end]
+    if depth != 0 or ("[" in name and not name.endswith("]")):
+        return None
+    return name
 
 
 def _pytest_counts(body: str) -> tuple[int, int] | None:
@@ -141,8 +163,8 @@ def parse_pytest(output: str) -> SuiteResult:
     match, (ran, bad) = closing
     headers = [h for h in _PYTEST_HEADER.finditer(text) if h.end() <= match.start()]
     region = text[headers[-1].end():match.start()] if headers else ""
-    seen = _PYTEST_NAME.findall(region)
-    names = [name for name in seen if len(name) <= NAME_MAX and name.isprintable()]
+    seen = [_pytest_name(rest) for rest in _PYTEST_LINE.findall(region)]  # None: a line whose name cannot be read whole
+    names = [name for name in seen if name is not None and len(name) <= NAME_MAX and name.isprintable()]
     return SuiteResult(
         ran=ran, failed=tuple(sorted(names)), missing_module=missing_module(text), no_tests=ran == 0, parsed=True, names_complete=len(seen) == len(names) == bad,
     )

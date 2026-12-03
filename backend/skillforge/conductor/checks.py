@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -510,10 +510,11 @@ def plain_test_folder(folder: str) -> str:
     return clean
 
 
-def _dependency_edit_problem(proposals: Sequence[Proposal]) -> str:
-    """"" or the sentence for a change that edits a file deciding what gets installed. The packages were installed from those files as they are now, so tests run after the change would show how the
-    OLD packages behave, which says nothing about the new list either way (a package it adds is missing, one it drops is still there)."""
-    edited = edits_dependencies(p.path for p in proposals)
+def _dependency_edit_problem(proposals: Sequence[Proposal], read: Iterable[str] = ()) -> str:
+    """"" or the sentence for a change that edits a file deciding what gets installed: one that looks like one by its name, or one the install read (`read`, from its own report). The packages
+    were installed from those files as they are now, so tests run after the change would show how the OLD packages behave, which says nothing about the new list either way (a package it adds
+    is missing, one it drops is still there)."""
+    edited = edits_dependencies((p.path for p in proposals), read)
     if not edited:
         return ""
     return (
@@ -555,10 +556,12 @@ def run_checks(
             return _report(results, {**_info(suite), **extra}, copy)
         results = [_same_files(())]
         not_installed = ""
+        read_files: Sequence[str] = ()  # the files the install read: a change to one of them is a change to what is installed
         if install is not None and suite is not None:
             got = install.install(suite.kind, root, clean)  # read from the person's folder, never from the copy
             results.append(CheckResult("packages", TITLES["packages"], got.status, got.detail))
             extra["packages"] = got.info
+            read_files = got.info.get("files", ())
             if got.status == PASSED:
                 where = _Where(tuple(got.mounts), dict(got.env), where.workdir)
             else:
@@ -574,7 +577,7 @@ def run_checks(
                 if before is not None:
                     blocked = _baseline_problem(before, suite, install is not None)
                     if not blocked and install is not None:
-                        blocked = _dependency_edit_problem(ordered)
+                        blocked = _dependency_edit_problem(ordered, read_files)
         write_proposals(copy_root, ordered)
         results.append(_compile_check(runner, copy_root, ordered))
         tests_result, info = _tests_check(runner, suite, copy_root, before, blocked, where, install is not None)

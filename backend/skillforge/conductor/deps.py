@@ -17,6 +17,7 @@ Node: `read_node` reads `package.json` and `package-lock.json` (lockfile version
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import stat
@@ -170,6 +171,8 @@ def _parse_requirement(text: str) -> _Req:
     marker = marker.strip()
     if semicolon and not _MARKER.match(marker):
         raise _Bad("the environment marker after ';' is empty or holds characters that are not allowed")
+    if any(word.startswith("-") for word in marker.split()):  # pip's parser reads `-e .` or `-C x=y` after a marker as an option; a hyphen INSIDE a word (a version, `win-32`) is fine
+        raise _Bad("the environment marker holds a word that starts with '-', which could be read as an option")
     found = _REQUIREMENT.match(requirement.strip())
     if not found:
         if "://" in text or "@" in text or text.startswith(("git+", "svn+", "hg+", "bzr+", "file:")):
@@ -250,6 +253,8 @@ class _PythonReader:
         path = given.replace("\\", "/")
         if not _INCLUDE_PATH.match(path):
             raise _Bad("an included file must be a plain relative path inside the folder (letters, digits, . _ - and /)")
+        if not path.lower().endswith(".txt"):  # any other file could be notes, with a token in it, whose lines would be sent to the registry as package names
+            raise _Bad("an included file must be a .txt file")
         target = (PurePosixPath(rel).parent / path).as_posix()
         if target.lower() in {item.lower() for item in stack}:
             raise _Bad("a file includes itself, directly or through other files")
@@ -304,7 +309,14 @@ _PACKAGE = r"(?:@[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9_][A-Za-z0-9._~-
 _LOCK_KEY = re.compile(rf"^node_modules/{_PACKAGE}(?:/node_modules/{_PACKAGE})*\Z")
 _REGISTRY_URL = re.compile(r"(?i)^https://registry\.npmjs\.org/([A-Za-z0-9._~%@+/-]+)(?:#[0-9a-f]{40})?\Z")
 _INTEGRITY = re.compile(r"^sha(?:1|256|384|512)-[A-Za-z0-9+/]{20,130}={0,2}\Z")
-_LOCK_TOP = ("name", "version", "lockfileVersion", "requires", "packages")  # the legacy `dependencies` section of a v2 lockfile is not shipped: npm reads `packages`
+_DEP_MAPS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+# A version npm looks up in the REGISTRY: a range or a tag. The characters leave out every way of naming somewhere else to fetch from: `:` (a URL, `git+`, `file:`, `link:`, `workspace:`), `/` (a
+# path or `user/repo`), `#` (a git commit), `%`, `@` and a leading `.` (a folder). `\Z`, not `$`, so a trailing line break is not accepted.
+_RANGE = r"[A-Za-z0-9*^~<>=][A-Za-z0-9 .+*^~<>=|_-]{0,99}"
+_PLAIN_RANGE = re.compile(rf"^{_RANGE}\Z")
+_ALIAS = re.compile(rf"^npm:{_PACKAGE}(?:@{_RANGE})?\Z")  # `npm:string-width@^4.2.0`: another registry package under this name
+_PACKAGE_NAME = re.compile(rf"^{_PACKAGE}\Z")
+_PLAIN_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,99}\Z")
 
 
 @dataclass(frozen=True)
@@ -335,9 +347,17 @@ def _no_constant(name: str) -> Any:
     raise ValueError(name)  # NaN and Infinity are not JSON
 
 
+def _finite(text: str) -> float:
+    """A number with a fraction or an exponent. Python reads `1e999` as infinity WITHOUT asking `parse_constant`, and infinity cannot be written back out, so it is refused here like NaN."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(text)
+    return number
+
+
 def _parse_json(data: bytes, rel: str) -> Any:
     try:
-        value = json.loads(data.decode("utf-8-sig"), parse_constant=_no_constant)
+        value = json.loads(data.decode("utf-8-sig"), parse_constant=_no_constant, parse_float=_finite)
     except RecursionError:
         raise Refused(f"'{rel}' is nested too deeply to read.", policy=False) from None
     except ValueError:
@@ -365,6 +385,56 @@ def _label(key: str) -> str:
     return key if len(key) <= 300 and _LOCK_KEY.match(key) else "a package with an unusual path"
 
 
+def _plain_spec(spec: Any) -> bool:
+    """Whether a dependency's version is a range, a tag or an alias of one (`^1.2.3`, `>=1 <2`, `latest`, `npm:name@^1`). `npm ci` builds its tree from package.json BEFORE it compares it with the
+    lockfile, so a version that is an address (a URL, a git repository, `user/repo`, a folder) is fetched from there whatever `resolved` and `integrity` the lockfile says: it must be refused
+    wherever a version is asked for, not only where the lockfile says where a package came from."""
+    return isinstance(spec, str) and len(spec) <= 500 and bool(_PLAIN_RANGE.match(spec) or _ALIAS.match(spec))
+
+
+def _plain_meta(meta: Any) -> bool:
+    """`peerDependenciesMeta`: package names, each with nothing but `optional` as true or false."""
+    return isinstance(meta, dict) and all(
+        _PACKAGE_NAME.match(name) and isinstance(item, dict) and item.keys() <= {"optional"} and all(type(flag) is bool for flag in item.values()) for name, item in meta.items()
+    )
+
+
+def _check_requests(owner: str, entry: dict[str, Any], problems: list[str]) -> None:
+    """What one manifest asks for (the project's package.json, the lockfile's own entry or one package's entry): plain package names with plain versions, no `overrides` (they can send a
+    package anywhere) and a plain `peerDependenciesMeta`. The names shown are only names that already matched the strict pattern; a version is never shown."""
+    if "overrides" in entry:
+        problems.append(f"{owner} has 'overrides', which can send a package anywhere, so it is not installed.")
+    for field in _DEP_MAPS:
+        if field not in entry:
+            continue
+        asked = entry[field]
+        if not isinstance(asked, dict):
+            problems.append(f"{owner}: '{field}' is not an object.")
+            continue
+        for name, spec in asked.items():
+            if not _PACKAGE_NAME.match(name):
+                problems.append(f"{owner} asks, in '{field}', for a package whose name is not a plain package name (only plain names with a plain version range are installed).")
+            elif not _plain_spec(spec):
+                problems.append(f"{owner} asks for '{name}' in '{field}' with a version that is not a plain version range (an address, a repository, a folder or a file cannot be installed).")
+    if "peerDependenciesMeta" in entry and not _plain_meta(entry["peerDependenciesMeta"]):
+        problems.append(f"{owner}: 'peerDependenciesMeta' is not a plain one (it may hold only package names, each with 'optional' as true or false).")
+
+
+def _minimal(entry: dict[str, Any]) -> dict[str, Any]:
+    """The manifest npm is given: only what `_check_requests` accepted (a plain name and version when they are plain, the four lists of dependencies, `peerDependenciesMeta`). Not `scripts`,
+    `bin`, `config`, `overrides` or anything else the project wrote that nothing here looked at."""
+    found: dict[str, Any] = {}
+    name, version = entry.get("name"), entry.get("version")
+    if isinstance(name, str) and _PACKAGE_NAME.match(name):
+        found["name"] = name
+    if isinstance(version, str) and _PLAIN_VERSION.match(version):
+        found["version"] = version
+    for field in (*_DEP_MAPS, "peerDependenciesMeta"):
+        if field in entry:
+            found[field] = entry[field]
+    return found
+
+
 def _check_lock(lock: Any, problems: list[str]) -> tuple[int, int]:
     """Check the lockfile; add one problem per fault; return (packages, packages with an install script)."""
     if not isinstance(lock, dict):
@@ -379,8 +449,10 @@ def _check_lock(lock: Any, problems: list[str]) -> tuple[int, int]:
         problems.append("'package-lock.json' lists no packages (it needs a 'packages' object).")
         return 0, 0
     own = packages.get("")
-    if own is not None and (not isinstance(own, dict) or "workspaces" in own):
+    if "" in packages and (not isinstance(own, dict) or "workspaces" in own):
         problems.append("'package-lock.json' describes a project with workspaces (or a project entry that is not an object); that is not supported.")
+    elif isinstance(own, dict):
+        _check_requests("'package-lock.json' (the project's own entry)", own, problems)
     count = len(packages) - (1 if "" in packages else 0)
     if count > MAX_PACKAGES:
         problems.append(f"'package-lock.json' lists {count:,} packages; the most is {MAX_PACKAGES:,}.")
@@ -398,6 +470,7 @@ def _check_lock(lock: Any, problems: list[str]) -> tuple[int, int]:
             continue
         if entry.get("link"):
             problems.append(f"{label} is a link to a folder, which is not installed.")
+        _check_requests(label, entry, problems)
         bundled = entry.get("inBundle") is True  # inside another package's tarball: npm needs no address or hash for it
         if "resolved" not in entry:
             if not bundled:
@@ -436,14 +509,23 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
             problems.append("'package.json' is not a JSON object.")
         elif "workspaces" in package:
             problems.append("'package.json' declares workspaces; a project with workspaces is not supported.")
+        else:
+            _check_requests("'package.json'", package, problems)
     packages = scripts = 0
     if "package-lock.json" in parsed:
         packages, scripts = _check_lock(parsed["package-lock.json"], problems)
     if problems:
         raise DepsRefused(problems)
     lock = parsed["package-lock.json"]
-    shipped = {key: lock[key] for key in _LOCK_TOP if key in lock}
-    return NodeDeps(_dump(package), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + "package-lock.json"))
+    assert isinstance(package, dict)  # no problem was found, so package.json was read and is an object (this only tells the type checker)
+    # Both files are written again from what was checked. package.json is rebuilt (npm reads it before the lockfile: see `_plain_spec`), and so is the lockfile's top and its own entry; a package's
+    # entry is kept as it is, after the checks above. The legacy `dependencies` section of a v2 lockfile is not shipped: npm reads `packages`.
+    shipped = {key: value for key, value in _minimal(lock).items() if key in ("name", "version")}
+    shipped["lockfileVersion"] = lock["lockfileVersion"]
+    if lock.get("requires") is True:
+        shipped["requires"] = True
+    shipped["packages"] = {key: _minimal(entry) if key == "" else entry for key, entry in lock["packages"].items()}
+    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + "package-lock.json"))
 
 
 # ---- the files a proposed change must not touch -----------------------------------------------------------------------------------------------
@@ -454,14 +536,22 @@ _DEPENDENCY_FILES = frozenset(
 _DEPENDENCY_LISTS = re.compile(r"^(?:requirements|constraints)[a-z0-9_.-]*\.txt\Z")
 
 
-def edits_dependencies(paths: Iterable[str]) -> list[str]:
-    """The paths that name a file deciding what gets installed (a requirements or constraints list, a lockfile, a project file, an install setting), in any folder and any letter case. A
-    change that edits one is tested with what was installed for the files as they are, so the check says its 'after' tests could not run."""
+def _same_place(path: str) -> str:
+    """A path in the one spelling that every system treats as the same file: slashes forward, no empty or `.` part, no trailing dots or spaces (Windows ignores them), lower case."""
+    parts = (part.rstrip(" .").lower() for part in re.split(r"[\\/]", path) if part not in ("", "."))
+    return "/".join(parts)
+
+
+def edits_dependencies(paths: Iterable[str], read: Iterable[str] = ()) -> list[str]:
+    """The paths that name a file deciding what gets installed, in any folder and any letter case: a requirements or constraints list, a lockfile, a project file, an install setting, and every
+    file in `read` (the files the install actually read, from the project's root: `-r base.txt` may include a file of any name). A change that edits one is tested with what was installed for
+    the files as they are, so the check says its 'after' tests could not run."""
+    known = {_same_place(path) for path in read if isinstance(path, str)}
     found: set[str] = set()
     for path in paths:
         if not isinstance(path, str):
             continue
         name = re.split(r"[\\/]", path)[-1].rstrip(" .").lower()
-        if name in _DEPENDENCY_FILES or _DEPENDENCY_LISTS.match(name):
+        if name in _DEPENDENCY_FILES or _DEPENDENCY_LISTS.match(name) or _same_place(path) in known:
             found.add(path)
     return sorted(found)

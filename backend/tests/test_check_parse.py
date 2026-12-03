@@ -292,10 +292,46 @@ def test_pytest_a_name_with_spaces_and_a_message_with_a_dash():
     assert "test_x.py::test_bad[a b]" in parse_pytest(text).failed
 
 
-def test_pytest_a_name_that_holds_a_dash_is_cut_at_the_first_one_and_is_still_complete():
-    text = fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", "FAILED t.py::test_p[a - b] - boom")
-    result = parse_pytest(text)
-    assert "t.py::test_p[a" in result.failed and result.names_complete  # cut, but the same cut before and after a change, which is what a comparison needs
+def with_failure(line: str) -> str:
+    """The `fail` fixture with its first failure line replaced by `line` (two failures are claimed, so the second one is still named)."""
+    return fixture("fail").replace("FAILED test_x.py::test_bad - assert 1 == 2", line)
+
+
+@pytest.mark.parametrize(
+    "line, name",
+    [
+        ("FAILED t.py::test_p[a - b] - boom", "t.py::test_p[a - b]"),  # a parameter's own text holds the separator: the id is read whole, not cut at it
+        ("FAILED t.py::test_p[a - b]", "t.py::test_p[a - b]"),  # with no message at all
+        ("FAILED t.py::test_p[[1] - x] - boom", "t.py::test_p[[1] - x]"),  # brackets inside brackets
+        ("FAILED t.py::test_p[a - b - c] - boom - more", "t.py::test_p[a - b - c]"),
+        ("FAILED t.py::test_p - assert [1] == [2", "t.py::test_p"),  # a bracket in the MESSAGE is not part of the name
+        ("ERROR t.py - ImportError: x", "t.py"),  # a collection error has no `::`
+    ],
+)
+def test_pytest_a_name_is_read_whole_up_to_the_separator_that_is_outside_its_brackets(line: str, name: str):
+    result = parse_pytest(with_failure(line))
+    assert name in result.failed and result.names_complete is True
+
+
+def test_pytest_two_tests_whose_parameters_start_alike_keep_two_names():
+    # cut at the first ` - ` both would be `t.py::test_p[a`: a failure that was already there would hide a new one, and a comparison by name could not tell them apart
+    first = parse_pytest(with_failure("FAILED t.py::test_p[a - b] - boom")).failed
+    second = parse_pytest(with_failure("FAILED t.py::test_p[a - c] - boom")).failed
+    assert set(first) != set(second)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "FAILED t.py::test_p[a - b - boom", "FAILED t.py::test_p[a]] - boom", "FAILED t.py::test_p[a]b - c] - boom", "FAILED t.py::test_p]a[ - b - boom", "FAILED t.py::test_p[[a] - b - boom",
+        "FAILED t.py::test_p][[] - boom",  # a close first, then two opens and a close: the count comes back to zero and the name ends with `]`, so only the early refusal of a close with nothing open sees it
+        "FAILED t.py::test_p[[a]",  # no message, ends with `]`, but one bracket was never closed: only the final count sees it
+    ],
+)
+def test_pytest_a_name_whose_brackets_do_not_make_sense_is_left_out_not_cut_short(line: str):
+    result = parse_pytest(with_failure(line))
+    assert result.names_complete is False  # said to be incomplete, so a comparison is not made from names that may be cut
+    assert not any(kept.startswith("t.py::test_p") for kept in result.failed)
 
 
 @pytest.mark.parametrize("closing", ["2 failed, 2 passed in 0.82s", "=== 2 failed, 2 passed in 61.20s (0:01:01) ===", "2 failed, 2 passed, 3 warnings in 0.8s"])

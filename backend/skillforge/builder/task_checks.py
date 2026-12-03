@@ -29,6 +29,7 @@ from ..conductor.check_copy import CheckRefused, survey
 from ..conductor.check_parse import OUTPUT_SHOWN
 from ..conductor.checks import OUTCOMES, TEST_CHOICES, TEST_LIMITS, CheckRunner, FolderRefused, headline, plain_test_folder, run_checks
 from ..conductor.install import PackageInstaller
+from ..conductor.loop_check import digest_of
 from ..conductor.runner import RunState
 from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
 from ..library.remove import remove_tree
@@ -170,7 +171,7 @@ class TaskChecks:
         run = self._run(rid, user)
         if run.status == "working":
             raise WrongState("This run is still going. Wait for it to pause or end, then check its change.")
-        self._proposals(run)
+        proposals = self._proposals(run)
         root = self._folder(run)
         request = self._request_for(root, tests, folder, install, confirm_packages_sent)
         plan = survey(root)
@@ -180,7 +181,10 @@ class TaskChecks:
         with _START, self.db.session() as s:
             if s.execute(select(TaskCheck.id).where(TaskCheck.run_id == run.id, TaskCheck.status == "working")).first() is not None:
                 raise WrongState("A check of this run is already going. Wait for it to finish.")
-            s.add(TaskCheck(id=cid, created_at=stamp, updated_at=stamp, user_id=run.user_id, run_id=run.id, status="working", outcome="", tests_choice=tests, result={"request": request}, error=""))
+            s.add(TaskCheck(
+                id=cid, created_at=stamp, updated_at=stamp, user_id=run.user_id, run_id=run.id, status="working", outcome="", tests_choice=tests, result={"request": request}, error="",
+                proposals_digest=digest_of(proposals),  # which change this check is about: the apply step shows what the last check found about THESE proposals and nothing else
+            ))
         self.runner.submit(self._execute, cid)
         return self.get(run.id, cid, user)
 

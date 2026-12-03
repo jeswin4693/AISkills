@@ -47,6 +47,7 @@ from .provider import env_provider
 from .repository import check_seed, record_evidence, seed_view
 from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
+from .task_applies import TaskApplies
 from .task_checks import TaskChecks
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
@@ -183,6 +184,12 @@ class Builder:
         """Checks of a run's proposed change (slice AU): the edits are put into a throwaway copy of the project and four checks run on the copy in the Docker sandbox. No model is asked and the
         person's folder is only read. It is off in the hosted version (the routes say so)."""
         return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks", self.installer)
+
+    @property
+    def task_applies(self) -> TaskApplies:
+        """Applying a run's change to the person's own folder (slice AX): the one place a run's edits are written. No model is asked, no process is started and no network is used; the backup of
+        each apply is kept in a folder of this server's data folder named by the apply's id. It is off in the hosted version (the routes say so)."""
+        return TaskApplies(self.db, self.task_runs, self.builds_root.parent / "applies")
 
     @property
     def evals(self) -> EvalRuns:

@@ -14,7 +14,7 @@ from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_checks import OK, UT_OK, FakeRunner
 from test_hosted import TOKEN
 from test_plan_api import root  # noqa: F401  (a pytest fixture: a small repository)
-from test_task_applies import change_state, digest, proposals_of
+from test_task_applies import change_state, digest, manual, proposals_of
 from test_task_applies_write import backups, rows
 from test_task_checks import checking, working_check
 from test_task_checks_api import hosted_client
@@ -121,6 +121,22 @@ def test_conflicts_are_409_bad_requests_400_each_with_words(make, root):
     going = c.post(f"/api/task-runs/{rid}/apply", json=go_body(lab))
     assert going.status_code == 409 and "still going" in going.json()["detail"] and lab.tree() == before
     assert rows(lab) == []
+
+
+def test_a_check_that_found_a_problem_needs_its_own_code_over_http(make, root):
+    lab = checking(make, root, FakeRunner(unittest_ok))
+    manual(lab, "tests_regressed")  # the last check of THIS change found a problem
+    c, rid = lab.env.client, lab.rid
+    before = lab.tree()
+    pre = c.get(f"/api/task-runs/{rid}/apply").json()
+    assert pre["check"]["outcome"] == "tests_regressed" and pre["check"]["needs_acknowledge"] is True
+    plain = c.post(f"/api/task-runs/{rid}/apply", json=go_body(lab))  # a tick for the write is not enough
+    assert plain.status_code == 400 and "tests_regressed" in plain.json()["detail"] and "Nothing was written" in plain.json()["detail"]
+    wrong = c.post(f"/api/task-runs/{rid}/apply", json=go_body(lab, acknowledge="syntax_errors"))  # nor is the name of some other problem
+    assert wrong.status_code == 400 and lab.tree() == before and rows(lab) == []
+    done = c.post(f"/api/task-runs/{rid}/apply", json=go_body(lab, acknowledge="tests_regressed"))  # the second confirmation names this problem
+    assert done.status_code == 201 and done.json()["status"] == "applied"
+    assert (root / "src" / "util.py").read_bytes() == proposals_of(lab)[0].text.encode("utf-8")
 
 
 def test_a_second_apply_of_an_applied_change_is_a_409_and_deleting_the_run_is_refused(make, root):

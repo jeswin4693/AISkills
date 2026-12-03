@@ -104,6 +104,8 @@ describe("what Apply sends", () => {
     const none = preview({ check: check() });
     expect(applyBody(none, true, true).acknowledge).toBe(""); // ticked but not needed: nothing is sent that nobody asked for
     expect(applyBody(preview({ check: null }), true, true).acknowledge).toBe("");
+    const calm = preview({ check: check({ outcome: "syntax_errors", needs_acknowledge: false }) }); // the server says no second tick is needed: a leftover tick must not name a problem anyway
+    expect(applyBody(calm, true, true).acknowledge).toBe("");
   });
 
   it("never sends a code the server does not accept", () => {

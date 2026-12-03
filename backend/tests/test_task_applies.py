@@ -18,7 +18,7 @@ from test_task_applies_db import raw_apply
 from test_task_checks import checking, raw_check, working_check
 from test_task_runs import raw_row
 
-from skillforge.builder import SessionNotFound
+from skillforge.builder import SessionNotFound, WrongState
 from skillforge.builder.task_applies import apply_view, worst_outcome
 from skillforge.conductor.actions import Proposal, make_proposal
 from skillforge.conductor.apply import ACK_CODES, LIVE
@@ -229,6 +229,30 @@ def test_a_check_that_is_only_stale_says_not_checked(make, root):
     lab = checking(make, root)
     manual(lab, "stale")
     assert applies(lab).preview(lab.rid)["check"] is None
+
+
+def test_a_check_row_that_is_not_finished_never_becomes_a_verdict(make, root):
+    lab = checking(make, root)
+    manual(lab, "tests_regressed", status="working")  # cannot happen today (the outcome is written together with "done"), but a damaged row must not turn into a reason to ask for a second tick
+    manual(lab, "syntax_errors", status="failed")
+    assert applies(lab).preview(lab.rid)["check"] is None
+
+
+def test_the_words_shown_are_those_of_the_newest_check_with_the_worst_outcome(make, root):
+    lab = checking(make, root)
+    now = digest(lab)
+    add_model_records(lab, model_record(now, "syntax_errors", n=2, words="New words."), model_record(now, "syntax_errors", n=1, words="Old words."))  # stored out of order on purpose
+    assert applies(lab).preview(lab.rid)["check"] == {"outcome": "syntax_errors", "words": "New words.", "needs_acknowledge": True}
+
+
+def test_a_check_cannot_start_while_an_apply_is_writing(make, root):
+    lab = checking(make, root, FakeRunner(lambda i, f, argv, l: UT_OK if "unittest" in argv else OK))
+    live_apply(lab, "applying")  # a copy made while files are being replaced would be a mix of old and new
+    with pytest.raises(WrongState) as caught:
+        lab.checks.start(lab.rid, "none")
+    assert "being applied right now" in str(caught.value)
+    with lab.env.db.session() as s:
+        assert s.query(TaskCheck).count() == 0  # and no row of a check was made
 
 
 def test_only_patch_fails_syntax_errors_and_tests_regressed_need_acknowledgement(make, root):

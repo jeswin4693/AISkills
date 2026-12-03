@@ -257,6 +257,57 @@ def test_a_backup_that_does_not_match_its_hash_is_never_used_to_restore(tmp_path
     assert (root / "a.py").read_bytes() == files[0].after  # not overwritten with bytes that are not the original
 
 
+# ---- a person's own save during a failed write, and a disk that did not keep a file --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("edited", ["a.py", "sub/new.py"])
+def test_a_file_a_person_saved_while_a_write_was_failing_is_never_overwritten_or_deleted_by_the_restore(tmp_path, monkeypatch, edited):
+    root, backup = project(tmp_path)
+    put(root, "a.py", b"a = 1\n")
+    put(root, "z.py", b"z = 1\n")
+    files = plan(root, [proposal(root, "a.py", "a = 2\n"), proposal(root, "sub/new.py", "n = 1\n"), proposal(root, "z.py", "z = 2\n")])  # path order: a.py, sub/new.py, z.py
+    dirs = ap.missing_dirs(root, files)
+    real, saved = os.replace, {"done": False}
+
+    def replace(src, dst, *a, **k):
+        if str(dst).endswith("z.py"):  # the third file stays locked through every try...
+            if not saved["done"]:
+                saved["done"] = True
+                (root / edited).write_bytes(b"mine = True\n")  # ...and just before it fails, the person saves a file that was already written, in their editor
+            raise PermissionError(13, "Permission denied")
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(ap.ApplyFailed) as caught:
+        ap.write_all(root, files, dirs, backup)
+    assert caught.value.restored is False and caught.value.left == [edited]  # it is named as not put back
+    assert (root / edited).read_bytes() == b"mine = True\n"  # neither overwritten with the original nor deleted as "a new file"
+    assert (root / "z.py").read_bytes() == b"z = 1\n"
+    if edited == "a.py":
+        assert not (root / "sub").exists()  # the new file nobody touched is removed again, with the folder made for it
+    else:
+        assert (root / "a.py").read_bytes() == b"a = 1\n"  # the existing file nobody touched is put back as it was
+
+
+def test_a_new_file_the_disk_did_not_keep_is_not_a_failed_restore(tmp_path, monkeypatch):
+    root, backup, files, dirs = three(tmp_path)
+    before = tree(root)
+    real = os.replace
+
+    def replace(src, dst, *a, **k):
+        if str(dst).endswith("new.py"):
+            os.unlink(src)  # reported as written, but nothing was kept
+            return None
+        return real(src, dst, *a, **k)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(ap.ApplyFailed) as caught:
+        ap.write_all(root, files, dirs, backup)
+    assert "does not hold what was written" in str(caught.value)
+    assert caught.value.restored is True and caught.value.left == []  # a file that is already absent has nothing to put back: that is not a failure of the restore
+    assert tree(root) == before and not (root / "sub").exists()
+
+
 # ---- the records the database keeps ----------------------------------------------------------------------------------------------------------
 
 
@@ -265,7 +316,13 @@ def test_files_from_records_round_trips_what_the_database_keeps_and_refuses_dama
     back = ap.files_from_records([f.as_record() for f in files])
     assert [(b.path, b.new, b.before_sha, b.after_sha, b.added, b.removed) for b in back] == [(f.path, f.new, f.before_sha, f.after_sha, f.added, f.removed) for f in files]
     assert all(b.before is None and b.after == b"" for b in back)
-    for bad in ([{"path": "a.py"}], [{**files[0].as_record(), "new": "yes"}], "not a list", [None]):
+    one = files[0].as_record()
+    damaged = (
+        [{"path": "a.py"}], [{**one, "new": "yes"}], "not a list", [None],
+        [{**one, "added": True}], [{**one, "removed": True}],  # in Python True is the number 1: a flag where a count belongs is damage
+        [{**one, "extra": 1}], [{**one, "before_sha": 5}],
+    )
+    for bad in damaged:
         with pytest.raises(ValueError):
             ap.files_from_records(bad)  # type: ignore[arg-type]
 

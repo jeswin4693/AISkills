@@ -18,7 +18,7 @@ from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_erase_person import block, erase, ew  # noqa: F401  (ew is a pytest fixture)
 from test_plan_api import root  # noqa: F401  (root is a pytest fixture: a small repository)
 from test_runner_actions import link_to
-from test_task_applies import applies, change_state, digest, live_apply, manual, proposals_of
+from test_task_applies import applies, change_state, digest, live_apply, manual, proposals_of, set_run
 from test_task_applies_db import raw_apply
 from test_task_checks import checking, working_check
 from test_task_runs import raw_row
@@ -553,3 +553,60 @@ def test_another_persons_run_is_a_404_for_apply_undo_and_keep(make, root):
         with pytest.raises(SessionNotFound):
             call()
     assert lab.tree() == before and [r.status for r in rows(lab)] == ["applied"]
+
+
+# ---- two windows at once, and a folder that became another project ---------------------------------------------------------------------------------
+
+
+def test_a_rival_apply_that_claims_between_the_look_and_the_claim_is_refused_and_nothing_is_written(make, root, monkeypatch):
+    lab = checking(make, root)
+    looked, before = service.TaskApplies._look, lab.tree()
+
+    def look_then_the_other_window_claims(self, rid, user):
+        found = looked(self, rid, user)  # this request has read a change that is allowed...
+        live_apply(lab)  # ...and then the other window's apply lands first
+        return found
+
+    monkeypatch.setattr(service.TaskApplies, "_look", look_then_the_other_window_claims)  # on the class: the builder makes a new service object on every access
+    with pytest.raises(WrongState) as caught:
+        go(lab)
+    assert "still holds its backup" in str(caught.value)  # refused by the claim's own look, in its own words
+    assert lab.tree() == before and len(rows(lab)) == 1 and backups(lab) == []  # only the rival's row exists, and nothing was written or copied
+
+
+def test_the_database_refuses_a_second_live_apply_even_when_the_code_does_not_see_one(make, root, monkeypatch):
+    lab = checking(make, root)
+    live_apply(lab)
+    monkeypatch.setattr(service, "LIVE", ())  # blind: nothing counts as live to the code, so only the database's own unique rule is left
+    before = lab.tree()
+    with pytest.raises(WrongState) as caught:
+        go(lab)
+    assert str(caught.value) == "Another apply of this change is going. Reload the page."  # the database's refusal becomes words, never a crash
+    assert lab.tree() == before and len(rows(lab)) == 1
+
+
+def test_a_check_that_starts_between_the_look_and_the_claim_stops_the_apply(make, root, monkeypatch):
+    lab = checking(make, root)
+    looked, before = service.TaskApplies._look, lab.tree()
+
+    def look_then_a_check_starts(self, rid, user):
+        found = looked(self, rid, user)
+        working_check(lab)  # a check of this change starts in the other window
+        return found
+
+    monkeypatch.setattr(service.TaskApplies, "_look", look_then_a_check_starts)
+    with pytest.raises(WrongState) as caught:
+        go(lab)
+    assert "check of this change is still going" in str(caught.value)
+    assert lab.tree() == before and rows(lab) == [] and backups(lab) == []
+
+
+def test_undo_is_refused_when_the_folder_has_become_another_project(make, root):
+    lab = checking(make, root)
+    go(lab)
+    applied = lab.tree()
+    set_run(lab, repo_name="some-other-project")  # the run was made for another repository than the one the folder is now
+    with pytest.raises(BadRequest) as caught:
+        undo(lab)
+    assert "some-other-project" in str(caught.value) and "not" in str(caught.value)
+    assert lab.tree() == applied and [r.status for r in rows(lab)] == ["applied"] and len(backups(lab)) == 1  # nothing was put back, and the way back is kept

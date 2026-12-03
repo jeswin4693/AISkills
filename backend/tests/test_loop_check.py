@@ -58,6 +58,11 @@ def test_the_digest_ignores_order_and_changes_with_the_text():
     assert len(lc.digest_of([a, b])) == 16
 
 
+def test_two_different_sets_that_read_the_same_when_joined_have_different_digests():
+    assert lc.digest_of([prop("a", "bc")]) != lc.digest_of([prop("ab", "c")])  # a path "a" with the text "bc" is not a path "ab" with the text "c"
+    assert lc.digest_of([prop("a", "b"), prop("c", "")]) != lc.digest_of([prop("a", ""), prop("bc", "")])  # nor are two files the one file spelled differently
+
+
 @pytest.mark.parametrize("rel", ["tests/test_x.py", "pkg/a_test.py", "web/x.test.js", "test/run.mjs", "test_top.py"])
 def test_a_path_that_looks_like_a_test_is_one(rel):
     assert is_test_path(rel)
@@ -108,6 +113,34 @@ def test_a_report_with_no_failing_output_has_no_output_block():
     assert lc.OUTPUT_MARKER not in text
 
 
+def test_only_a_failing_checks_output_is_shown_never_a_passing_ones():
+    rep = report(output="boom: what the failing run printed")
+    rep.checks[2].output = "NOISE a passing check printed this"  # the compile check passed, whatever it printed
+    text = lc.describe(rep)
+    assert "boom: what the failing run printed" in text and "NOISE" not in text
+    quiet = report(names=(), output="")
+    quiet.checks[2].output = "NOISE again"
+    assert lc.OUTPUT_MARKER not in lc.describe(quiet) and "NOISE" not in lc.describe(quiet)  # nothing failed, so no block at all
+
+
+def _names_line(text: str) -> str:
+    return next(line for line in text.split("\n") if line.startswith("Tests that newly fail after the change:"))
+
+
+def test_only_the_first_ten_failing_names_are_listed_and_the_rest_are_counted():
+    names = [f"t.test_{i:02d}" for i in range(14)]
+    line = _names_line(lc.describe(report(names=names)))
+    assert all(f"t.test_{i:02d}" in line for i in range(lc.NAMES_SHOWN))
+    assert "t.test_10" not in line and line.endswith("(and 4 more).")
+    assert "more)" not in _names_line(lc.describe(report(names=names[: lc.NAMES_SHOWN])))  # exactly ten: nothing is left over to count
+
+
+def test_the_line_that_names_the_failing_tests_is_cut_at_its_own_bound():
+    names = [f"tests.test_module_{i}.Case.test_" + "x" * 150 for i in range(5)]  # five names, about 900 characters in all
+    line = _names_line(lc.describe(report(names=names)))
+    assert len(line) <= lc.LINE_MAX + 1 and line.endswith("…")  # the cut text and the one character that says it was cut
+
+
 def test_the_answer_says_what_ran_and_what_did_not():
     rep = report()
     text = lc.describe(rep)
@@ -148,6 +181,11 @@ def test_a_check_that_could_not_be_made_has_a_record_of_the_same_shape():
     assert rec["outcome"] == "not_made" and rec["compared_by"] == "" and rec["newly_failing"] == []
     assert rec["shown"] == "The sandbox is not running." and rec["digest"] == "b" * 16
     assert lc.parse_records([rec]) == [rec]
+
+
+def test_the_reason_a_check_could_not_be_made_is_kept_only_up_to_the_bound():
+    rec = lc.not_made_record(n=1, step=2, digest="b" * 16, proposals=[prop("calc.py")], why="w" * 9_000)
+    assert len(rec["shown"]) == lc.ANSWER_MAX
 
 
 def test_parse_records_accepts_a_good_list_and_refuses_damage():

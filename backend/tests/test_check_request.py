@@ -75,6 +75,13 @@ def test_offers_lists_what_the_project_has_and_why_pytest_is_not_offered(root):
     assert [(o["id"], o["reason"]) for o in not_offered] == [("python-pytest", "pytest is not among the project's packages.")]
 
 
+def test_only_a_readable_list_with_no_saved_copy_would_use_the_network():
+    refused = cr.install_view(to_install(refused=("There is no requirements*.txt file in the chosen folder.",)))
+    assert refused["needs_network"] is False and refused["cached"] is None and refused["refused"]  # nothing can be installed from it, so nothing would be sent
+    assert cr.install_view(to_install())["needs_network"] is True  # readable and not saved: package names would be sent
+    assert cr.install_view(to_install(cached=SAVED))["needs_network"] is False  # saved: nothing is sent
+
+
 def test_the_sandbox_state_says_ready_not_ready_none_and_a_sandbox_that_cannot_be_asked():
     class Sandbox:
         def __init__(self, out) -> None:

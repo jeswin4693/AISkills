@@ -96,6 +96,10 @@ describe("what starting sends", () => {
     expect(startChecksBody(saved, KEY, true, true, true).confirm_packages_sent).toBe(false);
   });
 
+  it("a package confirmation that was not ticked is sent as not ticked, even for an install that would use the network", () => {
+    expect(startChecksBody(options(), PYTEST, true, false, true)).toEqual({ tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: false, confirm_test_output_sent: true });
+  });
+
   it("'none' sends no folder and no install, and the output tick is exactly what the person ticked", () => {
     expect(startChecksBody(options(), "none", true, true, true)).toEqual({ tests: "none", folder: "", install: false, confirm_packages_sent: false, confirm_test_output_sent: true });
     expect(startChecksBody(options(), "none", false, false, false).confirm_test_output_sent).toBe(false);

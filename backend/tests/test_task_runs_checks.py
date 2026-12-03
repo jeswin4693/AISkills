@@ -447,6 +447,20 @@ def test_the_checker_turns_a_refused_copy_or_folder_into_words_and_leaves_other_
     assert not (tmp_path / "work" / f"{'r' * 32}-2").exists()
 
 
+def test_a_checker_made_without_an_install_never_calls_the_installer_even_with_a_test_command(tmp_path):
+    from skillforge.conductor.actions import make_proposal
+
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "util.py").write_text("x = 1\n", encoding="utf-8")
+    proposals = [make_proposal(root, "src/util.py", "x = 2\n")]
+    cleared, ticked = ScriptedInstaller(), ScriptedInstaller()
+    make_checker(root, {"folder": "", "install": False, "confirmed": False}, "python-unittest", FakeRunner(), cleared, tmp_path / "work", "r" * 32)(proposals, 1)
+    assert cleared.calls == []  # Install was not ticked: a test command is chosen, and nothing is installed
+    make_checker(root, {"folder": "", "install": True, "confirmed": True}, "python-unittest", FakeRunner(), ticked, tmp_path / "work", "r" * 32)(proposals, 2)
+    assert [c["allow_network"] for c in ticked.calls] == [True]  # the same call with the box ticked does reach the installer, so the line above is not an empty promise
+
+
 def test_a_plan_is_read_strictly():
     good = {"tests": "python-unittest", "folder": "backend", "install": True, "confirmed": True, "output_confirmed": True}
     assert read_plan(None) is None

@@ -5,6 +5,9 @@ off in the hosted version, like every route that reads a folder. The person's ow
 
 The same file also holds the routes of a run's **checks** (slice AU, docs/check-the-change.md): the proposed change is put into a throwaway copy of the project and four checks run on the copy in the
 Docker sandbox. They are off in the hosted version for the same reason and act for the person the request names.
+
+The last four routes (slice AX, docs/apply-change.md) are the only ones that WRITE to the person's folder: preview, apply, undo and keep of a finished run's change. Each needs a real `true` confirmation,
+apply needs the fingerprint of the change the person read, and none of them runs a model, a command or any code from the project.
 """
 
 from __future__ import annotations
@@ -100,6 +103,34 @@ class StartCheckBody(BaseModel):
     @classmethod
     def _plain(cls, value: str) -> str:
         return plain_test_folder(value)  # a name the sandbox would not accept as a place to start is a 422, in one plain form otherwise
+
+
+class ApplyBody(BaseModel):
+    """Writing a run's change into the person's folder (slice AX, docs/apply-change.md). Three things must be said, none of them has a default a client could rely on: `digest` is the fingerprint of the
+    change the person READ (a change that moved since is a 409, nothing is written), `confirm_apply` is a real true (a word or a number is a 422, never taken for consent), and `acknowledge` names the
+    problem the last check found when there was one (a second confirmation: `""` when there was none). A test pins the list to `conductor.apply.ACK_CODES`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    digest: str = Field(pattern=r"^[0-9a-f]{16}$")
+    confirm_apply: StrictBool
+    acknowledge: Literal["", "syntax_errors", "tests_regressed", "patch_fails"] = ""
+
+
+class UndoBody(BaseModel):
+    """Putting the originals back. A real true, or nothing is touched."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_undo: StrictBool
+
+
+class KeepBody(BaseModel):
+    """Giving up the way back: the saved originals are deleted. A real true, or nothing is touched."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm_keep: StrictBool
 
 
 def _off(request: Request) -> None:
@@ -220,5 +251,37 @@ def task_runs_router() -> APIRouter:
         _off(request)
         get_builder(request.app).task_checks.delete(rid, cid, user=user_id(request))
         return {"deleted": True}
+
+    # ---- writing a run's change into the folder, and taking it back (slice AX, docs/apply-change.md) -----------------------
+    # These are the only routes of a run that write to the person's own folder. They ask for a typed confirmation of exactly the change that was read, never run a model, a command or the
+    # project's code, and (like every route here) act for the person the request names. `/apply` has no `{id}` after it, so these static paths cannot be read as a check id.
+
+    @r.get("/task-runs/{rid}/apply")
+    def apply_preview(rid: str, request: Request) -> dict:
+        """What applying this run's change would do, and whether it is allowed now, in words: every file, a fingerprint of the change, what the last check of THIS change found and every reason
+        it is refused. A read: nothing is written and no model is asked."""
+        _off(request)
+        return get_builder(request.app).task_applies.preview(rid, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/apply", status_code=201)
+    def apply_change(rid: str, body: ApplyBody, request: Request) -> dict:
+        """Write exactly the proposed files into the folder, all or none, keeping a copy of every original. 400 without the confirmation (or without the second one a failed check asks for), 409
+        when the change is not the one that was read, when it is no longer allowed, or when an apply or a check is going. The answer is the apply as it ended, whether it was written or not."""
+        _off(request)
+        return get_builder(request.app).task_applies.apply(
+            rid, digest=body.digest, confirm_apply=body.confirm_apply, acknowledge=body.acknowledge, user=user_id(request),
+        )
+
+    @r.post("/task-runs/{rid}/apply/undo")
+    def undo_apply(rid: str, body: UndoBody, request: Request) -> dict:
+        """Put the originals back. Refused with 409, and nothing changed, if any file was edited after the apply: a later edit is never overwritten."""
+        _off(request)
+        return get_builder(request.app).task_applies.undo(rid, confirm_undo=body.confirm_undo, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/apply/keep")
+    def keep_apply(rid: str, body: KeepBody, request: Request) -> dict:
+        """Keep the change and delete the saved originals. After this there is no undo."""
+        _off(request)
+        return get_builder(request.app).task_applies.keep(rid, confirm_keep=body.confirm_keep, user=user_id(request))
 
     return r

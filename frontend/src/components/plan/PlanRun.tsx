@@ -9,6 +9,7 @@ import type { TaskRunPreview, TaskRunSummary } from "@/lib/types";
 import { useRunChecks } from "@/lib/useRunChecks";
 import { useTaskRun } from "@/lib/useTaskRun";
 import { Alert, Button, Spinner } from "../ui";
+import { PlanApply } from "./PlanApply";
 import { PlanCheck } from "./PlanCheck";
 import { RunChecksChoice } from "./RunChecks";
 import { RunView } from "./RunView";
@@ -218,6 +219,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
         />
       )}
       {run && <PlanCheck key={`check:${run.id}`} run={run} />}
+      {run && <PlanApply key={`apply:${run.id}`} run={run} />}
 
       {earlier && earlier.length > 0 && (
         <div>

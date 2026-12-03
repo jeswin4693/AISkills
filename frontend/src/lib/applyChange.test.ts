@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { ACK_LABEL, APPLY_WARNING, appliedLine, applyBody, canApplyNow, showApply, statusLabel } from "./applyChange";
+import {
+  ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, applyBody, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply, statusLabel,
+  undoButton, verdictShown,
+} from "./applyChange";
 import type { TaskApply, TaskApplyCheck, TaskApplyPreview, TaskApplyStatus } from "./types";
 
 const STATUSES: TaskApplyStatus[] = ["applying", "applied", "interrupted", "restore_failed", "undone", "failed", "kept"];
@@ -141,7 +144,11 @@ describe("how an apply reads", () => {
     }
     for (const c of ACK_CODES) lines.push(ACK_LABEL(c));
     lines.push(ACK_LABEL("something_new"), canApplyNow(preview(), false, false).why, canApplyNow(preview({ check: check({ needs_acknowledge: true }) }), true, false).why);
-    for (const line of lines) expect(line, line).not.toMatch(OVERCLAIM);
+    lines.push(CONFIRM_LABEL, UNDO_CONFIRM, KEEP_CONFIRM, changedTestsSentence(["tests/test_util.py"]), canUndoNow(applied(), false).why, canKeepNow(applied(), false).why);
+    for (const s of STATUSES) lines.push(undoButton(s), keepNote(s));
+    for (const o of ["stale", "patch_fails", "syntax_errors", "tests_regressed", "nothing_found", "not_run", "not_made"] as const) lines.push(checkTitle(check({ outcome: o })));
+    // The check page's own title for a regression, "Tests that passed now fail", REPORTS a failure (it names the old state); it is the one phrase allowed to hold the word. Any other "passed" is a claim.
+    for (const line of lines) expect(line.replace("Tests that passed now fail", ""), line).not.toMatch(OVERCLAIM);
   });
 });
 
@@ -156,5 +163,61 @@ describe("when the section is shown at all", () => {
     expect(showApply({ status: "done", proposed: 0 }, preview())).toBe(false);
     expect(showApply({ status: "done", proposed: 1 }, preview({ local: false }))).toBe(false);
     expect(showApply({ status: "done", proposed: 1 }, null)).toBe(false); // nothing is drawn from a preview that has not arrived
+  });
+});
+
+describe("what is said about the run's own verdict", () => {
+  it("is shown only while it is still true: nothing was applied, or what was applied is undone or never happened", () => {
+    expect(verdictShown(preview())).toBe(true);
+    expect(verdictShown(preview({ apply: applied({ status: "undone", live: false }) }))).toBe(true);
+    expect(verdictShown(preview({ apply: applied({ status: "failed", live: false }) }))).toBe(true);
+    for (const status of ["applying", "applied", "interrupted", "restore_failed", "kept"] as const) expect(verdictShown(preview({ apply: applied({ status }) })), status).toBe(false);
+  });
+});
+
+describe("the title of what the last check found", () => {
+  it("is the check page's own title for a code it knows, and says plainly when the model's check could not be made", () => {
+    expect(checkTitle(check({ outcome: "nothing_found" }))).toBe("No problem found");
+    expect(checkTitle(check({ outcome: "tests_regressed" }))).toBe("Tests that passed now fail");
+    expect(checkTitle(check({ outcome: "not_made" }))).toMatch(/could not be made/i);
+    expect(checkTitle({ outcome: "something_new" as never, words: "", needs_acknowledge: false })).toBe("something_new"); // shown as it came
+  });
+});
+
+describe("the test files a change edits", () => {
+  it("names them and says why they matter, and says nothing when there are none", () => {
+    const s = changedTestsSentence(["tests/test_a.py", "tests/test_b.py"]);
+    expect(s).toContain("tests/test_a.py");
+    expect(s).toContain("tests/test_b.py");
+    expect(s).toMatch(/weaken/i);
+    expect(changedTestsSentence([])).toBe("");
+  });
+});
+
+describe("Undo and Keep", () => {
+  it("each need their own tick, and the apply must still offer them", () => {
+    expect(canUndoNow(applied(), true)).toEqual({ ok: true, why: "" });
+    expect(canUndoNow(applied(), false).ok).toBe(false);
+    expect(canUndoNow(applied({ can_undo: false }), true).ok).toBe(false);
+    expect(canKeepNow(applied(), true)).toEqual({ ok: true, why: "" });
+    expect(canKeepNow(applied(), false).ok).toBe(false);
+    expect(canKeepNow(applied({ can_keep: false }), true).ok).toBe(false);
+    expect(canUndoNow(applied({ can_undo: false }), true).why).not.toBe("");
+  });
+
+  it("says Restore the originals for an apply that stopped half way, and Undo for one that finished", () => {
+    expect(undoButton("applied")).toMatch(/^Undo/);
+    expect(undoButton("interrupted")).toBe("Restore the originals");
+    expect(undoButton("restore_failed")).toBe("Restore the originals");
+  });
+
+  it("says that Keep takes the way back away, and warns more when the apply did not finish", () => {
+    expect(keepNote("applied")).toMatch(/no Undo/);
+    expect(keepNote("applied")).toMatch(/saved originals are deleted/i);
+    for (const s of ["interrupted", "restore_failed"] as const) {
+      expect(keepNote(s)).toMatch(/no Undo/);
+      expect(keepNote(s)).toMatch(/git diff/);
+      expect(keepNote(s)).not.toBe(keepNote("applied"));
+    }
   });
 });

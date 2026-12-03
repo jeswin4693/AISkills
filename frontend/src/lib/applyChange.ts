@@ -1,5 +1,6 @@
 import { formatWhen, plural } from "./format";
-import type { TaskApply, TaskApplyAck, TaskApplyBody, TaskApplyPreview, TaskRun } from "./types";
+import { OUTCOME_LABEL } from "./taskCheck";
+import type { TaskApply, TaskApplyAck, TaskApplyBody, TaskApplyCheck, TaskApplyPreview, TaskRun } from "./types";
 
 // The page's own rules for writing a run's change into the person's folder (slice AX, docs/apply-change.md). The SERVER decides what is allowed, writes the files all or none, keeps the originals and
 // undoes exactly; this only says what is about to happen, which boxes make sense and what is sent. Nothing here says a change works, is safe, is correct or was tested: an apply writes the files
@@ -67,6 +68,48 @@ const LEADS: Record<string, string> = {
 /** One line for an apply: what became of it, when, and how many files. "Applied" is said only of a change that was written. */
 export function appliedLine(a: TaskApply): string {
   return `${LEADS[a.status] ?? statusLabel(a.status)} ${formatWhen(a.updated_at)}, ${plural(a.files.length, "file")}`;
+}
+
+/** The first tick: the person says they read the change and want it written. Cleared by default; nothing a client sends as a word or a number counts. */
+export const CONFIRM_LABEL = "I have read this change and I want it written into my folder.";
+export const UNDO_CONFIRM = "I want my folder put back as it was before this apply.";
+export const KEEP_CONFIRM = "I want to keep this change and give up the way back.";
+
+/** The run's own verdict says "Nothing was applied to your folder". That is true only until something is written: it is shown while no apply holds the folder (none, undone, or one that never wrote). */
+export function verdictShown(p: Pick<TaskApplyPreview, "apply">): boolean {
+  return p.apply === null || p.apply.status === "undone" || p.apply.status === "failed";
+}
+
+/** A title for what the last check of THIS change found: the check page's own words for a code it knows, a plain sentence for a check the model asked for that could not be made, else the code as it came. */
+export function checkTitle(c: TaskApplyCheck): string {
+  if (c.outcome === "not_made") return "The model's check could not be made";
+  return (OUTCOME_LABEL as Record<string, string>)[c.outcome] ?? c.outcome;
+}
+
+/** A model can make a failing test pass by weakening it, and code cannot tell which edit is fair: so the test files a change edits are named before it is written. "" when it edits none. */
+export function changedTestsSentence(names: string[]): string {
+  if (names.length === 0) return "";
+  return `This change also edits ${plural(names.length, "test file")}: ${names.join(", ")}. A test can be made to pass by weakening it, so read those edits first.`;
+}
+
+/** Undo and Keep each need their own tick, and the apply must still offer them (the server decides that, and checks it again). */
+export function canUndoNow(a: TaskApply, confirm: boolean): { ok: boolean; why: string } {
+  if (!a.can_undo) return { ok: false, why: "This apply can no longer be undone." };
+  return confirm ? { ok: true, why: "" } : { ok: false, why: "Tick the box to confirm that your folder is put back as it was." };
+}
+
+export function canKeepNow(a: TaskApply, confirm: boolean): { ok: boolean; why: string } {
+  if (!a.can_keep) return { ok: false, why: "This apply can no longer be kept." };
+  return confirm ? { ok: true, why: "" } : { ok: false, why: "Tick the box to confirm that you give up the way back." };
+}
+
+/** An apply that stopped half way is put back with "Restore the originals"; one that finished is undone. The same request either way. */
+export const undoButton = (status: string): string => (status === "interrupted" || status === "restore_failed" ? "Restore the originals" : "Undo this change");
+
+/** What Keep does. It deletes the saved originals, so there is no Undo after it; for an apply that did not finish it also says to read the files first, because Keep makes whatever is there final. */
+export function keepNote(status: string): string {
+  const base = "After this there is no Undo: the saved originals are deleted.";
+  return status === "interrupted" || status === "restore_failed" ? `Some files may not be as you expect. Read them with git diff first. ${base}` : base;
 }
 
 /** The section is for a run that has ended, proposed at least one edit and read a folder on this computer. A copy of a GitHub repository has no folder to write to. Nothing is drawn until the preview has arrived. */

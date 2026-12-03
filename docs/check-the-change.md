@@ -1,6 +1,6 @@
 # Check the change (slice AU, Task Conductor step C5, third part)
 
-A Task Run can propose edits, but it never applies them. Until now the person had a diff and a patch file and **nobody had tried either**. Now they can press **Check the change**: code makes a **throwaway copy** of the project, puts the proposed files into it, runs four checks (some of them in the Docker sandbox) and shows one verdict. **Nothing in your folder is touched, and no model is asked.**
+A Task Run can propose edits, but it never applies them. Until now the person had a diff and a patch file and **nobody had tried either**. Now they can press **Check the change**: code makes a **throwaway copy** of the project, puts the proposed files into it, runs four checks (some of them in the Docker sandbox) and shows one verdict. **Nothing in your folder is touched, and no model is asked.** (Slice AV adds an optional fifth step before the four, **packages**, which installs what the project lists so its tests can run: [install-packages.md](install-packages.md).)
 
 Design: [the design](superpowers/specs/2026-12-02-check-the-change-design.md). Plan: [the plan](superpowers/plans/2026-12-02-check-the-change-slice-au.md). Where it fits: [runner.md](runner.md) (the run that proposed the edits) and [task-conductor.md](task-conductor.md) (step C5).
 
@@ -17,12 +17,12 @@ Design: [the design](superpowers/specs/2026-12-02-check-the-change-design.md). P
 
 ## What leaves your computer
 
-**Nothing.** No model is asked and nothing is sent to a provider. The copy is made on the server's disk (under the data folder, next to the builds), the tests run in a container with **no network**, and the copy is **always removed** when the check ends (in a `finally`; a leftover after a crash is swept at the next start).
+**Nothing**, unless the person ticks *Install the project's packages first* (slice AV): then the **names and versions of the packages the project lists** go to the public registry (pypi.org or registry.npmjs.org), after a confirmation the page asks for, and **no file contents** leave ([install-packages.md](install-packages.md)). A saved copy of an earlier install sends nothing. No model is asked and nothing is sent to a provider. The copy is made on the server's disk (under the data folder, next to the builds), the tests run in a container with **no network**, and the copy is **always removed** when the check ends (in a `finally`; a leftover after a crash is swept at the next start).
 
 ## The throwaway copy
 
 - It holds every regular file of the project **except**: the folders the runner also skips (`.git`, `node_modules`, `.venv`, `__pycache__` and similar), any file whose **name looks like a key or a secret** (the same net the runner uses, so the box never holds a file the runner would refuse to read), **links and junctions** (never followed), **files with a second name on disk** (a hard link cannot be told from a file inside the folder), and files over **1,000,000 bytes**.
-- **What was left out is counted by reason and shown.** A JavaScript project loses its `node_modules`, so its tests will say "could not run". That is true, and is what installing packages (a later slice) is for.
+- **What was left out is counted by reason and shown.** A JavaScript project loses its `node_modules`, so its tests will say "could not run". That is true, and is what **installing packages** is for: a tick box before the check (slice AV, [install-packages.md](install-packages.md)) installs the project's listed packages once into a cache and mounts them read-only. The tick is cleared by default, so a check without it is exactly what this page describes.
 - **At most 5,000 files and 50 MB.** Over that the check is **refused before anything is copied**, in words, and the preview already says so. The walk stops the moment a bound is passed, so a huge folder cannot hold the server.
 - For a **GitHub link**, the repository is downloaded again for the check. If it moved on since the run, the files are stale and the check says so.
 
@@ -139,9 +139,9 @@ The first version of the page mounted the run's view and the check's section as 
 
 ## Limits, said out loud
 
-- **Tests run only if they need nothing installed**, in **Python 3.13 or Node 22**, whatever the project uses. Most real projects' tests (this repository's own backend among them) will say "could not run". Installing a project's packages is a later slice, and the riskiest one.
+- **Tests run only if they need nothing installed, unless the person ticks "Install the project's packages first"** (slice AV, [install-packages.md](install-packages.md): prebuilt wheels only or `npm ci --ignore-scripts`, a public registry only, one confirmation before the package names leave the computer). Always in **Python 3.13 or Node 22**, whatever the project uses. A project that needs a package built from source, or one with an install script, still says "could not run".
 - **The copy is read-only to the tests.** A test that writes into its own folder fails; the failure is shown, not hidden.
-- **Test names are read for `unittest` and Node's TAP output only.** A project that uses pytest is told, in words, that pytest is not in the sandbox.
+- **Test names are read for `unittest`, Node's TAP output and (slice AV) `pytest`.** pytest is offered only when it is one of the packages the project lists and the person installs them; otherwise the check says, in words, that pytest is not among the project's packages. A project's own `pytest` options are not used (a flag may need a plugin the box does not have).
 - **A pass means the checks that ran found nothing, never that the change is right.** Tests that exist can pass on a wrong change, and no tests may exist.
 - **A check cannot be stopped once it has started.** It ends within its time limits: **about ten minutes at most** (no sandbox call starts after 480 seconds; see "What the sandbox may do"). It holds one of the server's two background workers while it runs.
 - **Git runs with none of your git settings** (the patch check, on the host). Settings such as `core.autocrlf` or a `.gitattributes` that you rely on in your real repository are read from the project's own files only; a patch that applies in your repository under your settings could differ from what the check says. The check is evidence, as always.

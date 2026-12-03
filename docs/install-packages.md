@@ -1,0 +1,188 @@
+# Install a project's packages (slice AV, Task Conductor step C5, fourth part)
+
+"Check the change" ([check-the-change.md](check-the-change.md)) runs a project's tests in a box with **no network and no packages**, so only tests that need nothing installed could run, and most real projects said "could not run". Now a person can tick **Install the project's packages first** before a check. Code reads the project's package lists, installs them **once** into a cache folder, and the tests then run with that folder mounted **read-only**, still with **no network**.
+
+**Nothing from the project and nothing from a package runs while installing.** Only `pip` (prebuilt wheels only) or `npm ci --ignore-scripts`, and one small fixed copy program of ours, run. **No model is asked.**
+
+Design: [the design](superpowers/specs/2026-12-02-install-packages-design.md). Plan: [the plan](superpowers/plans/2026-12-02-install-packages-slice-av.md). Where it fits: [check-the-change.md](check-the-change.md) (the check it is a step of), [runner.md](runner.md) (the run that proposed the edits) and [task-conductor.md](task-conductor.md) (step C5).
+
+## In plain words
+
+| Question | Answer |
+|---|---|
+| What is it? | A tick box on **9. Check the change**: *Install the project's packages first*. With it, the project's tests can use the packages the project lists (`pytest`, `flask`, `left-pad`, …), because they were installed before the tests ran. |
+| Why is it needed? | A project's tests almost always `import` something that is not in the standard library. Without the packages the "before" run says `ModuleNotFoundError` and the honest answer is "could not run". The next slice (a model that reads a failed test and tries again) is only useful on real projects, so the check has to run their tests first. |
+| How does it work inside? | `conductor/deps.py` reads the project's package lists with **strict patterns** and writes them again in one plain form. `conductor/install.py` runs `pip` or `npm` in a **throwaway container** that has the network, then copies the result into a **cache folder** (`conductor/install_cache.py`). The tests run in the same locked no-network box as before, with the cache folder added **read-only**. |
+| Where is it used? | The Task Plan page, section **9. Check the change**, a tick box under the test choice. The same routes are used from a program: `install` and `confirm_packages_sent` are two new fields of `POST /api/task-runs/{id}/checks`. |
+| A simple example | This repository's own tests live in `backend/` and need 18 listed packages (`fastapi`, `pydantic`, `pytest`, …). You choose *Python pytest in backend*, tick *Install the project's packages first* and the confirmation. The first check takes about a minute and a quarter longer (the install); the second check, minutes later, takes **no install and sends nothing**, because the saved copy is used. |
+| An ERP comparison | Think of a **sandbox company** in an ERP. Before you test a change in it, someone has to load the same chart of accounts, the same item master and the same price lists, once, from a trusted source. After that, every test run reuses that loaded copy and nobody has to load it again. The cache is the loaded copy; it is made once, from a list, and **never trusts anything the test company itself says about what to load**. |
+
+## Words you may not know
+
+- **Package / registry:** a package is code somebody else published (`requests`, `left-pad`). A registry is the public shop that serves it: **pypi.org** for Python, **registry.npmjs.org** for Node.
+- **Wheel:** a Python package already built and ready to unpack. `--only-binary=:all:` means *only wheels*: pip may not build anything from source, so no `setup.py` and no build tool ever runs. A package that exists only as source code **cannot be installed here**, and says so.
+- **Lockfile (`package-lock.json`):** the exact version and a hash of every Node package, written by `npm install`. Without one, npm would pick *today's newest*, so a project with no lockfile is refused.
+- **Install script:** code a Node package asks npm to run when it is installed. `--ignore-scripts` means **none of them run**. The page says how many packages have one that was skipped.
+- **Cache key:** a fingerprint (SHA-256) of exactly what was installed, so a different list is a different folder and the same list is found again.
+- **Read-only mount:** a folder shown inside a container that the container can look at but not change.
+
+## What leaves your computer
+
+**Only when an install would use the network**, and only after a tick:
+
+- **The names and versions of the packages the project lists**, to the public registry (pypi.org, or registry.npmjs.org). The registry also sees what any `pip` or `npm` shows it: this computer's network address and the tool's own version.
+- **No file contents leave.** No source code, no tests, no secrets. No model is asked.
+- **The page says so before anything is sent**: the preview (which uses **no network**) shows the files that would be read, the number of packages, every refusal with its reason, whether a saved copy exists and its date, and the sentence about what the install sends. **The confirmation box is cleared by default and Start stays disabled without it.**
+- **A saved copy needs no tick**: nothing leaves, so nothing is asked. The tick travels with the request only when an install would use the network (`confirm_packages_sent`); a tick left behind from another choice is never consent, and the server asks again for itself.
+
+## What runs where
+
+| Step | Runs on | Network | Whose code runs |
+|---|---|---|---|
+| Read the package lists | the host, our code | no | none: text is parsed by strict patterns |
+| Install Python packages | a container | **yes** | `pip` only, wheels only; then our fixed copier |
+| Install Node packages | a container | **yes** | `npm ci --ignore-scripts` only; npm checks every package's integrity hash; then our fixed copier |
+| The tests, before and after | the test box (as in AU) | **no** | the project's and its packages' code |
+
+**The install container** has every lock of the test box (read-only root disk, no capabilities, `no-new-privileges`, non-root, a process limit, no IPC) with exactly three differences: the **network is on**, **one folder is writable** (the cache entry being made), and the **numbers are larger** (memory 2 GB, 300 seconds, a 1 GB scratch disk). A test asserts that these are the **only** differences from the test box's flags.
+
+**The install tool gets none of the project's settings** (the lesson of slice AU's Critical finding, where the host's `git` read a project's `config`): `pip` runs with `PIP_CONFIG_FILE=/dev/null`, the public index only and `HOME` on an empty scratch disk; `npm` runs with two nonexistent config files and `--registry https://registry.npmjs.org/`; a project's `.npmrc` or `pip.conf` is **never copied** (the staging folder holds only the one plain list, or `package.json` and `package-lock.json` written again from what was understood).
+
+**The container is told what to install only through files** in a read-only folder. The command it runs is one of two **fixed texts**; no package name, folder name or file content is ever part of it (a test pins this).
+
+**Why a copier?** Found by running it for real: a folder on the Windows drive can be written by the container's non-root user, but **nothing may change its permissions, owner or times**, and `pip --target`, `cp -r`, `tar` and Node's `copyFileSync` all do. So `pip` and `npm` install into the container's own scratch disk, and then **one fixed program of ours** (`copy_tree.py` or `copy_tree.js`: only `open`, `write` and `mkdir`, links and other non-regular files skipped and counted) copies the tree into the cache folder. So the container runs `pip` or `npm`, **then our copier**: no project code, but not *only* `pip` and `npm`.
+
+## What the readers accept and refuse
+
+Everything the readers accept is sent to a public registry, so **they are the one place that decides**. Everything else is refused **with the file, the line and the reason**, and the tests are "could not run".
+
+**Python: `requirements*.txt`** of the chosen folder (every file of that name in it, and what they include):
+
+- **Accepted:** blank lines, comments, `name[extras] <limits> ; <marker>`, `-r <file>` (a file **inside** the folder, no link, no more than 3 levels deep), and an optional `--hash=sha256:<64 hex digits>`. Names are written in one form, so the cache key does not depend on spelling.
+- **Refused:** any other option (`--index-url`, `--extra-index-url`, `-f`, `-e`, `--trusted-host`, `--pre`, `-c`, …), a URL, `name @ url`, a path, `git+`, `===`, a marker with characters it has no use for, a line over 1,000 characters, a **control or invisible character** (Python's `split()` and pip's own `splitlines()` treat several of them as line ends or spaces, so a line could look different to us than to pip), a file that is not UTF-8, a file over 200,000 bytes, more than 2,000 requirements or 20 files, an include that leaves the folder, loops, or goes through a link or a hard link.
+- **A name that exists only on a private index** would otherwise be answered by a public package of the same name (dependency confusion), which is why `--index-url` and its relatives are refused, not honoured.
+
+**Node: `package.json` and `package-lock.json`** (lockfile version 2 or 3):
+
+- **Accepted:** a lockfile in which **every package** comes from `https://registry.npmjs.org/...` (the host is matched as a whole: no port, no user, no `//`, no `%2e%2e`) and has an `integrity` hash. A package **bundled inside another's tarball** needs neither.
+- **Refused:** no lockfile, lockfile version 1, `workspaces`, `link: true`, `file:`, `git` or `http:` sources, a host that only *starts* like the registry, a missing address or hash, a key that is not a plain `node_modules/...` path, `NaN` or `Infinity`, JSON nested deeper than 64 levels, a package file over 1,000,000 bytes and a lockfile over 12,000,000 bytes, more than 20,000 packages.
+- The lockfile is **written again** from the parsed JSON (only the parts that were checked), so what npm reads is what was checked.
+- **The count of packages that have install scripts** is shown ("N packages have an install script that will not be run"): the honest side of not running them.
+
+## The cache
+
+- **One folder per dependency list**, `<data>/installs/<key>/`. The key is the first 32 hex digits of SHA-256 over the kind, the image, the install flags (a version number of ours) and the **normalised list** (Python) or the **exact bytes of both files** (Node). Each part is length-prefixed, so two parts that run together alike never give one key.
+- **Made in a private `tmp-<random>/` folder and renamed into place; `ready.json` is written last.** A folder without a valid `ready.json` is an unfinished install and is **never used**; it is removed at the next start (`sweep`). `ready.json` is read only if it is a plain file of at most 4,096 bytes with exactly the expected keys and types.
+- **One lock per key.** Two checks that need the same list wait on one install, and the second finds it ready. A folder being built right now is never swept and never pruned.
+- **Bounds, while it is made:** one entry may not pass **600 MB or 60,000 files** (in whole 4 KB disk blocks). A bind mount has no quota of its own, so a thread measures the folder every 2 seconds and **kills the container and removes the entry** when a bound is passed. All entries together: **2 GB**; the least recently used go first, **never one used in the last 15 minutes** or one an install holds.
+- **Expiry:** a Python list with any line not pinned by `==` (and without hashes) is **floating**: its saved copy is replaced after **7 days**, and the page says "versions were not all pinned". A fully pinned list or a lockfile never expires by age.
+- **A saved copy is touched when it is used**, which is what "least recently used" means.
+
+## How the tests see the packages
+
+- **A second read-only mount**: Python at `/deps` with `PYTHONPATH=/deps`; Node at `/node_modules` (Node looks in every parent folder). With no install ticked, the test box is **exactly** what it was before (a test pins this).
+- **Native packages import from the mount.** `pydantic_core`, `cryptography`, `tree_sitter` and the rest of this repository's requirements imported in the no-network box from `/deps`.
+- **Where the tests run.** The offer is a list of **(folder, command)** pairs: the project's root and every sub-folder up to three levels down that has its own package list **and** test files. The person picks one. This repository's tests are in `backend/` (with `pythonpath = ["."]`), so run from the root they would not even import.
+- **pytest.** New command *Python pytest*: `python -m pytest -p no:cacheprovider --color=no -rfE -o addopts=` (the copy is read-only, so no cache; **the project's own `addopts` are not used**, because a flag such as `-n auto` or `--cov` needs a plugin the box may not have, and the output must be the format the reader knows). **It is offered only if `pytest` is among the project's installed packages**: the check never adds a package the project did not list.
+- **pytest's output is read as strictly as unittest's and TAP.** Failing tests are named only from the lines under the **last** `short test summary info` header (a test can print a line that looks like a failure; it appears above the header), only when the **closing line's count agrees**, and a name that is too long or not plain text makes the list *incomplete*, so it is never trusted as the whole.
+- **A change that edits a package list is not installed.** If a proposed change touches `requirements*.txt`, `package.json`, a lockfile, `pyproject.toml`, `setup.py`, `setup.cfg`, `.npmrc` or `pip.conf`, the tests **after** the change are not run, and the check says: *"This change edits <the files>, which decide what gets installed. The packages were installed from those files as they are now, so the tests were not run after the change: they would only show how the old packages behave. The run before the change is shown."* A model adding a package is exactly what a person should read.
+
+## What the page says
+
+- **Before anything:** the folder and the files that would be read, the number of packages, **every refusal with its reason (as plain text)**, whether a saved copy exists and its date, and: *"…installed as prebuilt wheels only, so no package's setup code runs. Nothing is saved yet, so installing takes a few minutes and uses the network."* or *"A saved copy from <date> is used, so nothing is sent."*
+- **While it works:** *"Installing packages first (this can take a few minutes), then the checks run in the sandbox."*
+- **After:** a fifth check, **packages**, in the list ("The five checks"): *Installed N packages from requirements.txt, wheels only, so no setup code ran.* or *Used the saved install of these N packages (made <date>)* or the reason it **could not run**. It is **not** one of the checks that can find a problem with the change (an install proves nothing about it), and it never changes the verdict by itself; when it could not run, the tests are "could not run: the packages could not be installed (reason)".
+- **Nothing here calls an installed package safe.** A registry package is third-party code. It runs only in the no-network box, but it can read the copy's files while the tests run (the copy holds no file with a secret-looking name, and nothing can leave).
+
+## Every way it cannot work is words, never green
+
+`could not run`, with the reason: the lists were refused (the lines); no container engine, or the image is not pulled (the pull command is in the words); **no network** (recognised from a fixed list of the messages pip and npm give: *"The install container could not reach the package registry (is this computer online?)"*, then the end of what the tool printed); a package that only exists as source or needs an install script; the registry is down; the install took longer than 300 seconds; the entry grew past 600 MB or 60,000 files; the disk is full; or a saved copy is gone and the confirmation was not given ("ask for the check again and confirm"). A project whose own tests then fail for a missing module still gets AU's rule: the "before" run decides.
+
+## What is stored
+
+**Nothing new in the database.** The request (`folder`, `install`, `confirmed`) is part of the check's `result` JSON; a damaged record is read as the plain check with no install, **never as a check with consent nobody gave** (a stored confirmation never outlives its install). The cache is files under the data folder; it is **off in the hosted version** like every check.
+
+## What was measured
+
+All of it on 2026-12-02 and 2026-12-03, on the author's machine.
+
+### A real check, through the page's own routes
+
+A throwaway project (`requirements.txt` with `pytest==9.2.0` pinned, `calc.py` with `add` and `multiply`, `tests/test_calc.py` with three tests), the configured model, **the real Docker sandbox (Docker inside WSL) and the real network**, the same HTTP routes the page uses, a temporary data folder:
+
+| Step | What happened |
+|---|---|
+| Plan, answers, approval | Task "In calc.py, rename the function add to total. Change nothing else." Planned in 2 seconds, one question and one assumption answered, approved. |
+| Run | 5 steps, 6 seconds, two proposals (`calc.py`, `tests/test_calc.py`). |
+| Preview | Two test commands offered for the project root (*Python pytest*, *Python unittest*), **1 package, nothing refused, no saved copy yet, "needs network"**. |
+| **Check 1** (installs, confirmed) | **18.1 seconds, install included.** Verdict `nothing_found`. packages: *Installed 1 packages from requirements.txt, wheels only, so no setup code ran.* Same files, the patch applies, 2 changed files compile: passed. Tests: **3 ran before (0 failed), 3 ran after (0 failed)**, read from pytest's own output. |
+| **Check 2** (no confirmation sent) | **10.1 seconds, no install.** *Used the saved install of these 1 packages (made 2026-12-03).* Same verdict and the same 3 + 3 tests. It could run without a tick, because nothing left the computer. |
+| Afterwards | The `installs` folder held **one ready entry (7.9 MB, 507 files) and no `tmp-*` folder**; the `checks` folder and the staging folder were **empty**; the project's folder was **byte for byte unchanged**; **no key appeared** in the server's log or the data folder. |
+
+This time the model changed the call sites too, so the verdict was `nothing_found` and **this run shows no regression**; slice AU's did. What this run shows is the install, the saved copy, the consent rule and the clean-up, together, for real.
+
+### This repository's own requirements
+
+`PackageInstaller.install` on `backend/requirements-dev.txt` (which includes `requirements.txt`), install only: **73.2 seconds, passed, 18 listed packages** (the wheels pip needs for them included, native ones among them). The entry: **113.7 MB in whole disk blocks, 7,056 files**, far under the bounds (600 MB, 60,000 files). Tests of this repository itself are not run in the check: the whole backend suite takes about ten minutes and the test limit is 120 seconds.
+
+### Tests
+
+TO FILL IN TASK 15 (full-suite counts from the last full run).
+
+### Deliberate breaks
+
+A harness substitutes one exact text in the source on a **scratch copy** of the code, runs the matching tests, and discards the copy; a break that no test notices is a weak test, dead code or an equivalent change.
+
+| Where | Breaks | Caught first time | Weak tests strengthened (each new test fails on its break) | Equivalent |
+|---|---|---|---|---|
+| `sandbox/docker.py` (the install box's flags, mounts, env, kill) | 40 | 33 | 7 | 0 |
+| `conductor/install.py` (the install, its commands and results) | 40 | 38 | 2 | 0 |
+| `conductor/install_cache.py` (key, ready, lock, expiry, prune, measure) | 44 | 37 | 6 | 1 (`is_dir(follow_symlinks=False)` after the link checks above it) |
+| `conductor/deps.py` (the readers) | 63 | 33 | 29 | 1 (a second `check_inside` on the path `_folder` just checked) |
+| `conductor/checks.py`, `builder/task_checks.py`, `check_parse.py`, `check_copy.py` (the wiring, pytest, the offers) | 49 | 45 | 4 | 0 |
+| **Backend, all** | **236** | **186** | **48** | **2** |
+| The page's rules (`lib/taskCheck.ts`) | 24 | 24 | 0 | 0 |
+| **Both** | **260** | **210** | **48** | **2** |
+
+**What the survivors were.** None was wrong code; all were weak tests. A limit tested only with a patched constant (so a larger real constant went unnoticed); **a rule hidden behind another rule that refuses the same input** (an entry with no address also had no hash in my test data; an include path was refused by the file reader before the path rule ever ran); a near miss no list held (`sha1`, a 40-digit `sha256`, a no-break space); a lock or a kill that only a held lock or an interrupted wait can show. Each got a test **that fails on its break**: 48 re-runs, all 48 caught. The two equivalents are kept as written (a repeated check of the same path is defence in depth).
+
+### The independent review
+
+TO FILL IN TASK 15 (one fresh reviewer, the whole slice, told to look at the **host** side as hard as at the container).
+
+### Defects found by running it for real
+
+Two, both in the design and corrected in the **plan's Task 0** before the code was built on them: a folder on the Windows drive cannot have its permissions or times changed (so the install goes to the container's scratch disk and our fixed copier writes the entry), and a scratch disk counts against the container's memory (so the install box has 2 GB of memory and a 1 GB scratch disk). The real check above found **none**.
+
+## Limits, said out loud
+
+- **Tests over about 120 seconds say "could not run".** This repository's own whole backend suite takes about ten minutes, so it cannot be checked whole.
+- **A package that needs compiling, or an install script, fails.** That is the choice made: nothing from a package runs while installing. A project that cannot work without them says "could not install" and the tests are "could not run".
+- **Python 3.13 and Node 22 only**, whatever the project targets.
+- **The registry is trusted to serve what its name says.** A hash-pinned list or a lockfile protects against a changed file, not against a bad package. "Installed" never means "safe".
+- **Floating versions are "as of the install date"**: a list that does not pin every version is installed as it stands today, and a saved copy is replaced after 7 days.
+- **A private package** is refused (it has no public index) or, if its name also exists publicly, would be the public one. The page lists the packages before the person ticks the box.
+- **Not read:** `pyproject.toml` (`[project] dependencies`), `Pipfile`, poetry or uv, `yarn.lock`, `pnpm-lock.yaml`, npm workspaces. A project that uses only those says so.
+- **No `jest` or `vitest` reader yet**: Node's own test runner is the one offered.
+- **An install cannot be stopped once started**; it ends within its 300 seconds (and the check within about ten minutes: no sandbox call starts after 480 seconds).
+- **The cache lives on this computer.** It is not shared, and not in the hosted version.
+- **Found by the independent review and left as they are:** TO FILL IN TASK 15.
+
+## How to try it
+
+1. Run a plan on a folder with a `requirements.txt` that pins its packages and some `pytest` or `unittest` tests; let it propose an edit ([runner.md](runner.md)).
+2. Open **9. Check the change**. Read the preview: the files that would be read, the packages, any refusal, and what installing sends.
+3. Pick the test command and folder, tick *Install the project's packages first* and the confirmation, and press **Check the change**. It is polled.
+4. Run it again: the second check says *Used the saved install* and sends nothing.
+
+From a program: `GET /api/task-runs/{id}/checks/preview`, then `POST /api/task-runs/{id}/checks` with `{"tests": "python-pytest", "folder": "", "install": true, "confirm_packages_sent": true}`, then poll `GET /api/task-runs/{id}/checks/{cid}`; see `api/task_runs.py`.
+
+## Files
+
+- `backend/skillforge/conductor/deps.py`: the strict readers of `requirements*.txt` and of `package.json` + `package-lock.json`, and `edits_dependencies`.
+- `backend/skillforge/conductor/install_cache.py`: the cache (key, ready last, lock, bounds, expiry, prune, sweep, `measure`).
+- `backend/skillforge/conductor/install.py`: `PackageInstaller` (read, find or make, the install container, the result in words) and `conductor/install_assets/copy_tree.py`, `copy_tree.js` (the fixed copiers).
+- `backend/skillforge/sandbox/docker.py`: `docker_install_args`, `run_install` (the install box, the watcher), `INSTALL_LIMITS`, and `docker_run_args` with its two optional parameters (extra mounts, env, a working folder).
+- `backend/skillforge/conductor/checks.py`, `check_parse.py` (`parse_pytest`), `check_copy.py` (the offered (folder, command) pairs), `builder/task_checks.py` (the request, the preview's install view, the consent rule), `api/task_runs.py` (`install`, `confirm_packages_sent`).
+- `frontend/src/components/plan/PlanCheck.tsx`, `lib/taskCheck.ts` (the page's rules and sentences).
+- Tests: `tests/test_deps.py`, `test_install_cache.py`, `test_install.py`, `test_install_sandbox_args.py`, `test_install_live.py` (a real container and the network; skipped without them), `test_checks.py`, `test_check_parse.py` (with real pytest output saved in `tests/fixtures/pytest/`), `test_task_checks.py`, `test_task_checks_api.py`.

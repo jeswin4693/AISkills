@@ -55,6 +55,10 @@ To remove all of it later: `wsl --unregister skillforge-ubuntu`, then delete `C:
 
 If you have several distributions, set `SKILLFORGE_WSL_DISTRO` to the one with Docker.
 
+## The one container that has a network (slice AV)
+
+Every container above runs with **no network**. There is now exactly one exception: when a person ticks *Install the project's packages first* on a check, a **separate install container** is started with the network on, so `pip` or `npm` can fetch the packages the project lists from the public registry ([install-packages.md](install-packages.md)). It has every other lock of the test box (read-only root disk, no capabilities, `no-new-privileges`, non-root, a process limit); the three differences are the network, one writable folder (the cache entry being made) and larger limits (2 GB memory, a 1 GB scratch disk, 300 seconds). It never runs a project's code or a package's setup code, and the **tests then run in the no-network box** with the installed packages mounted read-only. Two things to know on this machine: the install needs the network to be reachable from inside the WSL distribution (it worked here; a network that blocks it gives "could not reach the package registry"), and the data folder is on the Windows drive, where the container's user can create files but cannot change their permissions or times, so `pip` and `npm` install on the container's scratch disk and a fixed copy program writes the result into the folder.
+
 ## What it does not prove
 
 The locks are Docker's, applied by our command line and checked by the live tests above. That is strong, not

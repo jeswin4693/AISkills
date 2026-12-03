@@ -2,7 +2,7 @@
 
 A Task Run can propose edits, but it never applies them. Until now the person had a diff and a patch file and **nobody had tried either**. Now they can press **Check the change**: code makes a **throwaway copy** of the project, puts the proposed files into it, runs four checks (some of them in the Docker sandbox) and shows one verdict. **Nothing in your folder is touched, and no model is asked.** (Slice AV adds an optional fifth step before the four, **packages**, which installs what the project lists so its tests can run: [install-packages.md](install-packages.md).)
 
-Design: [the design](superpowers/specs/2026-12-02-check-the-change-design.md). Plan: [the plan](superpowers/plans/2026-12-02-check-the-change-slice-au.md). Where it fits: [runner.md](runner.md) (the run that proposed the edits) and [task-conductor.md](task-conductor.md) (step C5).
+Design: [the design](superpowers/specs/2026-12-02-check-the-change-design.md). Plan: [the plan](superpowers/plans/2026-12-02-check-the-change-slice-au.md). Where it fits: [runner.md](runner.md) (the run that proposed the edits) and [task-conductor.md](task-conductor.md) (step C5). Since slice AW the run's own model can ask for this same check while it works, read what it found and try again: [check-loop.md](check-loop.md).
 
 ## In plain words
 

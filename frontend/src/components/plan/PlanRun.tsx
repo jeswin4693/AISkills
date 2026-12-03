@@ -34,6 +34,7 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
+  const [checksChanged, setChecksChanged] = useState(0); // raised by section 9 when the run's checks change, so section 10 reads the change again
   const [earlier, setEarlier] = useState<TaskRunSummary[] | null>(null);
   const { run, error, adopt, stalled, check } = useTaskRun(runId);
   const checks = useRunChecks(planId, repo);
@@ -218,8 +219,8 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
           }}
         />
       )}
-      {run && <PlanCheck key={`check:${run.id}`} run={run} />}
-      {run && <PlanApply key={`apply:${run.id}`} run={run} />}
+      {run && <PlanCheck key={`check:${run.id}`} run={run} onChanged={() => setChecksChanged((n) => n + 1)} />}
+      {run && <PlanApply key={`apply:${run.id}`} run={run} refresh={checksChanged} />}
 
       {earlier && earlier.length > 0 && (
         <div>

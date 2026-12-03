@@ -1001,6 +1001,7 @@ try {
     await runBox().getByRole("button", { name: "Start the run" }).click();
     const stop = runBox().getByRole("button", { name: "Stop after this step" });
     await stop.waitFor({ timeout: 15000 });
+    assert.equal(await page.getByRole("region", { name: "Apply the change" }).count(), 0, "a run that is still going has nothing to apply: section 10 is not there");
     await stop.click();
     await runBox().getByText(/^You stopped the run\./).waitFor({ timeout: 30000 });
     assert.equal(await page.locator('[aria-label="The run"]').count(), 1, "the run is shown once, however often the page polled it (two siblings sharing a key left a stale copy behind at every poll)");
@@ -1077,7 +1078,60 @@ try {
     asked.catch(() => {}); // a step that fails before it awaits this must not end the whole run with an unhandled rejection (awaiting it later still throws)
     return asked;
   };
+  // Slice AX (Task Conductor step C5, sixth part, docs/apply-change.md): section 10 writes the run's change into the person's folder, and takes it back. Everything here is the real server writing real
+  // files into the scratch project; only the model and the sandbox are scripted. The folder is put back by hand before the steps that follow read it again (Keep gives up the way back on purpose).
+  const applyBox = () => page.getByRole("region", { name: "Apply the change" });
+  const applyTick = () => applyBox().getByRole("checkbox", { name: /^I have read this change and I want it written into my folder\./ });
+  const ackTick = () => applyBox().getByRole("checkbox", { name: /^The last check found tests that fail with this change/ });
+  const applyButton = () => applyBox().getByRole("button", { name: "Apply the change", exact: true });
+  const undoTick = () => applyBox().getByRole("checkbox", { name: /^I want my folder put back as it was/ });
+  const undoButton = () => applyBox().getByRole("button", { name: "Undo this change", exact: true });
+  const keepChangeTick = () => applyBox().getByRole("checkbox", { name: /^I want to keep this change and give up the way back\./ });
+  const keepChangeButton = () => applyBox().getByRole("button", { name: "Keep this change", exact: true });
+  const readAgain = () => applyBox().getByRole("button", { name: "Read the change again", exact: true });
+  const finishedRunId = async () => (await (await fetch(`${API}/api/task-runs`)).json()).find((r) => r.status === "done").id;
+  const applyApi = async (path, body, method = "POST") =>
+    fetch(`${API}/api/task-runs/${await finishedRunId()}/apply${path}`, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) });
+  const noOverflow = async (what) => {
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `${what} makes the page scroll sideways by ${overflow}px`);
+    await page.setViewportSize({ width: 1280, height: 900 });
+  };
   let checkedRunId = "";
+  await step("section 10 shows the change before any check: the warning, the file, 'not checked', and Apply waits for its tick; the server wants the same and writes nothing", async () => {
+    await applyBox().getByRole("heading", { name: "10. Apply the change to your folder" }).waitFor();
+    await applyBox().getByText("This writes into your folder", { exact: true }).waitFor();
+    const warning = await applyBox().getByText(/^Apply writes the proposed files into your folder/).innerText();
+    for (const part of ["not committed", "nothing is run", "git diff", "Undo is offered while the files are still as Apply left them"]) assert.ok(warning.includes(part), `the warning says: ${part}`);
+    const files = applyBox().getByRole("list", { name: "Files this change writes" });
+    assert.equal(await files.getByRole("listitem").count(), 1, "one file is proposed");
+    await files.getByText("api/routes.py", { exact: true }).waitFor();
+    await files.getByText(/^\+1\s+−1$/).waitFor();
+    await applyBox().getByText(/^Not checked: no check of this exact change has been made\./).waitFor();
+    assert.equal(await ackTick().count(), 0, "with no check there is no second tick");
+    assert.ok(!(await applyTick().isChecked()), "the confirmation starts cleared");
+    assert.ok(await applyButton().isDisabled(), "Apply waits for the tick");
+    await applyBox().getByText("Tick the box to confirm that this change is written to your folder.").waitFor();
+    await applyTick().check();
+    assert.ok(await applyButton().isEnabled(), "with the tick, Apply can be pressed");
+    await applyTick().uncheck();
+    assert.equal(await undoButton().count(), 0, "nothing is applied yet, so there is nothing to undo or keep");
+    // the server asks for the same things: the page is not the only gate
+    const view = await (await applyApi("", undefined, "GET")).json();
+    assert.match(view.digest, /^[0-9a-f]{16}$/, "the change has a fingerprint");
+    assert.equal((await applyApi("", { digest: view.digest, confirm_apply: "true" })).status, 422, "the word true is not a tick");
+    assert.equal((await applyApi("", { digest: "0123456789abcdef", confirm_apply: true })).status, 409, "a fingerprint of another change is refused");
+    const noTick = await applyApi("", { digest: view.digest, confirm_apply: false });
+    assert.equal(noTick.status, 400, "no confirmation, no write");
+    assert.match((await noTick.json()).detail, /Nothing was written\./);
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "nothing was written");
+    assert.deepEqual(treeOf(), mapTree, "no file was added");
+    assert.deepEqual(dataFolder("applies"), [], "no backup was made");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "section 10 must not show the folder's path");
+    await shot(page, "35m-apply-before-check");
+  });
   await step("a finished run with a proposed edit offers section 9: what a check would do, that nothing leaves the computer, and the tests the project has", async () => {
     await checkBox().getByRole("heading", { name: "9. Check the change" }).waitFor();
     await checkBox().getByText("Nothing leaves this computer", { exact: true }).waitFor(); // the alert's title (its text says it again, in a sentence)
@@ -1143,6 +1197,162 @@ try {
     assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
     fs.rmSync(regressFlag);
     await shot(page, "35h-plan-check-regressed");
+  });
+  // Slice AX, continued. The newest check of this run is the one that found a failing test, so section 10 (which reads again whenever section 9's checks change) now asks for a second tick.
+  const lastApply = () => applyBox().getByLabel("What became of the last apply");
+  await step("after a check that found a problem, section 10 has already read it: it names the problem, asks for a second tick, and the server asks for it too", async () => {
+    const found = applyBox().getByLabel("What the last check found");
+    await found.getByText("Tests that passed now fail", { exact: true }).waitFor({ timeout: 15000 });
+    await found.getByText(/^Tests that did not fail before the change fail after it\./).waitFor();
+    await ackTick().waitFor();
+    assert.ok(!(await ackTick().isChecked()), "the second tick starts cleared");
+    await applyTick().check();
+    assert.ok(await applyButton().isDisabled(), "the first tick alone is not enough");
+    await applyBox().getByText(/^Tick the second box: the last check found a problem/).waitFor();
+    await ackTick().check();
+    assert.ok(await applyButton().isEnabled(), "with both ticks Apply can be pressed");
+    const view = await (await applyApi("", undefined, "GET")).json();
+    assert.deepEqual([view.check.outcome, view.check.needs_acknowledge], ["tests_regressed", true]);
+    const noSecond = await applyApi("", { digest: view.digest, confirm_apply: true });
+    assert.equal(noSecond.status, 400, "the server wants the second confirmation too");
+    assert.match((await noSecond.json()).detail, /tests_regressed.*Nothing was written\./);
+    assert.equal((await applyApi("", { digest: view.digest, confirm_apply: true, acknowledge: "worse" })).status, 422, "only the three codes are accepted");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "nothing was written");
+    await shot(page, "35n-apply-second-tick");
+  });
+  await step("an apply the server refuses (the file was edited by hand since the run read it) shows its words, keeps the ticks, overwrites nothing and changes nothing in the list", async () => {
+    const edited = `${routesBefore}# edited by hand\n`;
+    fs.writeFileSync(routesFile, edited);
+    await applyButton().click();
+    await applyBox().getByText("That did not go through", { exact: true }).waitFor();
+    await applyBox().getByText(/changed since the run read it, so the proposed change is not applied over it/).first().waitFor();
+    assert.ok((await applyTick().isChecked()) && (await ackTick().isChecked()), "a refusal keeps what the person ticked");
+    assert.equal(await applyBox().getByRole("list", { name: "Files this change writes" }).getByRole("listitem").count(), 1, "the list of files did not change");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), edited, "the person's own edit was not overwritten");
+    assert.deepEqual(dataFolder("applies"), [], "a refused apply keeps no backup");
+    fs.writeFileSync(routesFile, routesBefore); // the edit is undone by hand; reading again drops the reason and keeps the ticks
+    await readAgain().click();
+    await applyBox().getByRole("list", { name: "Why this change cannot be applied" }).waitFor({ state: "detached" });
+    await applyBox().getByText("That did not go through", { exact: true }).waitFor({ state: "detached" });
+    assert.ok((await applyTick().isChecked()) && (await ackTick().isChecked()) && (await applyButton().isEnabled()), "the same change, read again: the ticks are still there");
+  });
+  await step("Apply writes exactly the proposed file and keeps the original aside: the record says when and how many files, the warning stays, Undo and Keep each wait for their own tick", async () => {
+    await applyButton().click();
+    await lastApply().getByText(/^Applied at \d{4}-\d{2}-\d{2} \d{2}:\d{2}, 1 file$/).waitFor({ timeout: 15000 });
+    await lastApply().getByText("Applied", { exact: true }).waitFor();
+    const markup = "  # <b>bold</b></pre><img src=x onerror=window.__pwned=1>";
+    const text = fs.readFileSync(routesFile, "utf8");
+    assert.ok(text.includes(`return tax()${markup}`), "the proposed text is in the file");
+    assert.equal(text.replace(markup, ""), routesBefore, "and that is the only change in it");
+    assert.deepEqual(treeOf(), mapTree, "no other file was added, and no temporary file is left behind");
+    assert.equal(dataFolder("applies").length, 1, "the original is kept aside");
+    assert.equal(await applyBox().getByText("This writes into your folder", { exact: true }).count(), 1, "the warning stays");
+    assert.equal(await applyBox().getByRole("list", { name: "Files this change writes" }).getByRole("listitem").count(), 1, "the list of files did not move");
+    assert.equal(await applyButton().count(), 0, "Apply is not offered again over a change that is applied");
+    assert.ok((await undoButton().isDisabled()) && (await keepChangeButton().isDisabled()), "Undo and Keep each wait for a tick");
+    assert.ok(!(await undoTick().isChecked()) && !(await keepChangeTick().isChecked()), "and their ticks start cleared");
+    await applyBox().getByText("The sentence about the run above was written when the run ended. This section says what your folder holds now.").waitFor();
+    assert.equal(await applyBox().locator("b, img").count(), 0, "no tag was made from anything");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "no path is shown");
+    await shot(page, "35o-apply-applied");
+  });
+  await step("section 10 with an applied change never makes the page scroll sideways at phone width", async () => {
+    await noOverflow("section 10");
+  });
+  await step("a run whose change is applied cannot be deleted, and a second apply is refused: the server says why in words and the folder is untouched", async () => {
+    const applied = fs.readFileSync(routesFile, "utf8");
+    await runBox().getByRole("button", { name: "Delete this run" }).click();
+    await runBox().getByText(/^This run's change is applied to your folder, or an apply of it did not end cleanly\./).waitFor();
+    assert.equal(await runBox().locator('[aria-label="The run"]').count(), 1, "the run is still there");
+    const view = await (await applyApi("", undefined, "GET")).json();
+    const again = await applyApi("", { digest: view.digest, confirm_apply: true, acknowledge: "tests_regressed" });
+    assert.equal(again.status, 409, "a change that is applied is not applied again");
+    assert.match((await again.json()).detail, /already applied to your folder/);
+    assert.equal(fs.readFileSync(routesFile, "utf8"), applied, "neither refusal touched the folder");
+    assert.equal(dataFolder("applies").length, 1, "and the way back is still kept");
+  });
+  await step("Undo puts the file back byte for byte, deletes the saved original, and offers Apply again with every tick cleared", async () => {
+    await undoTick().check();
+    assert.ok(await undoButton().isEnabled(), "with its tick Undo can be pressed");
+    await undoButton().click();
+    await lastApply().getByText(/^Applied, then undone at /).waitFor({ timeout: 15000 });
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the folder is exactly as it was");
+    assert.deepEqual(treeOf(), mapTree, "no file was added or left behind");
+    assert.deepEqual(dataFolder("applies"), [], "the saved original goes with the apply that held it");
+    await applyButton().waitFor();
+    assert.ok(await applyButton().isDisabled(), "Apply is offered again, and waits for its ticks again");
+    assert.ok(!(await applyTick().isChecked()) && !(await ackTick().isChecked()), "every tick went back to cleared");
+    assert.equal(await undoButton().count() + (await keepChangeButton().count()), 0, "there is nothing left to undo or keep");
+    await shot(page, "35p-apply-undone");
+  });
+  await step("applying again and choosing Keep gives up the way back: the note says so, the record says kept, the saved original is deleted, the change stays in the folder, and nothing more is offered", async () => {
+    await applyTick().check();
+    await ackTick().check();
+    await applyButton().click();
+    await undoButton().waitFor({ timeout: 15000 });
+    await applyBox().getByText("After this there is no Undo: the saved originals are deleted.").waitFor();
+    assert.equal(dataFolder("applies").length, 1, "the original is kept aside again");
+    await keepChangeTick().check();
+    await keepChangeButton().click();
+    await lastApply().getByText(/^Applied and kept at /).waitFor({ timeout: 15000 });
+    await applyBox().getByText("This change was kept. The saved originals are gone, so there is no Undo.").waitFor();
+    assert.equal((await undoButton().count()) + (await keepChangeButton().count()) + (await applyButton().count()), 0, "no Undo, no Keep, and no second Apply over a kept change");
+    assert.deepEqual(dataFolder("applies"), [], "the saved original is deleted");
+    assert.ok(fs.readFileSync(routesFile, "utf8").includes("<b>bold</b>"), "Keep leaves the change in the folder");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "no path is shown");
+    fs.writeFileSync(routesFile, routesBefore); // Keep gave up the way back on purpose, so the test puts the file back by hand: the steps that follow read the folder as it was
+    await shot(page, "35q-apply-kept");
+  });
+  // Intercepting the preview is the only way to show a run on a copy of a GitHub repository (its rule is pinned by the server's tests) and text that holds markup in every place the server fills in.
+  const answerWith = async (change) => {
+    await page.route("**/api/task-runs/*/apply", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const real = await route.fetch();
+      const view = await real.json();
+      change(view);
+      await route.fulfill({ response: real, json: view });
+    });
+  };
+  await step("whatever the server fills in is shown as characters, never as markup: a file name, a reason, a check's words and a test file with tags in them", async () => {
+    await answerWith((view) => {
+      view.files[0].path = "src/<b>x</b>.py";
+      view.reasons = ["<img src=x onerror=window.__pwned=1> changed since the run read it"];
+      view.allowed = false;
+      view.check = { outcome: "tests_regressed", words: "<i>words</i> of the check", needs_acknowledge: true };
+      view.changed_tests = ["tests/<u>t</u>.py"];
+      view.apply = null;
+    });
+    await readAgain().click();
+    await applyBox().getByText("src/<b>x</b>.py", { exact: true }).waitFor();
+    await applyBox().getByText("<img src=x onerror=window.__pwned=1> changed since the run read it").first().waitFor();
+    await applyBox().getByText("<i>words</i> of the check", { exact: true }).waitFor();
+    await applyBox().getByText(/tests\/<u>t<\/u>\.py/).waitFor();
+    assert.equal(await applyBox().locator("b, i, u, img").count(), 0, "no tag was made from any of it");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, "and nothing in it ran");
+    assert.ok(await applyButton().isDisabled(), "a change with a reason against it cannot be applied");
+    await page.unroute("**/api/task-runs/*/apply");
+    await readAgain().click();
+    await applyBox().getByText("src/<b>x</b>.py", { exact: true }).waitFor({ state: "detached" }); // the real answer is back
+  });
+  await step("a run that read a copy of a GitHub repository has no folder to write to: section 10 says why in the server's words and offers nothing to tick or press", async () => {
+    await answerWith((view) => {
+      view.local = false;
+      view.allowed = false;
+      view.reasons = ["This run read a copy of a public GitHub repository, not a folder on this computer, so there is no folder to apply the change to. Use the patch and apply it in your own copy."];
+    });
+    await readAgain().click();
+    await applyBox().getByText(/^This run read a copy of a public GitHub repository/).waitFor();
+    assert.equal((await applyBox().getByRole("checkbox").count()) + (await applyBox().getByRole("button").count()), 0, "nothing to tick and nothing to press");
+    await page.unroute("**/api/task-runs/*/apply");
+    // another run and back: the section is made again from the real answer
+    const runs = runBox().getByRole("list", { name: "Runs of this plan" });
+    await runs.getByRole("button", { name: /· Stopped ·/ }).click();
+    await runBox().getByText(/^You stopped the run\./).waitFor();
+    await runs.getByRole("button", { name: /· Finished ·/ }).click();
+    await applyBox().getByRole("button", { name: "Read the change again", exact: true }).waitFor();
+    await applyBox().getByText(/^This run read a copy of a public GitHub repository/).waitFor({ state: "detached" });
+    assert.equal(fs.readFileSync(routesFile, "utf8"), routesBefore, "the folder is as it was");
   });
   // Slice AV (docs/install-packages.md): the project's packages can be installed first, so tests that need them can run. The install is the one step that uses the network, so the box is cleared by
   // default and a second tick confirms what is sent. The scripted sandbox (mock_server.py) fakes the container, but the readers, the cache, the consent rules, the mounts and the verdict are the real code.

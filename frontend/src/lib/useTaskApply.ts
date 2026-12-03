@@ -14,11 +14,11 @@ const wordsOf = (e: unknown): string => (e instanceof Error ? e.message : String
  * was refused: a refusal is often about what the page believed (a change that moved, a check that has since been made), so the page then shows what is true now. Nothing is polled: an apply, an
  * undo and a keep are each one request that ends before it answers.
  *
- * `runId` is null until the run has ended with edits, so a run that is still going is not asked about. An action returns true when it was carried out, and false when it was refused or failed
+ * `runId` is null until the run has ended with edits, so a run that is still going is not asked about. `refresh` is a counter the page raises when the run's checks change (section 9 owns them). An action returns true when it was carried out, and false when it was refused or failed
  * (the server's own words are then in `actionError`, and the page keeps what the person ticked unless the read-again shows the change itself moved). While one action is in flight no second one starts: a
  * double click makes one request, not two.
  */
-export function useTaskApply(runId: string | null) {
+export function useTaskApply(runId: string | null, refresh = 0) {
   const [preview, setPreview] = useState<TaskApplyPreview | undefined>();
   const [error, setError] = useState<string | null>(null); // the preview could not be read
   const [actionError, setActionError] = useState<string | null>(null);
@@ -49,6 +49,15 @@ export function useTaskApply(runId: string | null) {
       current.current = null;
     };
   }, [runId, load]);
+
+  // What the last check found, and whether one is going, are part of what this section shows and what the server judges. When section 9 says its checks changed, `refresh` changes and the change is read
+  // again, so the section never keeps saying "not checked" beside a check that exists. (The first value is not a change: opening the section already reads it.)
+  const lastRefresh = useRef(refresh);
+  useEffect(() => {
+    if (lastRefresh.current === refresh) return;
+    lastRefresh.current = refresh;
+    void load();
+  }, [refresh, load]);
 
   const act = useCallback(
     async (kind: Exclude<ApplyAction, "">, send: () => Promise<unknown>): Promise<boolean> => {

@@ -22,7 +22,7 @@ const TONE = { ok: "ok", warn: "warn", bad: "bad", muted: "neutral" } as const;
  * by default and, unless a saved copy of the same packages exists, Start waits for a second tick that confirms their names and versions are sent to the public registry. Every rule of that (what
  * may be started, what is sent) is a function in `lib/taskCheck.ts`; this file only draws.
  */
-export function PlanCheck({ run }: { run: TaskRun }) {
+export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => void }) {
   const reason = canCheck(run);
   const allowed = reason === null;
   const [preview, setPreview] = useState<TaskCheckPreview | null>(null);
@@ -89,6 +89,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
   const status = check?.status;
   useEffect(() => {
     if (status) void refresh(); // a check that ended changes the list
+    if (status) onChanged?.(); // and what section 10 shows: the last check of the change, and whether one is going (it refuses an apply meanwhile)
     if (status === "done" || status === "failed") void reloadPreview(); // and may have saved the project's packages
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
@@ -140,6 +141,7 @@ export function PlanCheck({ run }: { run: TaskRun }) {
       await api.deleteTaskCheck(run.id, c.id);
       setCheckId(null);
       void refresh();
+      onChanged?.(); // the newest check may be another one now
     } catch (err) {
       setRemoveError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -25,9 +25,9 @@ const PROBLEM_TITLE: Record<string, string> = { failed: "The change was not writ
  * none of the project's code runs. Two ticks guard it: one for the write, and a second that names the problem when the last check of THIS change found one. Everything the server or the project
  * said is shown as plain text. Every rule (what may be pressed, what is sent, what is said) is a function in `lib/applyChange.ts`; this file only draws.
  */
-export function PlanApply({ run }: { run: TaskRun }) {
+export function PlanApply({ run, refresh = 0 }: { run: TaskRun; refresh?: number }) {
   const eligible = run.proposed > 0 && (run.status === "done" || run.status === "stopped");
-  const { preview, error, actionError, busy, apply, undo, keep, reload } = useTaskApply(eligible ? run.id : null);
+  const { preview, error, actionError, busy, apply, undo, keep, reload } = useTaskApply(eligible ? run.id : null, refresh);
   const [confirm, setConfirm] = useState(false); // every tick starts cleared
   const [ack, setAck] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
@@ -65,7 +65,22 @@ export function PlanApply({ run }: { run: TaskRun }) {
       </section>
     );
   }
-  if (!showApply(run, preview)) return null; // a copy of a GitHub repository has no folder of yours to write to: the patch in section 8 is the way
+  if (!preview.local) {
+    // A copy of a public GitHub repository is kept by this server: there is no folder of yours to write to. Say why, in the server's words, and point at the patch in section 8.
+    return (
+      <section id="apply" aria-label="Apply the change" className="space-y-3 border-t border-border pt-5">
+        <h3 className="text-base font-semibold">10. Apply the change to your folder</h3>
+        <ul aria-label="Why this change cannot be applied" className="list-disc space-y-1 pl-5 text-sm text-muted">
+          {preview.reasons.map((reason, i) => (
+            <li key={`${i}:${reason}`} className="break-words">
+              {reason}
+            </li>
+          ))}
+        </ul>
+      </section>
+    );
+  }
+  if (!showApply(run, preview)) return null;
 
   const a: TaskApply | null = preview.apply;
   const holding = a !== null && a.live; // the folder holds a change that can still be taken back
@@ -103,11 +118,8 @@ export function PlanApply({ run }: { run: TaskRun }) {
           </ul>
         </div>
 
-        {verdictShown(preview) ? (
-          <p className="text-muted">{preview.verdict}</p>
-        ) : (
-          <p className="text-xs text-muted">The sentence about the run above was written when the run ended. This section says what your folder holds now.</p>
-        )}
+        {/* The run's own verdict is section 8's, directly above: it is not repeated here. It says "Nothing was applied" and was true when the run ended, so once an apply holds the folder this says so. */}
+        {!verdictShown(preview) && <p className="text-xs text-muted">The sentence about the run above was written when the run ended. This section says what your folder holds now.</p>}
 
         <div aria-label="What the last check found" className="flex flex-wrap items-center gap-2">
           {preview.check ? (
@@ -119,6 +131,10 @@ export function PlanApply({ run }: { run: TaskRun }) {
             <span className="text-muted">Not checked: no check of this exact change has been made. Section 9 can check it on a throwaway copy.</span>
           )}
         </div>
+
+        <Alert tone="warn" title="This writes into your folder">
+          {APPLY_WARNING}
+        </Alert>
 
         {preview.changed_tests.length > 0 && (
           <Alert tone="warn" title="Test files are part of this change">
@@ -185,9 +201,6 @@ export function PlanApply({ run }: { run: TaskRun }) {
 
         {!holding && !kept && (
           <div className="space-y-3">
-            <Alert tone="warn" title="This writes into your folder">
-              {APPLY_WARNING}
-            </Alert>
             {preview.reasons.length > 0 && (
               <Alert tone="warn" title="This change cannot be applied now">
                 <ul aria-label="Why this change cannot be applied" className="list-disc space-y-1 pl-5">

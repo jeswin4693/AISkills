@@ -173,10 +173,12 @@ def _sha_now(target: Path) -> str | None:
 
 
 def _state(root: Path, f: PlannedFile) -> str:
-    """"applied" (the file holds what Apply wrote), "original" (it is as it was before, or a new file is still absent), or "changed" (anything else, including a file that cannot be read)."""
+    """"applied" (the file holds what Apply wrote), "original" (it is as it was before, or a new file is still absent), or "changed" (anything else, including a file that cannot be read, and one
+    that is now reached through a link: a folder swapped for a shortcut after the apply can hold the very bytes that were written, and putting the original back would write THROUGH the link)."""
     try:
+        check_inside(root, f.path)
         now = _sha_now(_target(root, f.path))
-    except OSError:
+    except (OSError, Refused):
         return "changed"
     if now == f.after_sha:
         return "applied"

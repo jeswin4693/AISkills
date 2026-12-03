@@ -220,6 +220,24 @@ def test_undo_accepts_a_half_written_apply(tmp_path):
     assert not (root / "sub").exists()
 
 
+def test_undo_refuses_a_file_reached_through_a_link_made_after_the_apply_and_writes_nothing_through_it(tmp_path):
+    """A hash alone would call the file below "applied" (the folder it sits in now holds exactly the bytes the apply wrote), and the undo would then write the original THROUGH the link."""
+    root, backup = project(tmp_path)
+    put(root, "real/a.py", b"a = 1\n")
+    files = plan(root, [proposal(root, "real/a.py", "a = 2\n")])
+    ap.write_all(root, files, [], backup)
+    outside = tmp_path / "outside"
+    put(outside, "a.py", files[0].after)
+    (root / "real" / "a.py").unlink()
+    (root / "real").rmdir()
+    if not link_to(outside, root / "real"):
+        pytest.skip("this computer cannot make a folder link")
+    with pytest.raises(ap.UndoRefused) as caught:
+        ap.undo_all(root, files, [], backup)
+    assert caught.value.changed == ["real/a.py"]
+    assert (outside / "a.py").read_bytes() == files[0].after  # nothing was written through the link
+
+
 def test_undo_leaves_a_file_that_is_already_original_alone(tmp_path):
     root, backup, files, dirs = three(tmp_path)
     ap.write_all(root, files, dirs, backup)

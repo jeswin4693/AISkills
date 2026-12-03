@@ -31,13 +31,14 @@ from sqlalchemy import delete, func, select, update
 from ..conductor import TaskPlan
 from ..conductor import loop_check as lc
 from ..conductor.actions import MAX_PROPOSALS, Proposal, patch_text
+from ..conductor.apply import LIVE
 from ..conductor.checks import TEST_CHOICES, CheckRunner
 from ..conductor.install import PackageInstaller
 from ..conductor.runner import (
     ANSWER_MAX, CHANGE, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, change_cap, meters, not_run_for, run_until_pause, verdict,
 )
 from ..conductor.suite import allowed_files
-from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
+from ..db import LOCAL_USER_ID, Database, TaskApply, TaskCheck, TaskRun
 from ..providers import LLMProvider, ProviderError
 from .check_request import SENDS_PACKAGES, offers, request_for, sandbox_state
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
@@ -291,6 +292,9 @@ class TaskRuns:
                 raise WrongState("This run is still going. Stop it first, or wait for it to pause or end, then delete it.")
             if s.execute(select(func.count()).select_from(TaskCheck).where(TaskCheck.run_id == rid, TaskCheck.status == "working")).scalar_one():
                 raise WrongState("A check of this run's change is still going. Wait for it to finish, then delete the run (the check goes with it).")
+            if s.execute(select(func.count()).select_from(TaskApply).where(TaskApply.run_id == rid, TaskApply.status.in_(LIVE))).scalar_one():
+                # deleting the run would delete the record that knows where the originals are: the person would be left with a changed folder and no way back
+                raise WrongState("This run's change is applied to your folder, or an apply of it did not end cleanly. Undo it, or choose Keep this change, first, then delete the run.")
             s.delete(row)
 
     # ---- what a person can do to a run that waits --------------------------------------------------------------------

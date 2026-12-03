@@ -31,7 +31,7 @@ from ..build.scripts import ScriptRunner
 from ..conductor.checks import CheckRunner, SandboxCheckRunner
 from ..conductor.install import PackageInstaller
 from ..conductor.install_cache import InstallCache
-from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskCheck, TaskRun, now_text
+from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall, ScanRun, SuggestRun, TaskApply, TaskCheck, TaskRun, now_text
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
 from ..library import ImportReport, Library, LibraryError, import_skill
@@ -114,6 +114,7 @@ class Builder:
         builder = cls(db, library, data_dir() / "builds", library_for=library_for, model_options=model_options, limits=limits, usage_keep_days=keep)
         builder.retention.run_if_due()  # once at start; after this, at most once a day
         builder.task_checks.sweep()  # a check that was working was just marked failed, so any copy it left is nobody's: remove it
+        builder.task_applies.sweep()  # an apply that was writing is now `interrupted` and keeps its backup; a backup folder no apply holding a way back owns is nobody's: remove it
         builder.installer.sweep()  # and an install it left half made (a private folder in the saved packages, or the files staged for one) is nobody's too
         return builder
 
@@ -134,10 +135,13 @@ class Builder:
         working). Deleting a library entry, or erasing a person, waits until this is 0 (a plugin build reads the library while it works, and a run that writes its result after its rows are gone
         would leave a stray one). This is not the limits' `active` count, which is about how many a person may run at once and does not include suggestion runs."""
         with self.db.session() as s:
-            return sum(
+            working = sum(
                 s.execute(select(func.count()).select_from(model).where(model.user_id == user_id, model.status == "working")).scalar_one()
                 for model in (BuildSession, EvalRun, SuggestRun, ScanRun, TaskRun, TaskCheck)
             )
+            # an apply is writing files while it is `applying` (the others hold a way back but do nothing): erasing now would remove the record while the write goes on
+            writing = s.execute(select(func.count()).select_from(TaskApply).where(TaskApply.user_id == user_id, TaskApply.status == "applying")).scalar_one()
+            return working + writing
 
     def drop_runs_of(self, user_id: str, kind: str, name: str) -> int:
         """Delete this person's Testing Lab runs and behaviour scans of one library entry of one kind, once that entry is deleted. A new entry of the same name starts

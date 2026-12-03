@@ -31,7 +31,7 @@ from ..conductor.checks import OUTCOMES, TEST_CHOICES, TEST_LIMITS, CheckRunner,
 from ..conductor.install import PackageInstaller
 from ..conductor.loop_check import digest_of
 from ..conductor.runner import RunState
-from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
+from ..db import LOCAL_USER_ID, Database, TaskApply, TaskCheck, TaskRun
 from ..library.remove import remove_tree
 from ..sandbox import INSTALL_LIMITS
 from .check_request import SENDS_PACKAGES, Bound, offers, request_for, sandbox_state
@@ -43,6 +43,7 @@ from .task_runs import TaskRuns, _stamp
 CHECK_LIST_MAX = 10  # checks one list shows (a run is checked a few times, not hundreds)
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
 _START = threading.Lock()  # one check-then-add at a time: two clicks cannot both start a check of the same run
+CLAIM = _START  # the same lock, under a name `task_applies` can use: a check cannot start between an apply's look and its insert, and an apply cannot start between a check's look and its insert
 log = logging.getLogger(__name__)
 
 SENDS = (
@@ -181,6 +182,8 @@ class TaskChecks:
         with _START, self.db.session() as s:
             if s.execute(select(TaskCheck.id).where(TaskCheck.run_id == run.id, TaskCheck.status == "working")).first() is not None:
                 raise WrongState("A check of this run is already going. Wait for it to finish.")
+            if s.execute(select(TaskApply.id).where(TaskApply.run_id == run.id, TaskApply.status == "applying")).first() is not None:
+                raise WrongState("This change is being applied right now. Wait for it to end, then check it.")  # a copy made while files are being replaced would be a mix of old and new
             s.add(TaskCheck(
                 id=cid, created_at=stamp, updated_at=stamp, user_id=run.user_id, run_id=run.id, status="working", outcome="", tests_choice=tests, result={"request": request}, error="",
                 proposals_digest=digest_of(proposals),  # which change this check is about: the apply step shows what the last check found about THESE proposals and nothing else

@@ -263,6 +263,7 @@ def test_the_not_run_lines_are_true_for_the_run():
     assert "No test was run, and no command." not in two and any("2 checks" in line for line in two)
     assert any("1 check " in line or "1 check," in line for line in rn.not_run_for(1)) and not any("1 checks" in line for line in rn.not_run_for(1))
     assert len(two) == len(NOT_RUN)
+    assert not any("Tests ran" in line for line in two)  # a person may have chosen "Do not run tests": then no test ran in any check, and the line must not say one did
 
 
 def test_the_finished_verdict_is_unchanged_without_checks_and_says_what_was_checked_with_them(project):

@@ -33,7 +33,7 @@ from ..conductor.runner import RunState
 from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
 from ..library.remove import remove_tree
 from ..sandbox import INSTALL_LIMITS
-from .check_request import SENDS_PACKAGES, Bound, offers, request_for
+from .check_request import SENDS_PACKAGES, Bound, offers, request_for, sandbox_state
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
 from .repository import display_name, resolve_repo, source_of
@@ -120,12 +120,7 @@ class TaskChecks:
         return found.folder
 
     def _sandbox(self) -> dict[str, Any]:
-        try:
-            available, reason = self.checks.status()
-        except Exception:  # noqa: BLE001 - a preview that cannot ask the sandbox says so, it does not fail
-            log.warning("the sandbox could not be asked", exc_info=True)
-            available, reason = False, "The sandbox could not be asked."
-        return {"available": bool(available), "reason": str(reason)}
+        return sandbox_state(self.checks)
 
     def _offers(self, root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every (folder, test command) the project offers and the ones that are not, with the reason: `check_request.offers`, which a run that checks its own change asks too."""

@@ -229,6 +229,9 @@ class TaskRun(Base):
     # Slice AT: a person asked a run that is working to stop (the loop looks at it between steps and ends the run), and the most lines the run may change (0: the tier's default).
     stop_requested: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     max_changed_lines: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Slice AW: what the person chose for checks when they started the run (`builder/loop_checker.py::read_plan`), or None for a run whose model may not ask for them. Read back from here every
+    # time the job goes on, never carried in memory; it holds no path (the folder is a sub-folder of the project the tests start in).
+    check_plan: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class TaskCheck(Base):

@@ -174,7 +174,9 @@ class Builder:
     def task_runs(self) -> TaskRuns:
         """Runs of an approved Task Plan (slice AS): read-only, a model answers one action at a time and code judges each, edits are kept as diffs and never applied. It shares this builder's
         database, job runner, model and kept plans; it is off in the hosted version (the routes say so)."""
-        return TaskRuns(self.db, self.runner, self.access.provider_for, self.plans)
+        return TaskRuns(
+            self.db, self.runner, self.access.provider_for, self.plans, check_runner=self.check_runner, installer=self.installer, work_root=self.builds_root.parent / "checks",
+        )  # the last three are what a run needs to check its own change (slice AW): the same sandbox, installer and work folder as the manual check
 
     @property
     def task_checks(self) -> TaskChecks:

@@ -9,13 +9,16 @@ Nothing here uses the network, a container or a model: it reads names and the pr
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Any
 
 from ..conductor.check_copy import offered_tests
-from ..conductor.checks import SUITES, TEST_LABELS, FolderRefused, plain_test_folder
+from ..conductor.checks import SUITES, TEST_LABELS, CheckRunner, FolderRefused, plain_test_folder
 from ..conductor.install import InstallPlan, InstallResult, PackageInstaller
 from .errors import BadRequest
+
+log = logging.getLogger(__name__)
 
 SENDS_PACKAGES = (
     "Installing sends the names and versions of the packages the project lists to the public registry (pypi.org for Python, registry.npmjs.org for Node). No file contents leave, and no "
@@ -38,6 +41,19 @@ class Bound:
 
     def install(self, kind: str, root: Path, folder: str = "") -> InstallResult:
         return self._installer.install(kind, root, folder, allow_network=self._allow_network)
+
+
+def sandbox_state(runner: CheckRunner | None) -> dict[str, Any]:
+    """Whether the sandbox can be used right now, as a page reads it: `{"available", "reason"}`. It never raises: a sandbox that cannot be asked is "not available" with a sentence, and a server
+    that was given none (`None`) says so. The reason is the sandbox's own sentence (no path)."""
+    if runner is None:
+        return {"available": False, "reason": "This server has no sandbox to check a change in."}
+    try:
+        available, reason = runner.status()
+    except Exception:  # noqa: BLE001 - a preview that cannot ask the sandbox says so, it does not fail
+        log.warning("the sandbox could not be asked", exc_info=True)
+        available, reason = False, "The sandbox could not be asked."
+    return {"available": bool(available), "reason": str(reason)}
 
 
 def install_view(plan: InstallPlan) -> dict[str, Any]:

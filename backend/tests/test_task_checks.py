@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import event, inspect, select, update
+from sqlalchemy import event, inspect, select, text, update
 from test_accounts_isolation import World
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_checks import OK, UT_OK, FakeRunner, installed, not_installed
@@ -81,8 +81,8 @@ def test_the_migration_goes_back_down_without_touching_runs(tmp_path):
         command.downgrade(config, "0014")
     with db.engine.connect() as c:
         assert "task_checks" not in inspect(c).get_table_names()
-    with db.session() as s:
-        assert s.get(TaskRun, "r" * 32) is not None  # the run is still there
+    with db.engine.connect() as c:  # plain SQL: the ORM would also ask for columns of later migrations (slice AW's `check_plan`), which this older schema does not have
+        assert c.execute(text("SELECT count(*) FROM task_runs WHERE id = :id"), {"id": "r" * 32}).scalar_one() == 1  # the run is still there
 
 
 def test_deleting_a_run_deletes_its_checks_and_only_its_own(tmp_path):

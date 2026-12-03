@@ -75,6 +75,22 @@ def test_offers_lists_what_the_project_has_and_why_pytest_is_not_offered(root):
     assert [(o["id"], o["reason"]) for o in not_offered] == [("python-pytest", "pytest is not among the project's packages.")]
 
 
+def test_the_sandbox_state_says_ready_not_ready_none_and_a_sandbox_that_cannot_be_asked():
+    class Sandbox:
+        def __init__(self, out) -> None:
+            self.out = out
+
+        def status(self):
+            if isinstance(self.out, Exception):
+                raise self.out
+            return self.out
+
+    assert cr.sandbox_state(Sandbox((True, "fake"))) == {"available": True, "reason": "fake"}
+    assert cr.sandbox_state(Sandbox((False, "Docker is off."))) == {"available": False, "reason": "Docker is off."}
+    assert cr.sandbox_state(Sandbox(RuntimeError("/secret/path broke"))) == {"available": False, "reason": "The sandbox could not be asked."}  # the exception's text is never shown
+    assert cr.sandbox_state(None) == {"available": False, "reason": "This server has no sandbox to check a change in."}
+
+
 def test_the_manual_check_uses_the_moved_names_and_rules():
     assert tc.SENDS_PACKAGES is cr.SENDS_PACKAGES and tc.Bound is cr.Bound and tc.offers is cr.offers and tc.request_for is cr.request_for
     assert cr.Bound(ScriptedInstaller(), False)._allow_network is False

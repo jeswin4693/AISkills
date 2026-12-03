@@ -7,6 +7,11 @@ who clicked and the run stays paused; and the background job never raises.
 
 A run belongs to one person (another person's is "no such run"). It is off in the hosted version (the routes say so): it reads a folder on the server and spends the server's model. The folder the person
 gave is kept in the row only so a paused run can find it again, and no view ever returns it.
+
+Slice AW (docs/check-loop.md): a person may turn on **checks** when they start a run, and then the model may ask for `check_change`. What they chose is validated in their own request (consent that
+test output goes to the model and that the proposed code runs unseen in the sandbox, a test command the project offers, a sandbox that is ready, packages confirmed if they are to be sent) and
+KEPT in the row (`check_plan`); the job reads it back from the row every time it goes on, so a run that waited or was restarted asks for exactly what was agreed. `loop_checker.py` makes the
+checker; the loop (`conductor/runner.py`) judges every request for one.
 """
 
 from __future__ import annotations
@@ -16,6 +21,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -23,14 +29,21 @@ from typing import Any
 from sqlalchemy import delete, func, select, update
 
 from ..conductor import TaskPlan
+from ..conductor import loop_check as lc
 from ..conductor.actions import MAX_PROPOSALS, Proposal, patch_text
-from ..conductor.runner import ANSWER_MAX, CHANGE, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, change_cap, meters, run_until_pause, verdict
+from ..conductor.checks import TEST_CHOICES, CheckRunner
+from ..conductor.install import PackageInstaller
+from ..conductor.runner import (
+    ANSWER_MAX, CHANGE, MAX_REFUSALS, MAX_STEPS, MODEL, NOT_RUN, READING, WARN, Ending, RunSetup, RunState, change_cap, meters, not_run_for, run_until_pause, verdict,
+)
 from ..conductor.suite import allowed_files
 from ..db import LOCAL_USER_ID, Database, TaskCheck, TaskRun
 from ..providers import LLMProvider, ProviderError
+from .check_request import SENDS_PACKAGES, offers, request_for, sandbox_state
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .evals import NOT_RETRYABLE
 from .jobs import JobRunner
+from .loop_checker import CONFIRM_OUTPUT, SENDS_OUTPUT, make_checker, plan_view, read_plan
 from .plan_sessions import PlanSessions
 from .repository import display_name, resolve_repo, source_of
 
@@ -77,30 +90,45 @@ def _setup_for_meters(row: TaskRun) -> RunSetup:
 
 
 def run_view(row: TaskRun, *, full: bool = True) -> dict[str, Any]:
-    """A run as a page reads it. Never the folder's path and never a file's text (only the model's own proposals, as diffs, and the start of each step's result)."""
+    """A run as a page reads it. Never the folder's path and never a file's text (only the model's own proposals, as diffs, and the start of each step's result). The one project text it may hold
+    is what a check showed the model: the cleaned, clipped tail of a failing run's output, in `checks.items[*].shown` (a page shows it as plain text)."""
     state = RunState.from_json(row.state)
+    try:
+        chosen = read_plan(row.check_plan)
+    except ValueError:  # a damaged record: the run fails in words when it goes on, and the view does not pretend to show a plan it could not read
+        chosen = None
     view: dict[str, Any] = {
         "id": row.id, "plan_id": row.plan_id, "status": row.status, "outcome": row.outcome, "verdict": verdict(row.outcome, state), "rev": row.rev, "repo": row.repo_name,
         "task": _cut(row.task, TASK_SHOWN if not full else 2000), "tier": row.tier, "created_at": row.created_at, "updated_at": row.updated_at,
         "meters": meters(_setup_for_meters(row), state), "pause": row.pause, "error": row.error, "retryable": row.retryable, "summary": state.summary,
         "proposed": len(state.proposals), "step_count": len(state.steps), "stopping": bool(row.stop_requested and row.status == "working"),
+        "check_plan": plan_view(chosen) if chosen is not None else None,
     }
     if full:
         view["steps"] = [{k: v for k, v in step.items() if k != "key"} for step in state.steps]
         view["proposals"] = [{k: v for k, v in state.proposals[path].items() if k not in ("text", "base")} for path in sorted(state.proposals)]  # the proposed text stays in the row: it can be big
         view["answers"] = state.answers
         view["refusals"] = state.refusals
-        view["not_run"] = list(NOT_RUN)
+        made = sum(1 for c in state.checks if c["outcome"] != lc.NOT_MADE)  # a check that could not be made ran nothing, so it does not change what "did not run" says
+        view["checks"] = {"made": made, "used": len(state.checks), "max": lc.MAX_CHECKS, "items": state.checks}  # `used` counts toward the limit, `made` is what actually ran
+        view["not_run"] = list(not_run_for(made))
         view["limits"] = {"max_steps": MAX_STEPS, "max_refusals": MAX_REFUSALS, "max_proposals": MAX_PROPOSALS, "warn_percent": int(WARN * 100)}
     return view
 
 
 class TaskRuns:
-    def __init__(self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider], plans: PlanSessions) -> None:
+    def __init__(
+        self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider], plans: PlanSessions, check_runner: CheckRunner | None = None,
+        installer: PackageInstaller | None = None, work_root: Path | None = None,
+    ) -> None:
         self.db = db
         self.runner = runner
         self.provider_for = provider_for  # the model for a person's run, by their id (ModelAccess.provider_for)
         self.plans = plans
+        # Slice AW: what a run needs to check its own change. With none of them, checks cannot be turned on and Start says so in words.
+        self.check_runner = check_runner  # the sandbox: the real one, or a scripted one in a test
+        self.installer = installer  # the project's packages (slice AV)
+        self.work_root = Path(work_root) if work_root is not None else None  # where a check's throwaway copy is made, named by the run and the check's number
 
     # ---- what would run ---------------------------------------------------------------------------------------------
 
@@ -151,21 +179,66 @@ class TaskRuns:
         except ValueError as exc:
             raise WrongState("The saved record of this run is damaged, so it cannot go on from where it was. Stop it or delete it, and start a new run.") from exc
 
-    def start(
-        self, plan_id: str, repo: str, *, max_model_tokens: int | None = None, confirm_contents_sent: bool = False, user: str = LOCAL_USER_ID,
-    ) -> dict[str, Any]:
-        if confirm_contents_sent is not True:
-            raise BadRequest("Confirm that the contents of the files the model reads will be sent to your model provider. Nothing is sent until you do.")
-        plan, _, approval = self.plans.run_source(plan_id, user=user)
+    def _given(self, plan: TaskPlan, repo: str):
+        """The folder (or public GitHub link) a person gave for this plan, found, and checked to be the repository the plan was made for. `start` and `check_options` ask the same question the
+        same way: a bad path is a BadRequest in words, and a link is downloaded here, before any model is asked."""
         if not plan.repo:
             raise BadRequest("This plan was made without a repository, so there is nothing to run it on. Make a plan with the repository.")
         text = repo.strip() if isinstance(repo, str) else ""
         if not text:
             raise BadRequest("Give the folder (or the public GitHub link) the plan was made for.")
-        found = resolve_repo(text)  # a bad path is a BadRequest; a link is downloaded here, before any model is asked
+        found = resolve_repo(text)
         given = display_name(source_of(found))
         if given != plan.repo:
             raise BadRequest(f'This plan was made for "{plan.repo}", not "{given}". Give the same repository, or make a new plan.')
+        return found
+
+    def check_options(self, plan_id: str, repo: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """What a person may choose about checks before they start a run, and what turning them on would send: whether the sandbox is ready, the test commands the project offers (with what an
+        install of their packages would do), the sentences about what leaves the computer, and the limits. The repository must be the plan's, exactly as for `start`. No model is asked and no
+        container is used, and the folder's path is not in the answer; the one use of the network is the download of a public GitHub link, which `start` makes too."""
+        plan, _, _ = self.plans.run_source(plan_id, user=user)
+        found = self._given(plan, repo)
+        offered, not_offered = offers(self.installer, found.folder) if self.installer is not None else ([], [])
+        return {
+            "sandbox": sandbox_state(self.check_runner), "tests": offered, "not_offered": not_offered, "sends_output": SENDS_OUTPUT, "sends_packages": SENDS_PACKAGES,
+            "limits": {"max_checks": lc.MAX_CHECKS, "output_chars": lc.OUTPUT_TO_MODEL, "answer_chars": lc.ANSWER_MAX},
+        }
+
+    def _check_plan(self, checks: Any, root: Path) -> dict[str, Any] | None:
+        """What the person chose for checks, validated, as the row keeps it; `None` when they did not turn checks on. Every refusal is in words and makes no row: the consent (output goes to the
+        model, the proposed code runs unseen in the sandbox) is asked FIRST, then the test command, then whether the sandbox is ready, then what `check_request.request_for` decides for the
+        folder and the packages (the one place the manual check asks the same). The consent is kept in the record, so a row without it is damaged and never runs."""
+        if checks is None:
+            return None
+        if not isinstance(checks, dict):
+            raise BadRequest("The choice about checks was not understood.")
+        if self.check_runner is None or self.installer is None or self.work_root is None:
+            raise BadRequest("This server has no sandbox to check a change in, so checks cannot be turned on.")
+        if checks.get("confirm_test_output_sent") is not True:
+            raise BadRequest(CONFIRM_OUTPUT)
+        tests, folder, install, confirm = checks.get("tests", "none"), checks.get("folder", ""), checks.get("install", False), checks.get("confirm_packages_sent", False)
+        if not isinstance(tests, str) or tests not in TEST_CHOICES:
+            raise BadRequest(f"That is not one of the test commands the check knows: {', '.join(TEST_CHOICES)}.")
+        if not isinstance(folder, str):
+            raise BadRequest("The folder the tests start in must be text.")
+        if not isinstance(install, bool) or not isinstance(confirm, bool):
+            raise BadRequest("Whether to install the packages, and whether you confirm that their names are sent, must each be true or false.")
+        state = sandbox_state(self.check_runner)
+        if not state["available"]:
+            raise BadRequest(f"Checks need the sandbox, and it is not ready: {state['reason']}")
+        request = request_for(self.installer, root, tests, folder, install, confirm)
+        return {"tests": tests, **request, "output_confirmed": True}
+
+    def start(
+        self, plan_id: str, repo: str, *, max_model_tokens: int | None = None, confirm_contents_sent: bool = False, checks: dict[str, Any] | None = None, user: str = LOCAL_USER_ID,
+    ) -> dict[str, Any]:
+        """Make the run and hand it to the background. Every refusal is raised here, in the person's own request, and makes no row. `checks` is what the person chose about letting the model
+        check its own change: `{"tests", "folder", "install", "confirm_packages_sent", "confirm_test_output_sent"}`, or `None` (the run is what it always was)."""
+        if confirm_contents_sent is not True:
+            raise BadRequest("Confirm that the contents of the files the model reads will be sent to your model provider. Nothing is sent until you do.")
+        plan, _, approval = self.plans.run_source(plan_id, user=user)
+        found = self._given(plan, repo)
         budget = plan.token_plan.budget
         if max_model_tokens is None:
             cap = default_cap(budget)
@@ -173,6 +246,7 @@ class TaskRuns:
             cap = max_model_tokens
         else:
             raise BadRequest(f"The model-token limit must be a whole number of tokens between {MIN_MODEL_CAP:,} and {MAX_MODEL_CAP:,}.")
+        check_plan = self._check_plan(checks, found.folder)
         rid, stamp = uuid.uuid4().hex, _stamp()
         with _START, self.db.session() as s:
             going = s.execute(  # this person's own run of this plan: a second click gets that run, not another
@@ -185,7 +259,7 @@ class TaskRuns:
             s.add(TaskRun(
                 id=rid, created_at=stamp, updated_at=stamp, user_id=user, plan_id=plan_id, plan_fingerprint=approval["fingerprint"], tier=plan.tier.tier, task=plan.prompt,
                 repo_name=plan.repo, repo_ref=source_of(found), status="working", outcome="", rev=0, reading_budget=budget, max_model_tokens=cap, max_changed_lines=change_cap(plan.tier.tier), state=RunState().as_json(),
-                pause=None, error="", retryable=False,
+                pause=None, error="", retryable=False, check_plan=check_plan,
             ))
         self.runner.submit(self._execute, rid)
         return self.get(rid, user)
@@ -368,6 +442,16 @@ class TaskRuns:
             except ValueError:  # trying again cannot help
                 self._fail(rid, "The saved record of this run is damaged, so it cannot go on. Delete it and start a new run.", retryable=False)
                 return
+            try:
+                chosen = read_plan(row.check_plan)  # read back from the row every time: what was agreed, not what this process remembers
+            except ValueError as exc:  # a settings record that is not a usable plan is never read as "checks off" and never as consent nobody gave
+                self._fail(rid, str(exc), retryable=False)
+                return
+            if chosen is not None:
+                if self.check_runner is None or self.installer is None or self.work_root is None:
+                    self._fail(rid, "This run was started with checks, but this server has no sandbox to make them in.", retryable=False)
+                    return
+                setup = replace(setup, checker=make_checker(root, chosen, chosen["tests"], self.check_runner, self.installer, self.work_root, rid))
             provider = self.provider_for(row.user_id)  # whose spending this is: the person the run belongs to
             ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st), should_stop=lambda: self._stop_requested(rid))
             self._settle(rid, state, ending)

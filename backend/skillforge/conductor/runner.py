@@ -102,13 +102,15 @@ NOT_RUN = (
 
 
 def not_run_for(made: int) -> tuple[str, ...]:
-    """What did not run, true for THIS run: with no check made, the list above; once the model has asked for checks, the second line is replaced, because "No test was run" would be false."""
+    """What did not run, true for THIS run: with no check made, the list above; once a check was made, the second line is replaced, because "No test was run" may be false. The new line does not say
+    a test ran: a person may have chosen "Do not run tests", and then a check only tries the patch and compiles the changed files."""
     if made <= 0:
         return NOT_RUN
     s = "" if made == 1 else "s"
     return (
         NOT_RUN[0],
-        f"Tests ran only inside the {made} check{s} the model asked for, on a copy of the project, in the sandbox, and each check lists what did not run. No other test and no command was run.",
+        f"Nothing ran except inside the {made} check{s} the model asked for, on a copy of the project: each lists what ran and what did not, and a test ran only if a test command was chosen. "
+        "No other test and no command was run.",
         NOT_RUN[2],
         NOT_RUN[3],
     )

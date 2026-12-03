@@ -63,11 +63,11 @@ class Refused(Exception):
 class Action(BaseModel):
     """One step of the runner. Every field is required (the providers use strict schemas): a field the action does not use is an empty string or 0."""
 
-    action: Literal["read_file", "list_folder", "propose_edit", "replace_text", "ask", "finish"] = Field(
+    action: Literal["read_file", "list_folder", "propose_edit", "replace_text", "check_change", "ask", "finish"] = Field(
         description="read_file: show a file or some lines of it. list_folder: show the names in a folder. propose_edit: keep the WHOLE new text of one allowed file as a diff for the person (nothing is "
         "changed; for a small file or a new one). replace_text: change PART of one allowed file: old_text is the exact text to replace, which must occur exactly once in the file as it stands now "
-        "(including your earlier changes to it), and text is what to put there (an empty string deletes it); this works for a file of up to 400,000 characters. ask: pause and ask the person a question. "
-        "finish: end the run with a summary."
+        "(including your earlier changes to it), and text is what to put there (an empty string deletes it); this works for a file of up to 400,000 characters. check_change: only when the run says "
+        "checks are on; it uses no other field. ask: pause and ask the person a question. finish: end the run with a summary."
     )
     path: str = Field(description="For read_file, list_folder and propose_edit: a path inside the project folder, written relative to it, like src/app.py. Otherwise an empty string.")
     first_line: int = Field(description="For read_file: the first line to show, counting from 1; 0 means the start. Otherwise 0.")

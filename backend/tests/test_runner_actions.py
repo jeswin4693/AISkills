@@ -61,10 +61,11 @@ def test_the_runner_has_its_own_task_on_the_code_tier():
     assert Task.CONDUCT.value == "conduct" and TIER_OF[Task.CONDUCT] is Tier.CODE
 
 
-def test_the_action_has_six_kinds_and_every_field_is_required():
+def test_the_action_has_seven_kinds_and_every_field_is_required():
     schema = Action.model_json_schema()
+    # check_change (slice AW) takes no field of its own: the seven kinds share the same six required fields, and a kind that is not listed here cannot be asked for.
     assert set(schema["required"]) == {"action", "path", "first_line", "last_line", "old_text", "text"}
-    assert set(schema["properties"]["action"]["enum"]) == {"read_file", "list_folder", "propose_edit", "replace_text", "ask", "finish"}
+    assert set(schema["properties"]["action"]["enum"]) == {"read_file", "list_folder", "propose_edit", "replace_text", "check_change", "ask", "finish"}
 
 
 def test_only_an_action_that_tries_to_go_where_the_rules_forbid_is_a_policy_refusal(repo):

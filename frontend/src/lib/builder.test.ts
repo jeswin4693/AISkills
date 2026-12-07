@@ -288,6 +288,12 @@ describe("kinds that are composed and not described", () => {
     expect(conversationalKinds(undefined)).toEqual([]);
   });
 
+  it("never offers an MCP server to build: it is kept and checked in the library, not made", () => {
+    const server: KindInfo = { ...base, key: "mcp", label: "MCP server", definition_file: "server.py", install_targets: ["folder"], conversational: false };
+    expect(conversationalKinds([skill, agent, plugin, server]).map((k) => k.key)).toEqual(["skill", "agent"]);
+    expect(showKindPicker([skill, server])).toBe(false);
+  });
+
   it("shows the builder's picker only when there is a real choice between described kinds", () => {
     expect(showKindPicker([skill, plugin])).toBe(false); // a plugin is never an option there
     expect(showKindPicker([skill, agent, plugin])).toBe(true);

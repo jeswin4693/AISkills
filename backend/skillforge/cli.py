@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import re
-import subprocess
 import sys
 import time
 from dataclasses import asdict
@@ -30,8 +29,6 @@ from .ai import service_from_env
 from .ai.doctor import check_models, describe
 from .providers import LLMProvider, ProviderError
 from .sandbox import probe_sandbox
-from .sandbox.docker import _decode as _decode_engine_text
-from .sandbox.images import MCP_DOCKERFILE, MCP_IMAGE, MCP_NODE_DOCKERFILE, MCP_NODE_IMAGE, mcp_build_command
 from .suggest.facts import collect_facts
 from .suggest.pipeline import SuggestReport
 from .suggest.pipeline import suggest as run_suggest
@@ -805,31 +802,6 @@ def _run_sandbox_status(args: argparse.Namespace) -> int:
     return 0 if s.available else 1
 
 
-def _build_image(image: str, dockerfile: str, base: str) -> int:
-    s = probe_sandbox()
-    if not s.available:
-        print("UNAVAILABLE: " + s.reason)
-        print("The image is built with Docker, so a Linux container engine is needed first (docs/sandbox-wsl.md).")
-        return 1
-    print(f"Building {image} from {base} and the pinned SDK (one time, needs a network; this can take a minute)...")
-    done = subprocess.run(mcp_build_command(s, image), input=dockerfile.encode("utf-8"), capture_output=True, timeout=900)
-    shown = [ln for text in (done.stdout, done.stderr) for ln in _decode_engine_text(text).splitlines() if ln.strip()]
-    for line in shown[-8:]:
-        print(line)
-    print(f"{image} is ready." if done.returncode == 0 else f"The build failed (exit code {done.returncode}).")
-    return done.returncode
-
-
-def _run_sandbox_build_mcp(args: argparse.Namespace) -> int:
-    """Build the one image that Python MCP servers are tested in. Needs a network, once; testing a server never builds or pulls anything."""
-    return _build_image(MCP_IMAGE, MCP_DOCKERFILE, "python:3.13-slim")
-
-
-def _run_sandbox_build_mcp_node(args: argparse.Namespace) -> int:
-    """Build the one image that Node (TypeScript) MCP servers are tested in. Same rules as the Python one."""
-    return _build_image(MCP_NODE_IMAGE, MCP_NODE_DOCKERFILE, "node:24-slim")
-
-
 def _when(stamp: str) -> str:
     return stamp[:16].replace("T", " ")
 
@@ -1190,8 +1162,6 @@ def _parser() -> argparse.ArgumentParser:
     v.add_argument("--json", action="store_true", help="print machine-readable JSON")
 
     area.add_parser("sandbox-status", help="is a safe place to run skill scripts available on this machine?")
-    area.add_parser("sandbox-build-mcp", help="build, once, the image that generated Python MCP servers are tested in (needs Docker and a network)")
-    area.add_parser("sandbox-build-mcp-node", help="build, once, the image that generated Node (TypeScript) MCP servers are tested in (needs Docker and a network)")
     md = area.add_parser("models", help="which models are set up, which keys are unused; with --test, ask each model one tiny question")
     md.add_argument("--test", action="store_true", help="make one tiny call to each model (uses a little of your quota)")
     md.add_argument("--json", action="store_true")
@@ -1293,10 +1263,10 @@ def main(argv: list[str] | None = None) -> int:
         if stop.code == 2 and (sys.argv[1:] if argv is None else argv)[:1] == ["trace"]:
             raise SystemExit(1) from None  # for `trace`, 2 means "the chain has gaps": a mistake in how it was typed must not look like one (argparse has printed its usage and reason)
         raise
-    if args.area in ("suggest", "guide", "build", "render", "validate", "sandbox-status", "sandbox-build-mcp", "sandbox-build-mcp-node", "languages", "library", "serve", "plan", "trace", "eval", "canary", "models"):
+    if args.area in ("suggest", "guide", "build", "render", "validate", "sandbox-status", "languages", "library", "serve", "plan", "trace", "eval", "canary", "models"):
         handler = {
             "suggest": _run_suggest, "guide": _run_guide, "build": _run_build, "render": _run_render,
-            "validate": _run_validate, "sandbox-status": _run_sandbox_status, "sandbox-build-mcp": _run_sandbox_build_mcp, "sandbox-build-mcp-node": _run_sandbox_build_mcp_node, "languages": _run_languages,
+            "validate": _run_validate, "sandbox-status": _run_sandbox_status, "languages": _run_languages,
             "library": _run_library, "serve": _run_serve, "plan": _run_plan, "trace": _run_trace, "eval": _run_eval, "canary": _run_canary, "models": _run_models,
         }[args.area]
         try:

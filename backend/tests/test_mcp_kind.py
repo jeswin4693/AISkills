@@ -1,5 +1,7 @@
-"""The MCP server kind inside the app: a whole conversation over HTTP, its own library, export and import, and installing a
-folder. Offline: a mock model, a temp data folder; nothing generated is run."""
+"""The MCP server kind inside the app, library-only since slice AY: SkillForge reads and vets a server, it does not make one.
+
+Every server here is one somebody else wrote (`GOOD`): it is imported, checked by reading its code, kept in its own library, exported,
+installed as a folder copy and compared by the risk diff. Offline: a temp data folder; nothing is ever run."""
 
 from __future__ import annotations
 
@@ -7,10 +9,10 @@ import io
 import zipfile
 
 import pytest
-from test_builder import Env, make  # noqa: F401  (make is a pytest fixture)
-from test_mcp_build import WORDS, draft, extraction
+from fastapi.testclient import TestClient
 from test_mcp_validate import GOOD
 
+from skillforge.api import create_app
 from skillforge.kinds import KINDS, get_kind
 from skillforge.kinds.mcp import McpKind
 from skillforge.library import Conflict, Library, import_source, install_skill, read_zip_bytes, rescan
@@ -19,63 +21,46 @@ from skillforge.validate import DEFINITION_CHECKS
 NAME = "word-tools"
 
 
-def built_server(env: Env) -> str:
-    """Start, approve and finish a server build (the model says everything is answered in one round) and return the session id."""
-    started = env.start(WORDS, kind="mcp")
-    assert started["kind"] == "mcp" and started["status"] == "awaiting_approval"
-    assert env.post(started["id"], "approve").status_code == 200
-    return started["id"]
+def zip_of(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as z:
+        for path, text in files.items():
+            z.writestr(path, text)
+    return buffer.getvalue()
+
+
+def imported(tmp_path) -> tuple[Library, TestClient]:
+    """A library holding the one server, brought in through the real import route."""
+    library = Library(tmp_path / "library")
+    client = TestClient(create_app(library), base_url="http://localhost")
+    r = client.post("/api/library/import?kind=mcp", content=zip_of({f"{NAME}/server.py": GOOD}), headers={"Content-Type": "application/zip"})
+    assert r.status_code == 200 and not r.json()["refused"], r.text
+    return library, client
 
 
 def test_the_kind_is_registered_with_its_own_library_and_a_definition_check():
     kind = get_kind("mcp")
-    assert isinstance(kind, McpKind) and list(KINDS) == ["skill", "agent", "plugin", "mcp", "mcp-node"]
-    assert (kind.label, kind.library_dir, kind.definition_file, kind.install_targets, kind.conversational) == ("MCP server", "library-mcp", "server.py", ("folder",), True)
-    assert [s.key for s in kind.slots] == ["goal", "inputs", "outputs", "constraints", "acceptance_criteria", "failure_behavior"]
+    assert isinstance(kind, McpKind) and list(KINDS) == ["skill", "agent", "plugin", "mcp"]
+    assert (kind.label, kind.library_dir, kind.definition_file, kind.install_targets, kind.conversational) == ("MCP server", "library-mcp", "server.py", ("folder",), False)
+    assert kind.slots == ()
     assert set(KINDS) <= set(DEFINITION_CHECKS)
     assert kind.name_of({"server.py": GOOD.encode()}) == NAME and kind.name_of({}) is None
     with pytest.raises(ValueError, match="folder you choose"):
         kind.personal_dir()
 
 
-def test_the_kinds_route_lists_the_server_with_its_wording(make):
-    env = make([])
-    row = next(k for k in env.client.get("/api/kinds").json() if k["key"] == "mcp")
-    assert row["label"] == "MCP server" and row["definition_file"] == "server.py" and row["conversational"] is True
-    assert row["install_targets"] == ["folder"] and row["installs_as_file"] is False
-    assert [s["key"] for s in row["slots"]][0] == "goal" and "Claude" in row["slots"][0]["question"]
+def test_an_imported_server_lands_in_the_mcp_library_and_in_no_other(tmp_path):
+    library, client = imported(tmp_path)
+    assert library.for_kind("mcp").names() == [NAME]
+    assert library.names() == [] and library.for_kind("agent").names() == []
+    assert [row["name"] for row in client.get("/api/library", params={"kind": "mcp"}).json()] == [NAME]
+    assert client.get("/api/library").json() == []  # no kind means skills
 
 
-def test_a_whole_server_conversation_over_http_lands_in_the_mcp_library(make):
-    env = make([extraction(), draft()])
-    sid = built_server(env)
-    done = env.get(sid)
-    assert done["status"] == "done" and done["model_calls"] == 2 and done["error"] == ""
-    result = done["result"]
-    assert result["name"] == NAME and result["counts"]["failed"] == 0 and result["scripts"] == 0 and result["folder"] == NAME
-    assert result["status"] == "draft" and "Not run" in result["draft_reason"]  # nothing could run it here: honest, not "ok"
-    assert {"server.py", "README.md", "requirements.txt", "report.md", "tests/cases.json"} <= set(result["files"])
-    assert env.client.get(f"/api/builds/{sid}/files/server.py").json()["text"].count("@mcp.tool(") == 2
-
-    saved = env.post(sid, "save", accept_draft=True).json()
-    assert saved["created"] and saved["version"]["tag"] == "v1"
-    assert env.library.names() == [] and env.library.for_kind("agent").names() == []
-    assert env.library.for_kind("mcp").names() == [NAME]
-    assert [row["name"] for row in env.client.get("/api/library", params={"kind": "mcp"}).json()] == [NAME]
-
-
-def test_the_server_builder_asks_in_server_words_only_what_is_missing(make):
-    env = make([extraction(constraints=extraction().constraints.model_copy(update=dict(values=[], quote="")))])
-    started = env.start(WORDS, kind="mcp")
-    assert started["status"] == "awaiting_answers" and [q["slot"] for q in started["questions"]] == ["constraints"]
-    assert "network" in started["questions"][0]["text"]
-
-
-def test_exporting_a_server_and_importing_it_again_gives_identical_content(make, tmp_path):
-    env = make([extraction(), draft()])
-    env.post(built_server(env), "save", accept_draft=True)
-    servers = env.library.for_kind("mcp")
-    exported = env.client.get(f"/api/library/{NAME}/export", params={"kind": "mcp"})
+def test_exporting_a_server_and_importing_it_again_gives_identical_content(tmp_path):
+    library, client = imported(tmp_path)
+    servers = library.for_kind("mcp")
+    exported = client.get(f"/api/library/{NAME}/export", params={"kind": "mcp"})
     assert exported.status_code == 200
     elsewhere = Library(tmp_path / "elsewhere").for_kind("mcp")
     report = import_source(read_zip_bytes(exported.content, "x.zip"), elsewhere)
@@ -84,24 +69,15 @@ def test_exporting_a_server_and_importing_it_again_gives_identical_content(make,
     assert [scan.status for scan in rescan(servers)] == ["same"]
 
 
-def test_installing_a_server_copies_its_folder_and_never_replaces_one_without_force(make, tmp_path):
-    env = make([extraction(), draft()])
-    env.post(built_server(env), "save", accept_draft=True)
-    servers = env.library.for_kind("mcp")
+def test_installing_a_server_copies_its_folder_and_never_replaces_one_without_force(tmp_path):
+    library, _ = imported(tmp_path)
+    servers = library.for_kind("mcp")
     target = tmp_path / "servers"
     report = install_skill(servers, NAME, None, target)
-    assert [p.name for p in target.iterdir()] == [NAME] and (report.path / "server.py").is_file() and (report.path / "requirements.txt").is_file()
+    assert [p.name for p in target.iterdir()] == [NAME] and (report.path / "server.py").is_file()
     with pytest.raises(Conflict, match="already exists"):
         install_skill(servers, NAME, None, target)
     assert install_skill(servers, NAME, None, target, force=True).backup is not None
-
-
-def zip_of(files: dict[str, str]) -> bytes:
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as z:
-        for path, text in files.items():
-            z.writestr(path, text)
-    return buffer.getvalue()
 
 
 def test_a_server_from_outside_is_checked_before_it_is_kept(tmp_path):

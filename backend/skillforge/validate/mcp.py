@@ -533,57 +533,6 @@ def requirements_problems(files: Mapping[str, bytes]) -> tuple[list[str], list[s
     return risky, other
 
 
-# ---- the builder's allow-list -------------------------------------------------------------------------------------------
-# A blacklist can never be complete, so for a server the BUILDER writes the rule is the other way round: a tool body may import only
-# what is listed here. `os` is only for reading environment variables, `io` only for in-memory text and bytes, and `pathlib` only for
-# names (with `read_files` declared, for files). Nothing that can start a program, load code or reach another module is on the list.
-
-SAFE_MODULES = frozenset({
-    "json", "re", "math", "cmath", "datetime", "calendar", "zoneinfo", "time", "statistics", "decimal", "fractions", "random", "secrets", "uuid",
-    "hashlib", "hmac", "base64", "binascii", "zlib", "string", "textwrap", "difflib", "unicodedata", "html", "html.parser", "html.entities",
-    "urllib.parse", "collections", "collections.abc", "itertools", "functools", "operator", "heapq", "bisect", "copy", "dataclasses", "enum", "typing",
-    "abc", "numbers", "contextlib", "pprint", "array", "struct", "csv", "shlex", "ipaddress", "xml.etree.ElementTree", "email.utils", "mimetypes",
-    "fnmatch", "io", "os", "pathlib", "__future__",
-})
-NETWORK_MODULES_OK = frozenset({"urllib.request", "urllib.error", "urllib.response", "http.client", "http", "ssl"})
-FILE_MODULES_OK = frozenset({"glob"})
-HEADER_IMPORTS = frozenset({"mcp", "mcp.server", "mcp.server.mcpserver", "mcp.server.mcpserver.MCPServer", "mcp.types", "mcp.types.ToolAnnotations"})
-PURE_PATHS = ("pathlib.PurePath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath")
-IN_MEMORY_IO = ("io.StringIO", "io.BytesIO")
-BUILDER_BANNED_BUILTINS = frozenset({"print", "input", "getattr", "setattr", "delattr"})  # eval, exec, compile ... already fail everywhere
-
-
-def _prefixes(module: str) -> set[str]:
-    parts = module.split(".")
-    return {".".join(parts[:i]) for i in range(1, len(parts))}
-
-
-def allow_list_problems(facts: ServerFacts, *, network: bool, read_files: bool) -> list[str]:
-    """What a tool body written by the builder uses that is not on the allow-list ([] when it keeps to the list)."""
-    allowed = set(SAFE_MODULES)
-    if network:
-        allowed |= NETWORK_MODULES_OK
-    if read_files:
-        allowed |= FILE_MODULES_OK
-    parents = {p for module in allowed for p in _prefixes(module)}
-    problems: list[str] = []
-    for entry in sorted(facts.imported):
-        if entry in HEADER_IMPORTS or entry in allowed or entry in parents or any(entry.startswith(m + ".") for m in allowed):
-            continue
-        problems.append(f"imports '{entry}', which is not on the allow-list of safe standard-library modules")
-    for ref in sorted(facts.refs):
-        top = ref.split(".")[0]
-        if top == "os" and ref != "os" and ref not in ("os.environ", "os.getenv") and not ref.startswith(("os.environ.", "os.getenv.")):
-            problems.append(f"uses {ref}: os may only be used to read environment variables")
-        elif top == "io" and ref != "io" and not any(ref == m or ref.startswith(m + ".") for m in IN_MEMORY_IO):
-            problems.append(f"uses {ref}: io may only be used for in-memory text and bytes (StringIO, BytesIO)")
-        elif top == "pathlib" and ref != "pathlib" and not read_files and not any(ref == m or ref.startswith(m + ".") for m in PURE_PATHS):
-            problems.append(f"uses {ref}: without read_files, pathlib may only be used for names (PurePath)")
-        elif ref in BUILDER_BANNED_BUILTINS:
-            problems.append(f"uses {ref}(): " + ("print would write into the protocol stream the server talks over" if ref == "print" else "it cannot be followed by the checks"))
-    return problems[:12]
-
-
 def check_server_py(files: Mapping[str, bytes], folder: str | None) -> list[CheckResult]:
     facts, why = _parse(files)
     if facts is None:

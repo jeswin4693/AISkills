@@ -173,7 +173,7 @@ def test_a_partial_spec_whose_quote_is_not_in_the_words_is_not_trusted(make):
     assert again["status"] == "awaiting_answers" and [q["slot"] for q in again["questions"]] == ["constraints"]
 
 
-@pytest.mark.parametrize("kind", ["skill", "agent", "mcp", "mcp-node"])
+@pytest.mark.parametrize("kind", ["skill", "agent"])
 def test_every_conversational_kind_keeps_an_item(kind):
     r = get_kind(kind).understand(MockProvider([round_two_without_constraints()]), WORDS, 2, 3, previous=previous_with_constraints())
     assert r.spec.constraints == ["never edit files"] and any("kept from the previous round" in n for n in r.notes)

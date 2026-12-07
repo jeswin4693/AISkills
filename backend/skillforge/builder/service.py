@@ -286,7 +286,7 @@ class Builder:
         try:
             spec = get_kind(kind)
             if not spec.conversational:
-                raise BuildError(f"{spec.label}s are not built from a description: they are composed from what is already in the library.")
+                raise BuildError(spec.not_built_reason or f"{spec.label}s are not built from a description: they are composed from what is already in the library.")
             words = check_description(description)
         except (UnknownKind, BuildError) as exc:
             raise BadRequest(str(exc)) from exc

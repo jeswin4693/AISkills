@@ -204,10 +204,19 @@ def test_bad_seeds_are_refused_before_anything_starts(make, root, tmp_path):
         ({"repo": str(tmp_path / "nowhere"), "evidence_nodes": ["a.py"]}, "Not a directory"),
         ({"repo": str(root), "evidence_nodes": []}, "place"),
         ({"evidence_nodes": ["a.py"]}, "repo"),
-        ({"repo": str(root), "evidence_nodes": ["a.py"], "kind": "mcp"}, "skills and agents"),
+        ({"repo": str(root), "evidence_nodes": ["a.py"], "kind": "mcp"}, "does not make MCP servers"),
     ):
         r = env.client.post("/api/builds", json={"description": FULL, **body})
         assert r.status_code == 400 and why in r.json()["detail"], body
+
+
+def test_a_kind_that_cannot_cite_code_is_still_refused_by_the_seed_check_itself(root):
+    """The Builder now refuses a server before it looks at a seed, so the route no longer reaches this message: the check keeps it for a kind
+    that may one day be conversational and still cannot cite."""
+    from skillforge.builder.repository import check_seed
+
+    with pytest.raises(BadRequest, match="Only skills and agents can cite"):
+        check_seed("mcp", str(root), None, ["a.py"])
 
 
 def test_the_seed_is_bounded(make, root):

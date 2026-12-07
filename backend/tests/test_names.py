@@ -8,7 +8,6 @@ import json
 import pytest
 
 from skillforge.build.checks import SLUG as BUILD_SLUG
-from skillforge.build.mcp_pipeline import ENV_NAME, IDENT
 from skillforge.build.scriptfiles import CASE_SLUG, FIXTURE_PATH, SCRIPT_NAME
 from skillforge.kinds import get_kind
 from skillforge.sandbox.docker import IMAGE, NAME
@@ -49,7 +48,7 @@ def test_every_kind_refuses_a_newline_and_a_device_name_from_its_own_files():
 
 
 @pytest.mark.parametrize("pattern,text", [
-    (IDENT, "tool_name\n"), (ENV_NAME, "API_KEY\n"), (SCRIPT_NAME, "count_it\n"), (CASE_SLUG, "a-case\n"),
+    (SCRIPT_NAME, "count_it\n"), (CASE_SLUG, "a-case\n"),
     (FIXTURE_PATH, "dir/file.txt\n"), (NAME, "skillforge-abc\n"), (IMAGE, "python:3.13-slim\n"),
 ])
 def test_the_other_identifier_patterns_are_exact_too(pattern, text):

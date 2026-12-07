@@ -109,7 +109,7 @@ def test_another_person_cannot_reach_it_by_any_name_and_the_answer_is_the_same_a
 def test_every_kind_can_be_deleted_and_only_that_kind(world):
     w = world()
     owner = w.owner()
-    kinds = ["skill", "agent", "plugin", "mcp", "mcp-node"]
+    kinds = ["skill", "agent", "plugin", "mcp"]
     for kind in kinds:
         put(w.library.for_kind(kind), "foo")
     remaining = list(kinds)

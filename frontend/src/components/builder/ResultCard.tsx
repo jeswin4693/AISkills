@@ -16,22 +16,12 @@ import { Alert, Badge, Button, Card } from "../ui";
 function Traceability({ session }: { session: BuildSession }) {
   const tests = useAsync(async () => parseTests((await api.buildFile(session.id, "tests/cases.json")).text), `tests/${session.id}`);
   const trace = session.spec ? traceability(session.spec.acceptance_criteria, tests.data ?? []) : [];
-  const ran = session.kind === "mcp" || session.kind === "mcp-node"; // a server's cases are run over the MCP protocol in the sandbox, when there is one
   return (
     <section>
       <h3 className="font-semibold">What you asked for, and what covers it</h3>
       <p className="mt-0.5 text-sm text-muted">
-        Each way you said you would know it works, next to the test cases written for it.{" "}
-        {ran ? (
-          <>
-            The server&apos;s test cases are run over the MCP protocol <strong>inside the sandbox</strong>, and each one shows in the checks below as passed, failed or
-            not run. A case that did not run proves nothing.
-          </>
-        ) : (
-          <>
-            These test cases are <strong>data</strong>: nothing has run them against a real agent yet, so they describe what to check, not proof that it passes.
-          </>
-        )}
+        Each way you said you would know it works, next to the test cases written for it. These test cases are <strong>data</strong>: nothing has run them
+        against a real agent yet, so they describe what to check, not proof that it passes.
       </p>
       {tests.error ? (
         <p className="mt-2 text-sm text-muted">The test cases could not be read: {tests.error.message}</p>

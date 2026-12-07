@@ -8,7 +8,7 @@
 // The model is fake on purpose (e2e/mock_server.py): the run is deterministic and needs no key and no network. Everything
 // else is real. A run against a real model is a separate, manual check (see docs/ui.md).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1057,7 +1057,12 @@ try {
   // Slice AU (Task Conductor step C5, third part): the finished run's change can be CHECKED, on a throwaway copy, in a sandbox. The browser test's sandbox is scripted (mock_server.py, ScriptedChecks): nothing
   // is run in a container, but the copy, the patch test (a real `git apply --check`), the parsing of the test output, the verdict and the clean-up are the real code.
   const checkBox = () => page.getByRole("region", { name: "Check the change" });
-  const treeOf = () => fs.readdirSync(mapDir, { recursive: true }).map(String).sort();
+  const treeOf = () =>
+    fs
+      .readdirSync(mapDir, { recursive: true })
+      .map(String)
+      .filter((entry) => !/^\.git([\\/]|$)/.test(entry)) // slice AZ makes the project a git repository for its steps: that is not a file the steps added
+      .sort();
   const copiesLeft = () => {
     const dir = path.join(scratch, "data", "checks");
     return fs.existsSync(dir) ? fs.readdirSync(dir) : [];
@@ -1236,6 +1241,49 @@ try {
     await applyBox().getByText("That did not go through", { exact: true }).waitFor({ state: "detached" });
     assert.ok((await applyTick().isChecked()) && (await ackTick().isChecked()) && (await applyButton().isEnabled()), "the same change, read again: the ticks are still there");
   });
+  // Slice AZ (Task Conductor step C5, seventh part, docs/branch-commit.md): section 11 puts the applied change on a NEW git branch. Everything here is the real server running the real git on a real
+  // repository (the scratch project, made a repository for these steps and made a plain folder again after them); only the model and the sandbox are scripted.
+  const commitBox = () => page.getByRole("region", { name: "Put it on a new branch" });
+  const commitTick = () => commitBox().getByRole("checkbox", { name: "I have read this change and I want it put on a new branch." });
+  const commitAckTick = () => commitBox().getByRole("checkbox", { name: /^The last check found tests that fail with this change and did not fail without it\. I still want this change put on a new branch\.$/ });
+  const commitButton = () => commitBox().getByRole("button", { name: "Put it on a new branch", exact: true });
+  const subjectBox = () => commitBox().getByLabel("Subject line");
+  const commitReadAgain = () => commitBox().getByRole("button", { name: "Read it again", exact: true });
+  const commitApi = async (body, method = "POST") =>
+    fetch(`${API}/api/task-runs/${await finishedRunId()}/apply/commit`, { method, headers: { "Content-Type": "application/json" }, body: method === "GET" ? undefined : JSON.stringify(body) });
+  const git = (...args) => execFileSync("git", args, { cwd: mapDir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r?\n$/, "");
+  const branchesMade = () => git("branch", "--list", "skillforge/*").split("\n").map((line) => line.replace(/^[* ]+/, "")).filter(Boolean);
+  const commitPosts = []; // every request the page sends to make a commit: an interrupted one must never be repeated by the page itself
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/apply\/commit$/.test(r.url())) commitPosts.push(r.url());
+  });
+  const answerCommitWith = async (change) => {
+    await page.route("**/api/task-runs/*/apply/commit", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const real = await route.fetch();
+      const view = await real.json();
+      change(view);
+      await route.fulfill({ response: real, json: view });
+    });
+  };
+  const SUBJECT = "E2E: tax in the route";
+  // The project becomes a repository whose first commit holds exactly the files as they are now (the commit step wants the file's version in HEAD to be what the run read).
+  git("init", "-q");
+  git("config", "user.name", "E2E Person");
+  git("config", "user.email", "e2e@example.invalid");
+  git("config", "core.autocrlf", "false");
+  git("config", "commit.gpgsign", "false");
+  git("add", "-A");
+  git("commit", "-q", "-m", "the project before the run");
+  const headBefore = git("rev-parse", "HEAD");
+  const currentBranch = git("rev-parse", "--abbrev-ref", "HEAD");
+  await step("before anything is applied there is no section 11 and the server says why: nothing is offered to tick or press", async () => {
+    const view = await (await commitApi(undefined, "GET")).json();
+    assert.equal(view.allowed, false, "a change that was never applied cannot be put on a branch");
+    assert.ok(view.reasons.length > 0, "the server gives its reasons");
+    assert.equal(await commitBox().count(), 0, "section 11 is not drawn for a run that was never applied");
+    assert.deepEqual(branchesMade(), [], "no branch exists");
+  });
   await step("Apply writes exactly the proposed file and keeps the original aside: the record says when and how many files, the warning stays, Undo and Keep each wait for their own tick", async () => {
     await applyButton().click();
     await lastApply().getByText(/^Applied at \d{4}-\d{2}-\d{2} \d{2}:\d{2}, 1 file$/).waitFor({ timeout: 15000 });
@@ -1259,6 +1307,177 @@ try {
   });
   await step("section 10 with an applied change never makes the page scroll sideways at phone width", async () => {
     await noOverflow("section 10");
+  });
+  // Slice AZ, continued. The change is applied, and the newest check of this run is the one that found a failing test, so section 11 asks for the second tick too.
+  let appliedText = "";
+  let madeBranch = "";
+  await step("section 11 of an applied change shows the branch named by code, the subject, the author git would use and what the step does not do; the button waits for its ticks and the server wants them too", async () => {
+    await commitBox().getByRole("heading", { name: "11. Put it on a new branch" }).waitFor();
+    appliedText = fs.readFileSync(routesFile, "utf8");
+    const view = await (await commitApi(undefined, "GET")).json();
+    assert.match(view.branch, /^skillforge\/[0-9a-f]{8}-[0-9a-f]{8}$/, "the branch is named by code from two ids");
+    assert.equal(view.allowed, true, `a branch can be made (${view.reasons.join(" | ")})`);
+    madeBranch = view.branch;
+    await commitBox().getByText(view.branch, { exact: true }).waitFor();
+    assert.equal(await subjectBox().inputValue(), view.subject, "the subject the server proposes is offered");
+    await commitBox().getByText(/E2E Person <e2e@example\.invalid>/).waitFor();
+    const will = commitBox().getByRole("list", { name: "What this step does not do" });
+    assert.deepEqual(await will.getByRole("listitem").allInnerTexts(), [
+      "Nothing is pushed.",
+      "Your current branch, your staging area and your files are not changed.",
+      "Your project's hooks are not run and the commit is not signed.",
+      "Nothing is run or tested.",
+    ]);
+    const files = commitBox().getByRole("list", { name: "Files this commit holds" });
+    assert.equal(await files.getByRole("listitem").count(), 1, "one file is on the branch");
+    await files.getByText("api/routes.py", { exact: true }).waitFor();
+    await files.getByText(/^\+1\s+−1$/).waitFor();
+    await commitBox().getByLabel("What the last check found").getByText("Tests that passed now fail", { exact: true }).waitFor();
+    assert.ok((await commitBox().innerText()).includes("starts git to look at your repository"), "the page says that reading starts git");
+    assert.ok(!(await commitTick().isChecked()) && !(await commitAckTick().isChecked()), "both ticks start cleared");
+    assert.ok(await commitButton().isDisabled(), "the button waits for the tick");
+    await commitBox().getByText("Tick the box to confirm that this change is put on a new branch.").waitFor();
+    await commitTick().check();
+    assert.ok(await commitButton().isDisabled(), "the first tick alone is not enough: the last check found a problem");
+    await commitBox().getByText(/^Tick the second box: the last check found a problem/).waitFor();
+    await commitAckTick().check();
+    assert.ok(await commitButton().isEnabled(), "with both ticks the button can be pressed");
+    await commitAckTick().uncheck();
+    await commitTick().uncheck();
+    // the server asks for the same things: the page is not the only gate
+    const base = { digest: view.digest, confirm_commit: true, branch: view.branch, subject: SUBJECT };
+    assert.equal((await commitApi({ ...base, confirm_commit: "true" })).status, 422, "the word true is not a tick");
+    assert.equal((await commitApi({ ...base, digest: "0123456789abcdef" })).status, 409, "a fingerprint of another change is refused");
+    assert.equal((await commitApi({ ...base, branch: "skillforge/00000000-00000000" })).status, 409, "a branch the server did not name is refused");
+    assert.equal((await commitApi({ ...base, confirm_commit: false })).status, 400, "no confirmation, no commit");
+    const noSecond = await commitApi(base);
+    assert.equal(noSecond.status, 400, "the server wants the second confirmation too");
+    assert.match((await noSecond.json()).detail, /tests_regressed.*Nothing was done\./);
+    assert.equal((await commitApi({ ...base, acknowledge: "worse" })).status, 422, "only the three codes are accepted");
+    const lines = await commitApi({ ...base, acknowledge: "tests_regressed", subject: "two\nlines" });
+    assert.equal(lines.status, 400, "a subject with a line break is refused by the server");
+    assert.deepEqual(branchesMade(), [], "none of that made a branch");
+    assert.deepEqual(dataFolder("commits"), [], "and nothing was left in the server's work folder");
+    assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD did not move");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "section 11 must not show the folder's path");
+    await shot(page, "35r-commit-before");
+  });
+  await step("a subject that is empty, too long or holds an invisible character keeps the button off and says why; the browser itself drops a line break typed or pasted into the box", async () => {
+    await commitTick().check();
+    await commitAckTick().check();
+    for (const [text, words] of [
+      ["", "Write a subject for the commit."],
+      ["x".repeat(101), "The subject may be at most 100 characters (this one has 101)."],
+      ["ab\u200bc", "The subject may not hold a line break or a control or invisible character."],
+    ]) {
+      await subjectBox().fill(text);
+      assert.ok(await commitButton().isDisabled(), `the button is off for ${JSON.stringify(text.slice(0, 12))}`);
+      await commitBox().getByText(words, { exact: true }).first().waitFor();
+      assert.equal(await subjectBox().getAttribute("aria-invalid"), "true", "the box says it is invalid");
+    }
+    await subjectBox().evaluate((el) => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+      set.call(el, "two\nlines");
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    assert.ok(!(await subjectBox().inputValue()).includes("\n"), "a line break cannot get into the box");
+    await subjectBox().fill(SUBJECT);
+    assert.equal(await subjectBox().getAttribute("aria-invalid"), "false");
+    assert.ok(await commitButton().isEnabled(), "a good subject with both ticks can be sent");
+    assert.deepEqual(branchesMade(), [], "typing makes no branch");
+  });
+  await step("a commit the server refuses (the file was edited by hand since Apply wrote it) shows its words, keeps the ticks, touches nothing and makes no branch", async () => {
+    const edited = `${appliedText}# edited by hand\n`;
+    fs.writeFileSync(routesFile, edited);
+    await commitButton().click();
+    await commitBox().getByText("That did not go through", { exact: true }).waitFor();
+    await commitBox().getByRole("list", { name: "Why a branch cannot be made" }).getByText(/api\/routes\.py/).first().waitFor();
+    assert.ok((await commitTick().isChecked()) && (await commitAckTick().isChecked()), "a refusal keeps what the person ticked");
+    assert.equal(await subjectBox().inputValue(), SUBJECT, "and what they typed");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), edited, "the person's own edit was not touched");
+    assert.deepEqual(branchesMade(), [], "no branch was made");
+    assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD did not move");
+    assert.deepEqual(dataFolder("commits"), [], "nothing was left in the server's work folder");
+    fs.writeFileSync(routesFile, appliedText); // the edit is undone by hand; reading again drops the reasons and keeps the ticks
+    await commitReadAgain().click();
+    await commitBox().getByRole("list", { name: "Why a branch cannot be made" }).waitFor({ state: "detached" });
+    await commitBox().getByText("That did not go through", { exact: true }).waitFor({ state: "detached" });
+    assert.ok((await commitTick().isChecked()) && (await commitAckTick().isChecked()) && (await commitButton().isEnabled()), "the same change, read again: the ticks are still there");
+    await shot(page, "35s-commit-refused");
+  });
+  await step("Put it on a new branch makes one commit with exactly the applied file, and real git agrees that nothing else changed: HEAD, the staging area, the files and the stash", async () => {
+    const statusBefore = git("status", "--porcelain");
+    assert.ok(statusBefore.includes(" M api/routes.py"), "the applied change is an uncommitted edit");
+    await commitButton().click();
+    const became = commitBox().getByLabel("What became of the commit");
+    await became.getByText(new RegExp(`^Committed on the branch ${madeBranch.replace(/[/.]/g, "\\$&")} \\([0-9a-f]{12}\\) at \\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$`)).waitFor({ timeout: 30000 });
+    await became.getByText("Committed", { exact: true }).waitFor();
+    assert.deepEqual(branchesMade(), [madeBranch], "one branch, the one the page named");
+    assert.equal(git("log", "-1", "--format=%s", madeBranch), SUBJECT, "the subject is the one typed");
+    assert.equal(git("show", "--name-only", "--format=", madeBranch), "api/routes.py", "exactly the applied file is on the branch");
+    assert.equal(git("rev-parse", `${madeBranch}^`), headBefore, "the branch grows from the commit the person was on");
+    assert.equal(git("show", "-s", "--format=%an <%ae>", madeBranch), "E2E Person <e2e@example.invalid>", "the author is the person's own git identity");
+    assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD did not move");
+    assert.equal(git("rev-parse", "--abbrev-ref", "HEAD"), currentBranch, "the person is on the same branch");
+    assert.equal(git("status", "--porcelain"), statusBefore, "the staging area and the files are exactly as they were");
+    assert.equal(git("stash", "list"), "", "nothing was stashed");
+    assert.equal(fs.readFileSync(routesFile, "utf8"), appliedText, "the file is exactly what Apply wrote");
+    assert.deepEqual(dataFolder("commits"), [], "the server's work folder is empty again");
+    assert.ok(!fs.existsSync(path.join(mapDir, ".git", "index.lock")), "no lock was left behind");
+    const where = commitBox().getByLabel("Look at the new branch");
+    await where.getByText(`git log ${madeBranch}`, { exact: true }).waitFor();
+    await where.getByText(`git switch --merge ${madeBranch}`, { exact: true }).waitFor();
+    await where.getByText(`git switch ${madeBranch}`, { exact: true }).waitFor();
+    await where.getByText("Undo this change in section 10, then").waitFor();
+    assert.equal((await commitButton().count()) + (await commitBox().getByRole("checkbox").count()), 0, "nothing more to press or tick over a commit that was made");
+    await applyBox().getByText(`The branch ${madeBranch} stays after an undo. If you do not want it, remove it with git branch -D ${madeBranch}.`).waitFor();
+    await where.getByRole("button", { name: `Copy the command: git log ${madeBranch}` }).click();
+    await where.getByRole("status").filter({ hasText: /Copied\.|did not allow copying/ }).first().waitFor();
+    const said = await commitBox().innerText();
+    assert.ok(!/\b(safe|works?|correct|verified|approved|reviewed)\b/i.test(said.replace(/Your project's hooks are not run/, "")), "nothing here says the change works or is safe");
+    assert.ok(!said.includes(scratch), "no path is shown");
+    await shot(page, "35t-commit-done");
+  });
+  await step("section 11 with a made commit never makes the page scroll sideways at phone width", async () => {
+    await noOverflow("section 11");
+  });
+  await step("a change with a NEW file offers only the way that undoes first (git refuses --merge when a file is new); the other way comes back with the real answer", async () => {
+    await answerCommitWith((view) => {
+      view.files[0].new = true;
+    });
+    await commitReadAgain().click();
+    const where = commitBox().getByLabel("Look at the new branch");
+    await where.getByText(/^git switch --merge /).waitFor({ state: "detached" });
+    await where.getByText(`git switch ${madeBranch}`, { exact: true }).waitFor();
+    await page.unroute("**/api/task-runs/*/apply/commit");
+    await commitReadAgain().click();
+    await where.getByText(`git switch --merge ${madeBranch}`, { exact: true }).waitFor();
+  });
+  await step("an interrupted commit shows the server's words as characters, offers no command for a name that is not plain text, and the page never sends a second try by itself", async () => {
+    await answerCommitWith((view) => {
+      view.branch = "skillforge/<b>x</b>";
+      view.author = { name: "<i>n</i>", email: "<u>e</u>@x.test" };
+      view.files[0].path = "src/<s>x</s>.py";
+      view.commit = { state: "interrupted", branch: "skillforge/<b>x</b>", commit_id: "", committed_at: "", error: "<img src=x onerror=window.__pwned=1> the branch may exist" };
+    });
+    const posts = commitPosts.length;
+    await commitReadAgain().click();
+    await commitBox().getByText("<img src=x onerror=window.__pwned=1> the branch may exist").first().waitFor();
+    await commitBox().getByText("skillforge/<b>x</b>").first().waitFor();
+    await commitBox().getByText(/<i>n<\/i> <<u>e<\/u>@x\.test>/).waitFor();
+    await commitBox().getByText("src/<s>x</s>.py", { exact: true }).waitFor();
+    await commitBox().getByText("Interrupted", { exact: true }).waitFor();
+    assert.equal(await commitBox().locator("b, i, u, s, img").count(), 0, "no tag was made from any of it");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined, "and nothing in it ran");
+    assert.equal(await commitBox().locator("code").count(), 0, "a branch or file name that is not plain text is never offered as a command");
+    await commitBox().getByText("The branch name is not plain text, so no command is offered: use your own git tools.").waitFor();
+    assert.ok(await commitButton().isDisabled(), "the server's own words say to try again, and the page waits for new ticks to do it");
+    assert.ok(!(await commitTick().isChecked()), "the ticks are cleared: this is a different state");
+    assert.equal(commitPosts.length, posts, "the page sent no commit by itself");
+    await page.unroute("**/api/task-runs/*/apply/commit");
+    await commitReadAgain().click();
+    await commitBox().getByText("skillforge/<b>x</b>").first().waitFor({ state: "detached" }); // the real answer is back
+    await commitBox().getByText(/^Committed on the branch skillforge\//).waitFor();
   });
   await step("a run whose change is applied cannot be deleted, and a second apply is refused: the server says why in words and the folder is untouched", async () => {
     const applied = fs.readFileSync(routesFile, "utf8");
@@ -1286,6 +1505,11 @@ try {
     assert.equal(await undoButton().count() + (await keepChangeButton().count()), 0, "there is nothing left to undo or keep");
     await shot(page, "35p-apply-undone");
   });
+  await step("an undo leaves the branch where it is: real git still lists it, and section 11 still says it was committed", async () => {
+    assert.deepEqual(branchesMade(), [madeBranch], "the branch stays after an undo");
+    await commitBox().getByText(new RegExp(`^Committed on the branch ${madeBranch.replace(/[/.]/g, "\\$&")} `)).waitFor();
+    assert.equal(git("log", "-1", "--format=%s", madeBranch), SUBJECT, "and it still holds the commit");
+  });
   await step("applying again and choosing Keep gives up the way back: the note says so, the record says kept, the saved original is deleted, the change stays in the folder, and nothing more is offered", async () => {
     await applyTick().check();
     await ackTick().check();
@@ -1303,6 +1527,21 @@ try {
     assert.ok(!(await page.locator("main").innerText()).includes(scratch), "no path is shown");
     fs.writeFileSync(routesFile, routesBefore); // Keep gave up the way back on purpose, so the test puts the file back by hand: the steps that follow read the folder as it was
     await shot(page, "35q-apply-kept");
+  });
+  await step("a change that was kept cannot be put on a branch from here: section 11 shows no button and no tick, only the steps to do it by hand, and the server refuses a try", async () => {
+    const hand = commitBox().getByLabel("Doing the same by hand");
+    await hand.getByText("This change was kept, so no branch can be made from it here. To put it on a branch yourself:").waitFor();
+    const view = await (await commitApi(undefined, "GET")).json();
+    assert.notEqual(view.branch, madeBranch, "this apply has a branch name of its own");
+    for (const command of [`git switch -c ${view.branch}`, "git add -- api/routes.py", "git commit"]) await hand.getByText(command, { exact: true }).waitFor();
+    assert.equal((await commitButton().count()) + (await commitBox().getByRole("checkbox").count()), 0, "nothing to press or tick");
+    const late = await commitApi({ digest: view.digest || "0123456789abcdef", confirm_commit: true, branch: view.branch, subject: "Late try", acknowledge: "tests_regressed" });
+    assert.ok(late.status >= 400 && late.status < 500, `the server refuses a change that was kept (got ${late.status})`);
+    assert.deepEqual(branchesMade(), [madeBranch], "still only the first branch");
+    assert.ok(!(await page.locator("main").innerText()).includes(scratch), "no path is shown");
+    await shot(page, "35u-commit-kept");
+    // the steps that follow read the project as a plain folder, as they always did
+    fs.rmSync(path.join(mapDir, ".git"), { recursive: true, force: true });
   });
   // Intercepting the preview is the only way to show a run on a copy of a GitHub repository (its rule is pinned by the server's tests) and text that holds markup in every place the server fills in.
   const answerWith = async (change) => {

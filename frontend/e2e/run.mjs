@@ -1266,6 +1266,15 @@ try {
       await route.fulfill({ response: real, json: view });
     });
   };
+  // A step that fakes the preview takes the fake answer away even when it FAILS, so one failure cannot make the steps after it fail too (they would see the fake state).
+  const stepWithFakeAnswer = (title, body) =>
+    step(title, async () => {
+      try {
+        await body();
+      } finally {
+        await page.unroute("**/api/task-runs/*/apply/commit").catch(() => {});
+      }
+    });
   const SUBJECT = "E2E: tax in the route";
   // The project becomes a repository whose first commit holds exactly the files as they are now (the commit step wants the file's version in HEAD to be what the run read).
   git("init", "-q");
@@ -1441,7 +1450,7 @@ try {
   await step("section 11 with a made commit never makes the page scroll sideways at phone width", async () => {
     await noOverflow("section 11");
   });
-  await step("a change with a NEW file offers only the way that undoes first (git refuses --merge when a file is new); the other way comes back with the real answer", async () => {
+  await stepWithFakeAnswer("a change with a NEW file offers only the way that undoes first (git refuses --merge when a file is new); the other way comes back with the real answer", async () => {
     await answerCommitWith((view) => {
       view.files[0].new = true;
     });
@@ -1453,7 +1462,7 @@ try {
     await commitReadAgain().click();
     await where.getByText(`git switch --merge ${madeBranch}`, { exact: true }).waitFor();
   });
-  await step("an interrupted commit shows the server's words as characters, offers no command for a name that is not plain text, and the page never sends a second try by itself", async () => {
+  await stepWithFakeAnswer("an interrupted commit shows the server's words as characters, offers no command for a name that is not plain text, and the page never sends a second try by itself", async () => {
     await answerCommitWith((view) => {
       view.branch = "skillforge/<b>x</b>";
       view.author = { name: "<i>n</i>", email: "<u>e</u>@x.test" };

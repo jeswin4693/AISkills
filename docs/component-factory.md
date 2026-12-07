@@ -1,18 +1,18 @@
 # Component Factory: skills, agents, plugins and MCP servers from one app
 
 **Status: planned and approved by the project owner (2026-11-19). Built so far: the shared model service
-([ai-engine.md](ai-engine.md)), Phase 0 (the foundation), Phase 1 (the Agent Builder), Phase 2 (the Plugin Builder) and Phase 3 (the MCP Builder, Python), all 2026-11-20 (plans: [phase 0](superpowers/plans/2026-11-20-component-factory-phase-0.md), [phase 1](superpowers/plans/2026-11-20-agent-builder-phase-1.md), [phase 2](superpowers/plans/2026-11-20-plugin-builder-phase-2.md), [phase 3](superpowers/plans/2026-11-20-mcp-builder-phase-3.md); what each did and did not do is under "Phase 0/1/2/3: what was built" below, in [agent-builder.md](agent-builder.md), [plugin-builder.md](plugin-builder.md) and [mcp-builder.md](mcp-builder.md)). Phase 4a (MCP servers inside plugins, [plan](superpowers/plans/2026-11-23-plugin-mcp-phase-4a.md)) and Phase 4b (hooks from a catalogue, [plan](superpowers/plans/2026-11-23-plugin-hooks-phase-4b.md)) were built on 2026-11-23. Nothing else here is built.** Next: the TypeScript half of Phase 3, or whatever the roadmap names.
+([ai-engine.md](ai-engine.md)), Phase 0 (the foundation), Phase 1 (the Agent Builder), Phase 2 (the Plugin Builder) and Phase 3 (the MCP Builder, Python; removed again in slice AY), all 2026-11-20 (plans: [phase 0](superpowers/plans/2026-11-20-component-factory-phase-0.md), [phase 1](superpowers/plans/2026-11-20-agent-builder-phase-1.md), [phase 2](superpowers/plans/2026-11-20-plugin-builder-phase-2.md), [phase 3](superpowers/plans/2026-11-20-mcp-builder-phase-3.md); what each did and did not do is under "Phase 0/1/2/3: what was built" below, in [agent-builder.md](agent-builder.md), [plugin-builder.md](plugin-builder.md) and, for what is left of MCP, [mcp-servers.md](mcp-servers.md)). Phase 4a (MCP servers inside plugins, [plan](superpowers/plans/2026-11-23-plugin-mcp-phase-4a.md)) and Phase 4b (hooks from a catalogue, [plan](superpowers/plans/2026-11-23-plugin-hooks-phase-4b.md)) were built on 2026-11-23. Nothing else here is built.** **The MCP builders (Phases 3 and 3b) were removed on 2026-12-07 (slice AY, see below and [mcp-servers.md](mcp-servers.md)).** What is next is in the roadmap.
 
 ## What
 
-Grow SkillForge from a skill builder into four builders that share one app, one database, one library and one model service:
+Grow SkillForge from a skill builder into four kinds that share one app, one database, one library and one model service (three are built or composed here; MCP servers are only kept and checked, since slice AY):
 
 | Builder | Output | Model calls (typical) |
 |---|---|---|
 | Skill (exists) | `SKILL.md` and supporting files | 3 to 5 |
 | Agent | a Claude Code subagent file (`<name>.md`: front matter + system prompt) and its definition, spec, tests | 3 to 5 |
 | Plugin | an installable plugin: manifest, skills, agents, later hooks and MCP, plus a local marketplace entry | 0 (assembled from the library) |
-| MCP server | a Python or a Node (TypeScript) server project, tested over the MCP protocol in the sandbox | 4 to 7 |
+| MCP server | *not made any more (slice AY):* a server somebody else wrote is imported into the library and checked by reading it | 0 |
 
 Not rebuilt, not broken: every existing route, test and page keeps working (a new `kind` defaults to `skill`).
 
@@ -35,7 +35,7 @@ words -> extract -> CHECKLIST -> ask -> APPROVE -> design -> render -> CHECKS ->
 - **UI:** `/builder` gets a kind picker, sessions a kind badge, slot labels come from the server instead of `lib/builder.ts`; the
   Library gets tabs per kind; a plugin composer page picks components from the library and shows what the plugin can do on the machine.
 - **Models:** every call names its task (`skillforge.ai`). MCP tool bodies use the `code` tier; escalation and the tier benchmark
-  (A4) come before the MCP builder is trusted.
+  (A4) come before the MCP builder is trusted. (There is no MCP builder any more: slice AY.)
 
 ## Phases (highest value first)
 
@@ -44,7 +44,7 @@ words -> extract -> CHECKLIST -> ask -> APPROVE -> design -> render -> CHECKS ->
 | 0 | Foundation: kind registry, `SkillKind` adapter, migration 0003, `Library(kind)`, validator `kind`, API and UI picker; small skill improvements (`permissions` to `allowed-tools`, warn on unknown front-matter keys, run `eval` from the web pages) | M |
 | 1 | **Agent Builder** | M |
 | 2 | Plugin Builder v1 (skills and agents) | M |
-| 3 | MCP Builder: Python first (**built**), then TypeScript (**built**, 3b) | XL, then M |
+| 3 | MCP Builder: Python first (**built**), then TypeScript (**built**, 3b); **both removed in slice AY (2026-12-07)** | XL, then M |
 | 4 | Plugin v2: MCP, a hook catalogue, `userConfig`; risk diff for every kind. **4a (MCP servers and `userConfig` in a plugin, and the risk diff for them) and 4b (hooks from a catalogue) are built** | L, in slices |
 
 Sizes are guesses at this repo's pace (S 1 to 2 days, M 3 to 5, L 1 to 2 weeks, XL more), including tests, docs and a live check.
@@ -108,9 +108,9 @@ skills folder, the agents folder and the whole folder. **Not done, on purpose:**
 nested under `skills/` (Phase 4), a real `claude plugin marketplace add` and `install` (they change the person's Claude settings, so the person runs them), a
 LICENSE or icon, `--kind` on the command line.
 
-## Phase 3: what was built (2026-11-20)
+## Phase 3: what was built (2026-11-20), and removed (2026-12-07)
 
-The MCP Builder (Python), in [mcp-builder.md](mcp-builder.md). `McpKind` (`library-mcp`, definition file `server.py`, installs into a folder only, conversational): the model drafts
+**This was removed in slice AY** (the owner's decision, 2026-12-07; the library kind, the reader and a plugin that carries a server stay: [mcp-servers.md](mcp-servers.md); the old guide is `git show b40eb3d:docs/mcp-builder.md`). What it was: `McpKind` (`library-mcp`, definition file `server.py`, installs into a folder only, then conversational): the model drafts
 the tools, code assembles `server.py` around them (imports, signatures, docstrings, per-tool annotations, `mcp.run()`), pins `mcp==2.3.0`, writes the README with the exact
 `claude mcp add` command and carries the person's own words in; `validate/mcp.py` checks the file by reading it (what runs commands, builds code from text, loads native code or
 carries a key fails; network, writes, other packages, a computed environment name and a name that is never defined warn), `build/mcp_pipeline.py` adds the builder's stricter rules and
@@ -122,16 +122,16 @@ kind: the save message names what was built ("This MCP server is a DRAFT"), and 
 found and fixed two defects a mock model could not (missing imports, and a tool that returned simulated data). **Not done, on purpose:** TypeScript, HTTP transport, resources and prompts, OAuth,
 packages beyond the standard library, file writes and commands, `claude mcp add` run for you, a live Claude Code run, `eval` for servers, `--kind` on the command line, an MCP flow in the real browser.
 
-## Phase 3b: what was built (2026-11-23)
+## Phase 3b: what was built (2026-11-23), and removed (2026-12-07)
 
-The MCP Builder for Node (TypeScript), in [mcp-builder-node.md](mcp-builder-node.md), [plan](superpowers/plans/2026-11-23-mcp-node-phase-3b.md). `McpNodeKind` (`mcp-node`, "MCP server (Node)", `library-mcp-node`, definition file `server.ts`, installs into a folder only, conversational): a **separate kind**, so
+**The whole `mcp-node` kind was removed in slice AY** (2026-12-07; the old guide is `git show b40eb3d:docs/mcp-builder-node.md`), [plan](superpowers/plans/2026-11-23-mcp-node-phase-3b.md). What it was: `McpNodeKind` (`mcp-node`, "MCP server (Node)", `library-mcp-node`, definition file `server.ts`, installs into a folder only, conversational): a **separate kind**, so
 the plugin composer (which lists the `mcp` kind) cannot include one. The model drafts function bodies and a list of imports **as data**; code writes `server.ts` for the official TypeScript SDK v2 (`@modelcontextprotocol/server` 2.4.0, zod 4.6.7) with the zod schema, the handler,
 the per-tool annotations and the transport, plus a `package.json` (exact versions, no `scripts`, `"type": "module"`) and the pinned lockfile (`mcpnode/lock.template.json`, only the package name differs). `validate/mcp_node.py` reads any `server.ts` with tree-sitter (programs, code built from text, network, file writes,
 a key in pieces, env vars, install scripts, other code beside it, case aliases of `package.json`, other lockfiles); `build/mcp_node_pipeline.py` holds a body to allow-lists (names, properties, imports, provably-numeric indexes); `build/mcp_node_protocol.py` runs a fixed `.mjs` harness in the locked container from the image
 `skillforge-mcp-node:2.4.0` (`python -m skillforge sandbox-build-mcp-node`), with the server started as `node --permission`. The shared grader (`mcp_protocol.py`) now takes a `Flavour`; the Python behaviour is unchanged (136 protocol and security tests still pass). The risk diff reads a Node server's code and `package.json` (a new install script, dependency, `overrides` or a lockfile that is no longer the pinned one is riskier).
 
 **Checked against the real tools (2026-11-23):** the SDK names by a real install and run; `node server.ts` needs `"type": "module"`; Node's permission model refused a write, a program and an outside read in the real container; real Claude Code 2.1.325 accepted the README's `claude mcp add ... node --permission` command (isolated config folder) and listed the server as Connected, and a real
-session called its tool; two real builds with the configured model (a word-tools server: ok, 60 of 60 checks, 2 model calls; a weather tool with a key: an honest DRAFT, its network cases not run), the second of which showed a model defect no check could see (the tool hard-coded the test's city), now a warning. **Two independent reviews followed** (details in [mcp-builder-node.md](mcp-builder-node.md)): a Critical hole (destructuring reached `Function` and a build said ok) and a set of reader gaps (decoy declarations, shorthand properties, string and name spellings, default imports, imports of unread code, `.gyp`, a quadratic-time file) are fixed with tests that failed before, the generated file removes `constructor` from every function as a second line of defence,
+session called its tool; two real builds with the configured model (a word-tools server: ok, 60 of 60 checks, 2 model calls; a weather tool with a key: an honest DRAFT, its network cases not run), the second of which showed a model defect no check could see (the tool hard-coded the test's city), now a warning. **Two independent reviews followed** (details in the old guide, `git show b40eb3d:docs/mcp-builder-node.md`): a Critical hole (destructuring reached `Function` and a build said ok) and a set of reader gaps (decoy declarations, shorthand properties, string and name spellings, default imports, imports of unread code, `.gyp`, a quadratic-time file) are fixed with tests that failed before, the generated file removes `constructor` from every function as a second line of defence,
 and Node's permission model is described as a second line of defence with a known gap (`node:sqlite`), not a proof. 313 new tests; the full backend suite is 2,013 passed, 2 skipped. **Not done, on purpose:** Node servers inside plugins (a plugin cannot run `npm ci`), HTTP transport,
 resources and prompts, a TypeScript type check, the Node flow in a real browser.
 
@@ -202,7 +202,7 @@ in exec form (`command` + `args`, no shell), and are always flagged as riskier. 
 - **Least privilege by code.** An omitted `tools` field gives an agent every tool, so code always writes an explicit `tools` list,
   derived from the permission posture (Read/Grep/Glob = `read_files`, Edit/Write = `write_files`, Bash = `run_commands`,
   WebFetch/WebSearch = `network`). The model never chooses `permissionMode`; `bypassPermissions` only by an explicit choice, with a warning.
-- **Secrets never enter a session.** Input and output are scanned in code; the MCP builder accepts environment variable *names* only.
+- **Secrets never enter a session.** Input and output are scanned in code; the MCP builder (removed in slice AY) accepted environment variable *names* only.
 - **Installing is explicit.** Nothing writes a person's Claude settings, `.mcp.json` or plugin config without a shown diff, a backup and a yes.
 - **What a plugin can do is computed by code** (tools granted, hooks, MCP commands, scripts) and shown at approval and install.
 
@@ -228,8 +228,7 @@ Read from the official docs by a research agent on 2026-11-19, **not tested agai
 - **MCP:** `.mcp.json` has `mcpServers`; server names are letters, digits, hyphens and underscores. **The Python SDK is settled by a real install
   (2026-11-20):** the official `mcp` package is 2.3.0, `FastMCP` is gone in 2.x and the class is `MCPServer` (`from mcp.server.mcpserver import MCPServer`),
   tool annotations are `read_only_hint`, `destructive_hint`, `idempotent_hint`, `open_world_hint` and `title` (all default `None`), and a server started
-  through `stdio_client` does not inherit the caller's environment (details in [mcp-builder.md](mcp-builder.md)). **Still unconfirmed:** the TypeScript SDK's names
-  (`@modelcontextprotocol/sdk` or `@modelcontextprotocol/server`), the MCPB manifest version ("0.3" or "0.4") and the Streamable HTTP parameters.
+  through `stdio_client` does not inherit the caller's environment (details in [mcp-servers.md](mcp-servers.md)). **Still unconfirmed:** the MCPB manifest version ("0.3" or "0.4") and the Streamable HTTP parameters.
 
 ## Risks
 

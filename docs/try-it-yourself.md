@@ -87,12 +87,6 @@ interesting part is empty; the full plan is in Part 3.
 & $py -m skillforge models            # which models and keys are set up (no calls are made)
 ```
 
-### 6b. Build the sandbox image for MCP servers (once)
-```powershell
-& $py -m skillforge sandbox-build-mcp      # needs Docker and a network, once; prints "skillforge-mcp:2.3.0 is ready."
-```
-Without it an MCP server is still built, but it can never be marked "ok": its test cases need this image to run.
-
 ### 7. The automatic tests
 ```powershell
 & $py -m pytest -q                                                       # backend, offline (about 958; a few skip without Docker)
@@ -147,8 +141,28 @@ Scenario: "Bundle my word counter and my reviewer into one thing I can share."
    Adding it to Claude Code (`claude plugin marketplace add` then `claude plugin install`, both written in the plugin's README) changes
    your Claude settings, so it is your call; this guide did not run those two commands.
 
-### D. An MCP server (needs the model key, see Part 3)
-Not clicked through in a browser yet, so this is the first time anyone does. 1. Builder, pick **MCP server**, describe two tiny tools (for example: *word_count returns how many words a text has; reverse_words returns its words in reverse order; an empty text is refused*). 2. Answer only what it asks, approve. 3. On the result card look at the checks: with the sandbox image built, each test case shows as **passed** and the card says **ok**; without it the server shows **DRAFT: Not run ...**. 4. Open `server.py` in the file viewer and read it: two `@mcp.tool()` functions you could have written. 5. Keep it, then open it in the Library under **MCP servers**, and use **Install** into a folder. 6. The README in that folder has the `claude mcp add ...` command; this guide does not run it, because it changes your Claude settings.
+### D. An MCP server somebody else wrote (no model key needed)
+This app does not make MCP servers, but it reads one before you add it to Claude Code. Not clicked through in a browser yet, so this is the first time anyone does.
+1. Make a folder `word-tools` with one file, `server.py`, and zip the folder (`word-tools.zip`):
+
+   ```python
+   from mcp.server.mcpserver import MCPServer
+
+   mcp = MCPServer("word-tools")
+
+
+   @mcp.tool()
+   def shout(text: str) -> str:
+       """Return the text in capital letters."""
+       return text.upper()
+
+
+   if __name__ == "__main__":
+       mcp.run()
+   ```
+2. Library, **MCP servers** tab, import the `.zip`. Every check passes and it is kept as **v1**. Nothing was run: the checks only read the file.
+3. Make a copy of the zip's folder, add `import subprocess` and a `subprocess.run(["ls"])` line inside `shout`, zip it and import it. It is **refused**: it starts programs.
+4. Open the kept server in the Library, use **Install** into a folder, and read the risk diff after importing a changed version (a new network use or a new tool is called out).
 
 ## Part 3. Needs a model key (a handful of model calls)
 
@@ -158,7 +172,7 @@ Your `.env` already has Gemini (main) and Groq (backup). Each of these is a few 
 | What | How | You should see |
 |---|---|---|
 | **Skill builder, web** | Builder, pick **Skill**: "A skill that counts TODO and FIXME comments in a folder." | Questions only for what is missing; a requirement list where each line sits beside your own words; a build; checks, token cost estimate and test cases; save to the library. |
-| **MCP server builder, web** | Builder, pick **MCP server**: "Two tools: word_count returns how many words a text has, reverse_words returns its words in reverse order. An empty text is refused." | A `server.py` written by code around the tools, a README with the `claude mcp add` command, and each test case run in the sandbox (needs `sandbox-build-mcp` first). Try a request with a key in an environment variable: only the variable's *name* may appear, and a tool that needs the network makes the build a DRAFT. |
+| **MCP server, imported** | Library, **MCP servers** tab, import a `.zip` holding a `server.py` somebody else wrote (section D). | The checks that read its code (nothing is run): a server that starts programs, builds code from text or has a key written in it is **refused**; one that reaches the network or writes files is kept with a warning. The Builder has no "MCP server" choice: this app does not make servers (slice AY). |
 | **Agent builder, web** | Builder, pick **Agent**: "Review a pull request diff for hard-coded passwords and report the file and line. Never change files." | An `AGENT.md` with `tools: Read, Grep, Glob` only, and "Use proactively when the request involves ..." in the description. Then ask for "also run the project's tests": `Bash` should appear and be flagged for you to read. |
 | **Skill builder, terminal** | `& $py -m skillforge build "A skill that counts TODO and FIXME comments in a folder."` | The same conversation in the terminal, a folder and a report at the end. |
 | **Does the skill help?** | `& $py -m skillforge build "..." --eval`, or `& $py -m skillforge eval <the folder it printed>` | Test replies graded by code with and without the skill: helped, adds nothing, or worse. Text-only skills only. |
@@ -169,7 +183,7 @@ The web **Builder** history keeps past builds with a kind badge. A built skill o
 library, so you can send it through Part 2 as well.
 
 ## Not testable yet (say so, do not hunt for it)
-- Plugins that carry hooks or MCP servers (Phase 4), and the TypeScript half of the MCP builder.
+- Plugins that carry hooks or MCP servers (Phase 4).
 - The web pages for the graph, suggestions and Settings. Use the terminal commands in Part 1.
 - `eval` for agents, and a live-model run of the agent builder's own test cases.
 - The hosted version needs a Docker deploy: see [hosting.md](hosting.md). Local use is unchanged.

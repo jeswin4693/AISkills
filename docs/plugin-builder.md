@@ -63,7 +63,7 @@ planted beside a script would be imported instead of the standard module and cou
 
 ## MCP servers in a plugin (Phase 4a)
 
-A server from the MCP library ([mcp-builder.md](mcp-builder.md)) is shipped under `servers/<name>/` and started by a root `.mcp.json` in the one form the composer writes:
+A server from the MCP library ([mcp-servers.md](mcp-servers.md); one somebody else wrote and imported, since this app no longer makes servers) is shipped under `servers/<name>/` and started by a root `.mcp.json` in the one form the composer writes:
 
 ```json
 {"mcpServers": {"word-tools": {"command": "python", "args": ["${CLAUDE_PLUGIN_ROOT}/servers/word-tools/server.py"],

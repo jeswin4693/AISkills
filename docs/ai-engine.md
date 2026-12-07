@@ -220,7 +220,7 @@ The owner's setup: Gemini (`gemini-3.5-flash-lite`) as the main model, Groq (`op
   wins), "configured" in the status panel does not prove the key works, and `.env` sits in a OneDrive-synced folder (a real
   user environment variable would avoid that; it wins over the file).
 - **The tier benchmark (A4) is not built.** Which tasks need a stronger model than Flash-Lite is still a guess: it needs sample
-  requirements for the agent and MCP builders, and it spends quota, so it waits for them.
+  requirements for the agent builder, and it spends quota, so it waits for them.
 - **The cache stores model answers on disk** (under the per-user data folder, outside OneDrive). They come from what the
   person typed, so the folder is as private as the account.
 

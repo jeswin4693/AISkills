@@ -33,3 +33,16 @@
 
 - **No independent review:** this slice removes code and adds no new behaviour except one refusal; the checks are the full suites and the search above. Say so in the final message.
 - **The old Docker images stay on the owner's machine** (`skillforge-mcp:2.3.0`, `skillforge-mcp-node:*`) if they were ever built; removing them is `docker rmi` and is theirs to run (nothing here touches Docker).
+
+## As built (2026-12-07)
+
+All seven steps are done. Where the work differs from the plan above, and what the checks showed:
+
+- **`docs/mcp-builder.md` was moved, not deleted.** Five other pages (`library.md`, `validate.md`, `plugin-builder.md`, `ui.md`, `component-factory.md`) link to it for what a server's checks look at, and that part stays true. So it became [`docs/mcp-servers.md`](../../mcp-servers.md) (`git mv`, then rewritten for the reading side only) and every link was repointed; the Node guide was deleted. The two history sections in `component-factory.md` and rows R and U in the roadmap are kept and marked as removed, with `git show b40eb3d:docs/...` for the old text.
+- **More came out than the plan listed:** the builder's allow-list in `validate/mcp.py` (`SAFE_MODULES`, `allow_list_problems` and the constants only it used; 51 lines, no reader of it was left), the `never_start_a_container_by_accident` fixture in `conftest.py` (it patched a module that no longer exists), and the `_build_image` helper with the `subprocess` import in `cli.py`.
+- **`Kind.not_built_reason`** was added as planned. Because the Builder now refuses `mcp` before it looks at a seed, the route no longer reaches `check_seed`'s "Only skills and agents can cite" message, so that guard has its own direct test instead.
+- **`test_mcp_kind.py` was rebuilt** around imported servers (it used to drive the generator); its risk-diff tests are untouched.
+- **A claim was verified before it was written down:** an old session of kind `mcp-node` can still be read, and answering it ends it as `failed` with "'mcp-node' is not a kind this app builds" and no model call (`test_mcp_library_only.py`).
+- **Left in place on purpose:** `ServerFacts.imported` and `.refs` (plain facts the analyzer records; only the removed allow-list read them), and the old Docker images on any machine that built them (`docker rmi`, the owner's to run).
+
+**Numbers.** 53 files changed, 245 lines added and 5,876 removed. Backend 5,842 passed, 12 skipped (was 6,253: 427 tests were in the seven deleted files, 6 were removed from kept files, 22 were added: 6,253 − 427 − 6 + 22 = 5,842). Web 703 and a clean typecheck. Browser suite 182 of 182 on a rebuilt UI (it still covers a hand-written server going into a plugin). **10 deliberate breaks, all caught** (the kind becomes buildable, gets a slot back, loses its refusal wording, the Builder ignores the kind's own reason, a second server kind is registered, a module imports a removed one, a removed command comes back, the reader stops refusing a server that runs commands, the risk diff stops reading tools, an unknown kind falls back to a skill); one pattern in my script did not match at first and was fixed, not a surviving test. No independent review, as planned.

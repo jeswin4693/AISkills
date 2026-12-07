@@ -3,7 +3,7 @@
 An open-source platform that **understands repositories**, **suggests ideas** grounded in them, and **builds
 reusable AI skills** from plain-English requirements.
 
-Status: **Understand, Suggest, Build (with a test harness, `eval`), Safety (static checks and a sandbox), Scripts, the skill Library (versions, risk diff, rescan), the read-only Task Plan, a local API with a database, the web UI (Builder, Library, Plugins, Repository with a drawn architecture map, and Settings), one model service with backup models, the hosted version, and the foundation for more kinds of builder (the kind registry), the Agent Builder, the Plugin Builder and the MCP Builder (Python and Node) are built and tested. The main paths were run live with Gemini (Groq as a backup, the hosted image in Docker).** The behavioural canary scan is built too (slice AG, below), and so is **Sign in with Google with one library per person** for the hosted version (slice AH, below), with **each person's own model key and a daily allowance on the server's model** (slice AI, below) and **limits per person with an owner's People page** (slice AJ, below), and then **a completion batch** (slice AK, below): deleting and erasing, the behaviour scan on a web page, and four smaller things. Not built yet: Node servers inside plugins, a function-level graph, and any real host (the hosted version was run only in Docker on this machine).
+Status: **Understand, Suggest, Build (with a test harness, `eval`), Safety (static checks and a sandbox), Scripts, the skill Library (versions, risk diff, rescan), the read-only Task Plan, a local API with a database, the web UI (Builder, Library, Plugins, Repository with a drawn architecture map, and Settings), one model service with backup models, the hosted version, and the foundation for more kinds of builder (the kind registry), the Agent Builder and the Plugin Builder are built and tested (the MCP builders were built and then removed in slice AY: this app reads and checks MCP servers, it does not make them). The main paths were run live with Gemini (Groq as a backup, the hosted image in Docker).** The behavioural canary scan is built too (slice AG, below), and so is **Sign in with Google with one library per person** for the hosted version (slice AH, below), with **each person's own model key and a daily allowance on the server's model** (slice AI, below) and **limits per person with an owner's People page** (slice AJ, below), and then **a completion batch** (slice AK, below): deleting and erasing, the behaviour scan on a web page, and four smaller things. Not built yet: Node servers inside plugins, a function-level graph, and any real host (the hosted version was run only in Docker on this machine).
 See [docs/roadmap.md](docs/roadmap.md). To try every feature yourself, step by step, with sample files and a practice library that leaves
 your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
 
@@ -56,20 +56,7 @@ which cannot start (no Python on the PATH) **let the action through without tell
 **Two independent reviews** then found real holes (a file named `.MCP.JSON` or `server.py.` that Windows treats as another file, a module planted beside a hook script, force-push shapes the guard missed): they are fixed and tested, and the guards' remaining blind spots are listed in
 [docs/hook-catalogue.md](docs/hook-catalogue.md). A hook is a policy aid, not a security boundary. Not yet: an interactive-session check, macOS and Linux, and hook types other than commands.
 
-**Phase 3, the MCP Builder (Python), is built too** ([docs/mcp-builder.md](docs/mcp-builder.md)): pick **MCP server** in the Builder and describe a few tools in plain words. The model drafts the tools; **code**
-writes `server.py` around them (the imports, the signatures, the tool annotations, `mcp.run()`), pins the official `mcp` SDK, writes a README with the exact `claude mcp add` command, and checks it by reading it:
-anything that starts programs, builds code from text, loads native code or carries a key **fails**, and a key is only ever the *name* of an environment variable. Then the server is **started in the sandbox and
-called over the real MCP protocol**, and the build says "ok" only if it really ran and every test case matched; a server that never ran, or whose tool needs the network, is an honest DRAFT. Two real builds with the
-configured model found and fixed two defects (missing imports, and a tool that returned simulated data). **An independent review then found real gaps** (an encoding trick that hid code from the checks,
-code beside `server.py` that Python would import, alternate spellings of running a command, a forged sandbox verdict, and a tool name that could be written into the file as code); they are fixed and tested, and a server the
-builder writes may now import only an allow-list of safe standard-library modules. The checks are still a reading by syntax and **cannot prove a file safe**: read a server you did not build before you add it
-([docs/mcp-builder.md](docs/mcp-builder.md)). Not yet: HTTP and the MCP flow in a real browser.
-
-**The MCP builder also writes TypeScript servers** (Phase 3b, its own kind `mcp-node`, [docs/mcp-builder-node.md](docs/mcp-builder-node.md)): the same conversation, but code writes a `server.ts` for the official
-TypeScript SDK v2 (the model drafts function bodies and the imports *as data*, from an allow-list), a `package.json` with exact versions and no scripts, and the pinned lockfile. It is read with tree-sitter by a second
-reader (programs, code built from text, network, file writes, a key in pieces, install scripts, other code beside it), run **in the sandbox under Node's permission model** (`node --permission`, which a real run showed
-refuses file writes through `fs`, starting programs and reads outside the folder, with known gaps such as `node:sqlite`) and called over the real MCP protocol. The README it writes has a `claude mcp add` command that starts the server the same way;
-real Claude Code accepted that command and called a tool of the generated server. **Two independent reviews then attacked it** and found a Critical hole (destructuring reached `Function` and a build said "ok") and many reader gaps; they are fixed test-first, and the generated file now also removes `constructor` from every function as a second line of defence. It cannot be put in a plugin yet (a plugin cannot run `npm ci`).
+**MCP servers are read and checked here, not made** ([docs/mcp-servers.md](docs/mcp-servers.md)). Phases 3 and 3b were MCP *builders* (Python and Node); the owner dropped them on 2026-12-07 (slice AY): they made only small, text-only tool servers, and a tool that reaches the network could only ever be a DRAFT. **What stays:** the **MCP servers** tab in the Library, where you import a Python server somebody else wrote and it is checked by reading its code (anything that starts programs, builds code from text, loads native code or carries a key **fails**; network and file writes **warn**), kept as versions with a risk diff, exported and installed into a folder; and a plugin that carries a server from the library (Phase 4a). The checks are a reading by syntax and **cannot prove a file safe**: read a server you did not write before you add it. The old builders are in git (`git show b40eb3d:docs/mcp-builder.md`).
 
 **Skills can now cite code and be rechecked against it** (slice V, [docs/evidence.md](docs/evidence.md)): a skill carries an `evidence.json` listing the files and functions it names, with the facts the graph had
 (structure, resolved callers and callees, a file's symbols and importers, the commit and whether the tree had uncommitted changes). `library recheck NAME --repo PATH` later says, with names, what is **missing**, **moved** (one candidate, never applied for you),
@@ -79,7 +66,7 @@ named the renamed function, the new caller and the changed structure (and expose
 
 **What is next, in this order:**
 
-1. **Phase 3b, the MCP builder in TypeScript, is built.** What is left of it: Node servers inside plugins and the Streamable HTTP transport.
+1. **The MCP builders were removed (slice AY).** Node servers and the Streamable HTTP transport went with them; the library kind and plugins that carry a Python server stay.
 2. **Phase 4 is built** (4a: MCP servers in plugins; 4b: hooks from a catalogue). A larger catalogue, `SessionStart` context hooks and a managed Python environment are possible later, none planned.
 3. **All three differentiators are built:** the risk diff and rescan, code-level evidence with drift detection (slice V), and **the behavioural canary scan** (slice AG, below)
    ([docs/differentiators.md](docs/differentiators.md)).
@@ -193,11 +180,9 @@ anything beyond reading is flagged for you to read), the front matter, and that 
 the file word for word. What is not done: its test cases are not run against a model, and no live-model run of this builder has
 been made yet.
 
-## Build an MCP server
+## MCP servers (checked, not made)
 
-Pick **MCP server** in the web Builder (or `"kind": "mcp"` in the API) and describe a few tools. You get a folder with `server.py`, `requirements.txt`, `README.md` (with the command that adds it to Claude Code),
-`tests/cases.json` and a report. The test cases are run **inside the sandbox**, so build its image once: `python -m skillforge sandbox-build-mcp` (needs Docker and a network, once). Without it the server is built but marked
-DRAFT, never "ok" ([docs/mcp-builder.md](docs/mcp-builder.md)). The app never adds the server to Claude Code for you: that command changes your settings, so you run it.
+This app does not make MCP servers. To check one somebody else wrote, open the **Library**, choose the **MCP servers** tab and import a `.zip` of its folder (a `server.py`): the checks read the code and nothing is run, and it is kept as a version ([docs/mcp-servers.md](docs/mcp-servers.md)). The app never adds a server to Claude Code for you: that command changes your settings, so you run it.
 
 ## Compose a plugin
 
@@ -536,6 +521,16 @@ Until now the last step of a run was yours: download a `.patch` and run `git app
 - **Checked:** **117 deliberate breaks** of the rules: 105 caught first time, **11 weak tests strengthened**, 1 equivalent on Windows (file permission bits are not copied there) that was proven in a real Linux container; and one break in a real browser (the page drawing a file name as markup) caught by exactly the one step that guards it. Full suites: backend **6,253 passed, 12 skipped, 0 failed**, web **702** with a clean typecheck, browser **182 of 182**. **One independent review** by a fresh reviewer on the most capable model, who ran its own attacks against the real code with a real read-only file, a real open handle and a real junction: **no Critical, 3 Important** (the check after a write could overwrite a file you had just saved and then say nothing had changed; deleting a run could win a race against Apply and lose the record of the way back; a change that empties a file was refused with a false reason) and 11 Minor. The 3 Important and 2 Minor are fixed, each with a test that failed on the old code first; the other 9 Minor are listed in [the doc](docs/apply-change.md).
 - **Limits, plainly:** not a security boundary and not version control (Undo restores this apply's files once, if they are still as Apply left them); the window between the last look and each replace is short but not zero; a crash in the middle of a write can leave a hidden `.skillforge-apply-…tmp` file that Undo removes; no `fsync`; folder runs only (a run on a GitHub link, and the hosted version, have no Apply); Apply runs no test and makes no commit. **Making a git branch and a commit from this record is a later, separate step.**
 
+## MCP generation dropped (slice AY)
+
+The owner asked whether the app could "generate an MCP server for anything I ask in chat". It could not: the builders made only small, text-only Python or Node tool servers, and a tool that reaches the network could only ever be a DRAFT (the test box has no network). So on 2026-12-07 **generation was dropped and reading was kept** ([doc](docs/mcp-servers.md), [plan](docs/superpowers/plans/2026-12-07-drop-mcp-generation.md)).
+
+- **Gone:** both builders, the box that started a built server over the real MCP protocol, the two Docker images and their commands (`sandbox-build-mcp`, `sandbox-build-mcp-node`), the whole `mcp-node` kind, the Node part of the risk diff, and the "MCP server" choice on the Builder page. 53 files and 5,876 lines were removed; the last commit that still has them is `b40eb3d`.
+- **Kept:** the **MCP servers** tab in the Library (import a `.zip` of a Python server somebody else wrote, the checks that read its code, versions, a risk diff, export, install into a folder) and a plugin that carries a server from the library. The `mcp` kind is now library-only: the Builder refuses it in words before any model is asked.
+- **An old build of a removed kind** can still be read; when it is answered it ends as failed with "'mcp-node' is not a kind this app builds", asks no model, and keeps nothing.
+- **Checked:** backend **5,842 passed, 12 skipped** (6,253 before: 427 tests belonged to the deleted generator files, 6 more were removed from kept files and 22 added, which adds up exactly), web **703** with a clean typecheck, browser suite **182 of 182**, and **10 deliberate breaks** of the new rules, all caught. No independent review: the slice removes code and adds one refusal.
+- **Limits, plainly:** the old Docker images stay on a machine that built them until `docker rmi` is run; the reader is still a reading by syntax and cannot prove a server safe; a few facts the analyzer records (`imported`, `refs`) were only used by the removed allow-list and are left in place.
+
 ## Run the local API (the web UI talks to it)
 
 ```powershell
@@ -545,7 +540,7 @@ python -m skillforge serve        # http://127.0.0.1:8000/api/docs, this machine
 
 The same library, validate, sandbox and language features over HTTP, locked to localhost, plus the skill builder as a
 conversation you can poll: questions, answers, approval, then a background build ([docs/api.md](docs/api.md)).
-`GET /api/kinds` lists what the app builds (the skill, the agent, the plugin and the MCP server) with each kind's checklist, and the library
+`GET /api/kinds` lists what the app builds (the skill, the agent, the plugin and the MCP server, which is only kept and checked) with each kind's checklist, and the library
 routes take `?kind=`. A plugin is composed rather than described, so it has its own two routes: `POST /api/plugins/preview` and
 `POST /api/plugins`.
 Sessions are kept in a SQLite file ([docs/database.md](docs/database.md)); the plan for the web UI on top is in

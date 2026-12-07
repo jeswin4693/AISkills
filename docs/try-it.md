@@ -11,7 +11,7 @@ written down, and the outputs described are what those runs printed. Commands ar
 | B. Library, risk diff, safety checks | no | no | no |
 | C. Evidence and drift (a skill that cites code) | no | no | no |
 | D. Build a skill in the Builder | **yes** | no | a few calls |
-| E. Build an agent, an MCP server (Python, Node) | **yes** | **yes** (MCP) | a few calls each |
+| E. Build an agent | **yes** | no | a few calls |
 | F. The Repository page (ideas for a repository) | **yes** | no | about 2 calls, then a build |
 | G. Plugins page, install | no | no | no |
 | H. The Settings page (model and key) | no (the test button uses one tiny call) | no | only if you press Test my models |
@@ -205,18 +205,14 @@ Then progress messages, and the result: checks, **each acceptance criterion next
 - A request that is not a skill: `An agent that watches my inbox all day and answers emails for me.` The builder should refuse it as "an agent, not a skill" instead of building something wrong.
 - Leave out the rules and the success test in your first sentence and see that it asks for exactly those, nothing else.
 
-## E. Agents and MCP servers (the kind picker on the Builder page)
+## E. Agents (the kind picker on the Builder page)
 
-Pick the kind with the radio buttons above the text box.
+Pick the kind with the radio buttons above the text box. There are two: **Skill** and **Agent**. There is no MCP server choice, because this app does
+not make MCP servers; to check one somebody else wrote, import it on the **Library** page (the **MCP servers** tab).
 
 | Pick | Type | Expect |
 |---|---|---|
 | **Agent** | `A subagent that reviews a pull request diff for security problems and reports findings with file names and line numbers. It may only read files.` | an `AGENT.md` with a `tools` line that lists only read tools |
-| **MCP server** | `An MCP server with two tools: count_words, which counts the words in a text, and shout, which returns the text in capital letters. It needs no network and no keys.` | a `server.py`, and **"ok" only if the server really ran in the sandbox** and every test case matched (needs Docker) |
-| **MCP server (Node)** | the same sentence | a `server.ts`, a `package.json` with exact versions, run under `node --permission` in the sandbox |
-| **MCP server** (an honest DRAFT) | `An MCP server with one tool that returns the current weather for a city using a weather API key.` | a **DRAFT**: the tool needs the network, so its cases are "not run" and the build never says "ok" |
-
-The result page says, for each test case, whether it **ran in the sandbox**, failed, or did not run. A case that did not run proves nothing, and the page says so.
 
 ## F. The Repository page (ideas for a repository)
 
@@ -286,10 +282,10 @@ The real-browser run (58 behaviours, drives Edge against the real API with a scr
 |---|---|
 | "The API is not running" | start window 1 (`serve`) and press **Try again** |
 | "No AI model is set up yet" | put `LLM_PROVIDER`, `LLM_MODEL` and the key in the `.env` file in the repository root, then **Check again**; `models --test` shows what is configured |
-| Sandbox row says unavailable / MCP builds are DRAFTs | start Docker in WSL; `& $py -m skillforge sandbox-status` should say AVAILABLE; the MCP images are built once with `sandbox-build-mcp` and `sandbox-build-mcp-node` |
+| Sandbox row says unavailable | start Docker in WSL; `& $py -m skillforge sandbox-status` should say AVAILABLE (skill scripts, and the checks on a run's change, are run there) |
 | A page shows something old after you changed files | the `$env:SKILLFORGE_DATA_DIR` folder is what both windows read: use the same value in both |
 | Start over cleanly | stop both windows, delete `C:\temp\skillforge-try`, start again |
 
 ## What does not exist yet (so you do not look for it)
 
-a drawn graph (the Repository page shows numbers and lists); reading a GitHub link on the command line (the web page does it; clone first for the command line); a web page for the behaviour scan (it is a command, section I); Node MCP servers inside plugins; evidence for plugins and MCP servers; the hosted version on a real host (the image was built and run in Docker, not deployed); macOS and Linux (only Windows was used); an interactive Claude Code session using what you build (real Claude Code accepted the generated plugin and server commands in isolated runs).
+a drawn graph (the Repository page shows numbers and lists); reading a GitHub link on the command line (the web page does it; clone first for the command line); a web page for the behaviour scan (it is a command, section I); evidence for plugins and MCP servers; the hosted version on a real host (the image was built and run in Docker, not deployed); macOS and Linux (only Windows was used); an interactive Claude Code session using what you build (real Claude Code accepted the generated plugin and server commands in isolated runs).

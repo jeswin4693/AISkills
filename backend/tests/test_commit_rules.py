@@ -13,6 +13,7 @@ from test_apply_plan import plan, proposal, put
 from test_runner_actions import link_to
 
 from skillforge.conductor import apply as ap
+from skillforge.conductor import commit as commit_module
 from skillforge.conductor.commit import (
     BRANCH_PREFIX,
     SUBJECT_MAX,
@@ -116,6 +117,22 @@ def test_a_file_that_is_not_what_apply_wrote_is_never_staged(tmp_path):
     staged, problems = read_files(root, files, backup)
     assert [p.split("'")[1] for p in problems] == ["a.py"]
     assert [s.path for s in staged] == ["b.py"]  # the good file is still read, so the page can say what is wrong with the rest
+
+
+def test_a_file_that_changes_between_the_check_and_the_read_is_a_problem(tmp_path, monkeypatch):
+    root, backup, files = applied(tmp_path, ("a.py", "b.py"))
+    real = commit_module._state
+
+    def racing(where, f):
+        answer = real(where, f)  # the check sees exactly what Apply wrote ...
+        if f.path == "a.py":
+            (where / f.path).write_bytes(b"changed in that instant\n")  # ... and the file changes before it is read
+        return answer
+
+    monkeypatch.setattr(commit_module, "_state", racing)
+    staged, problems = read_files(root, files, backup)
+    assert [p.split("'")[1] for p in problems] == ["a.py"] and "changed while it was being read" in problems[0]
+    assert [s.path for s in staged] == ["b.py"]  # the other file is still read
 
 
 def test_a_link_in_a_files_path_is_a_problem(tmp_path):

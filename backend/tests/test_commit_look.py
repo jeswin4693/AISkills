@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo, snapshot
 
-from skillforge.conductor.commit import RepoLook, Staged, look_at_repository
-from skillforge.conductor.gitrun import Git, GitRefused
+from skillforge.conductor.commit import NOT_A_REPOSITORY, RepoLook, Staged, look_at_repository
+from skillforge.conductor.gitrun import Git, GitRefused, GitResult
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
 BRANCH = "skillforge/aaaaaaaa-bbbbbbbb"
@@ -291,3 +291,55 @@ def test_a_subfolder_of_a_repository(env):
     both = look(project, bad, env)
     assert named(both) == ["data.bin", "x.out"]
     assert "filter" in both.problems[0] and "ignore" in both.problems[1]
+
+
+# ---- where the folder is (the two answers that decide "a repository with a working folder") ---------------------------------------------------------
+
+
+@needs_git
+def test_a_git_folder_outside_its_work_tree_is_not_a_place_to_commit_from(env):
+    # A repository whose git folder lies OUTSIDE its work tree and names it with core.worktree: plain git, run from the git folder, says it is NOT inside the work tree and yet names a top level that
+    # works (seen with real git). A project folder that is the git folder must be refused, not treated as the top of the repository. In the product's own settings it is git itself that refuses it first
+    # (`safe.bareRepository=explicit`: "cannot use bare repository"); the next test pins our own check, which that refusal hides.
+    repo = repo_with(env)
+    gitdir = env / "gitdir"
+    shutil.move(str(repo / ".git"), str(gitdir))
+    (repo / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")  # the work folder now holds only a pointer to its git folder
+    git(gitdir, "config", "core.worktree", repo.as_posix())
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    assert look(repo, staged, env).problems == []  # the same repository, asked from its work folder, is fine
+    assert look(gitdir, staged, env).problems == [NOT_A_REPOSITORY]
+
+
+@needs_git
+def test_a_bare_answer_is_refused_even_if_git_also_called_the_folder_a_work_tree(env, monkeypatch):
+    # Real git never says both (seven layouts were tried: a bare repository, core.bare on a normal one, a gitfile, a linked work tree of a bare one, ...), so this pins the rule in the code itself:
+    # a bare repository has no working folder to commit from.
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    real = Git.run
+
+    def odd(self, sub, *args, **kw):
+        if sub == "rev-parse" and "--is-bare-repository" in args:
+            return GitResult(0, b"true\ntrue\n\n", "")
+        return real(self, sub, *args, **kw)
+
+    monkeypatch.setattr(Git, "run", odd)
+    assert look(repo, staged, env).problems == [NOT_A_REPOSITORY]
+
+
+@needs_git
+def test_an_answer_that_says_not_inside_a_work_tree_is_refused_even_if_git_can_name_a_top_level(env, monkeypatch):
+    # Under the product's settings real git refuses a git folder before this check is reached (see the test above), so real git cannot show this rule alone. It is pinned with a faked answer:
+    # "not bare, not inside a work tree" is refused, although every other question is answered by real git (the top level and the last commit are found).
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    real = Git.run
+
+    def odd(self, sub, *args, **kw):
+        if sub == "rev-parse" and "--is-bare-repository" in args:
+            return GitResult(0, b"false\nfalse\n\n", "")
+        return real(self, sub, *args, **kw)
+
+    monkeypatch.setattr(Git, "run", odd)
+    assert look(repo, staged, env).problems == [NOT_A_REPOSITORY]

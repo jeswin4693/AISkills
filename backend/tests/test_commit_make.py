@@ -16,8 +16,9 @@ from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, snap
 from test_commit_look import BRANCH, SETUP, added, edit, repo_with
 
 from skillforge.conductor import apply as ap
+from skillforge.conductor import commit as commit_module
 from skillforge.conductor.commit import CommitFailed, RepoLook, Staged, look_at_repository, make_commit, message_of
-from skillforge.conductor.gitrun import ALLOWED, Git, GitRefused
+from skillforge.conductor.gitrun import ALLOWED, Git, GitRefused, GitResult
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
 RUN, APPLY = "a" * 32, "b" * 32
@@ -383,3 +384,63 @@ def test_the_scratch_index_is_removed_and_the_persons_index_is_not_touched(env):
     assert not (env / "scratch" / "index").exists()  # removed when done
     assert not (repo / ".git" / "index.lock").exists()
     assert (repo / ".git" / "index").read_bytes() == before
+
+
+# ---- what git prints is checked, a failed call ends the commit, and the branch says where it came from -------------------------------------------------
+
+
+def test_an_object_id_must_have_the_shape_of_one():
+    sha1, sha256 = "a" * 40, "b" * 64
+    assert commit_module._object(GitResult(0, sha1.encode() + b"\n", ""), "x") == sha1
+    assert commit_module._object(GitResult(0, sha256.encode(), ""), "x") == sha256
+    for bad in (b"", b"\n", b"not an id\n", b"a" * 39, b"a" * 41, b"A" * 40, b"a" * 40 + b" extra", b"a" * 40 + b"\n" + b"b" * 40):
+        with pytest.raises(CommitFailed):
+            commit_module._object(GitResult(0, bad, ""), "make the commit")
+    with pytest.raises(CommitFailed):
+        commit_module._object(GitResult(1, sha1.encode(), ""), "make the commit")  # a failed call is a failure whatever it printed
+
+
+def test_a_failed_git_call_ends_the_commit_in_plain_words():
+    assert commit_module._ok(GitResult(0, b"", ""), "stage it") is None
+    with pytest.raises(CommitFailed, match="git could not stage it, so no branch was made") as seen:
+        commit_module._ok(GitResult(128, b"", "fatal: C:/secret/place"), "stage it")
+    assert "secret" not in str(seen.value)
+
+
+@needs_git
+def test_a_failed_staging_call_makes_no_branch(env, monkeypatch):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    assert found.problems == []
+    real = Git.run
+
+    def failing(self, sub, *args, **kw):
+        if sub == "update-index":
+            return GitResult(1, b"", "fatal: boom")
+        return real(self, sub, *args, **kw)
+
+    monkeypatch.setattr(Git, "run", failing)
+    with pytest.raises(CommitFailed, match="stage"):
+        make_commit(g, staged, found, message="Add it\n", branch=BRANCH)
+    assert git(repo, "branch", "--list", "skillforge/*") == ""
+
+
+@needs_git
+def test_a_scratch_index_left_by_a_call_that_died_does_not_stop_the_commit(env):
+    repo = repo_with(env)
+    scratch = env / "scratch"
+    scratch.mkdir()
+    (scratch / "index").write_bytes(b"left behind by a call that died")
+    (scratch / "index.lock").write_bytes(b"")  # a lock file git would refuse to go past
+    commit_id = commit(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}") == commit_id
+    assert git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", commit_id) == "src/util.py"
+
+
+@needs_git
+def test_the_branchs_own_history_says_where_it_came_from(env):
+    repo = repo_with(env)
+    commit(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    assert git(repo, "reflog", "show", "--format=%gs", BRANCH) == "SkillForge: branch made from an apply"

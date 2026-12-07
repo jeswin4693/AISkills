@@ -171,6 +171,77 @@ def test_a_hung_git_and_too_much_output_are_refused(tmp_path, monkeypatch):
         Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
 
 
+# ---- HOW git is started: a spy records every call's arguments, environment and keyword options ----------------------------------------------------
+# (the tests above prove what git DOES, or fake a whole `subprocess.run`; neither shows that a time limit, an English message or an override was actually ASKED for.)
+
+
+def spy_on_run(monkeypatch, answer=lambda argv: b""):
+    """Replace `subprocess.run` with a recorder that returns exit 0 and `answer(argv)` as output. Returns the list of `(argv, keyword options)` it saw."""
+    seen: list[tuple[list[str], dict]] = []
+
+    def record(argv, *a, **k):
+        seen.append((list(argv), k))
+        return subprocess.CompletedProcess(argv, 0, answer(argv), b"")
+
+    monkeypatch.setattr(subprocess, "run", record)
+    return seen
+
+
+def test_every_call_has_a_time_limit_and_one_without_input_never_reads_this_processs_input(tmp_path, monkeypatch):
+    seen = spy_on_run(monkeypatch)
+    g = Git(tmp_path, tmp_path / "scratch", exe="git")
+    g.run("rev-parse", "--show-toplevel")  # no input
+    g.run("hash-object", "--stdin", stdin=b"x\n")  # with input
+    g.config_value("user.name")  # a read of the person's own settings
+    assert any("input" in k for _, k in seen) and any("input" not in k for _, k in seen), "the test must see both kinds of call"
+    for argv, k in seen:
+        assert k.get("timeout") == gitrun.TIMEOUT_S, f"no time limit on: {argv[-3:]}"
+        if "input" in k:
+            assert k["input"] == b"x\n"
+        else:
+            assert k.get("stdin") is subprocess.DEVNULL, "a call without input must not read this process's own standard input"
+
+
+def test_every_call_carries_all_four_overrides_before_its_subcommand_and_asks_for_english(tmp_path, monkeypatch):
+    seen = spy_on_run(monkeypatch)
+    scratch = tmp_path / "scratch"
+    g = Git(tmp_path, scratch, exe="git")
+    for sub in ALLOWED:
+        g.run(sub, "--probe")
+    g.config_value("user.name")
+    assert len(seen) > len(ALLOWED), "the settings read and the config read are calls too"
+    for argv, k in seen:
+        settings = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"]
+        for override in (f"core.hooksPath={scratch / 'nohooks'}", "core.fsmonitor=false", "commit.gpgsign=false", "safe.bareRepository=explicit"):
+            assert override in settings, f"{override} is missing from {argv[-3:]}"
+        last_c = max(i for i, part in enumerate(argv) if part == "-c")
+        assert argv[last_c + 2] in {*ALLOWED, "config"}, "every -c pair comes BEFORE the sub-command, where git reads it"
+        assert k["env"]["LC_ALL"] == "C" and k["env"]["LANGUAGE"] == "C", "git's one refusal that is recognised is read from its English message"
+    assert (scratch / "nohooks").is_dir() and not any((scratch / "nohooks").iterdir()), "the hooks folder git is pointed at is empty"
+
+
+def test_a_failed_read_of_the_settings_is_a_refusal_in_words_not_an_empty_answer(tmp_path, monkeypatch):
+    def broken(argv, *a, **k):
+        return subprocess.CompletedProcess(argv, 128, b"", b"fatal: bad config line 3 in file C:/secret/place\n")
+
+    monkeypatch.setattr(subprocess, "run", broken)
+    with pytest.raises(GitRefused, match="could not read its settings") as seen:
+        Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")  # the stored-text settings are read first
+    assert "secret" not in str(seen.value) and "place" not in str(seen.value)
+    with pytest.raises(GitRefused, match="could not read its settings"):
+        Git(tmp_path, tmp_path / "scratch", exe="git").config_value("user.name")
+
+
+def test_only_the_five_stored_text_settings_are_ever_passed_on(tmp_path, monkeypatch):
+    # What git printed for the settings read: the five that decide stored text, and four more that must never be passed on (one starts a program, one switches off git's protection).
+    printed = b"core.autocrlf\ntrue\0core.eol\nlf\0core.safecrlf\nwarn\0core.excludesfile\n/x/ignore\0core.longpaths\ntrue\0core.fsmonitor\nevil\0core.hookspath\n/evil\0core.editor\nevil\0safe.directory\n*\0"
+    seen = spy_on_run(monkeypatch, answer=lambda argv: printed if "config" in argv else b"")
+    Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
+    argv = next(a for a, _ in reversed(seen) if "rev-parse" in a)
+    pairs = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][4:]  # after the four overrides every call carries
+    assert pairs == ["core.autocrlf=true", "core.eol=lf", "core.safecrlf=warn", "core.excludesFile=/x/ignore", "core.longpaths=true"]
+
+
 @needs_git
 def test_a_folder_that_looks_like_a_repository_starts_nothing(tmp_path, monkeypatch):
     isolate_git(monkeypatch, tmp_path)

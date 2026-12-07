@@ -182,6 +182,8 @@ class TaskChecks:
                 raise WrongState("A check of this run is already going. Wait for it to finish.")
             if s.execute(select(TaskApply.id).where(TaskApply.run_id == run.id, TaskApply.status == "applying")).first() is not None:
                 raise WrongState("This change is being applied right now. Wait for it to end, then check it.")  # a copy made while files are being replaced would be a mix of old and new
+            if s.execute(select(TaskApply.id).where(TaskApply.run_id == run.id, TaskApply.commit_state == "committing")).first() is not None:
+                raise WrongState("A commit of this change is being made right now. Wait for it to end, then check it.")
             s.add(TaskCheck(
                 id=cid, created_at=stamp, updated_at=stamp, user_id=run.user_id, run_id=run.id, status="working", outcome="", tests_choice=tests, result={"request": request}, error="",
                 proposals_digest=digest_of(proposals),  # which change this check is about: the apply step shows what the last check found about THESE proposals and nothing else

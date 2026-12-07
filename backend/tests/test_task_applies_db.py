@@ -64,7 +64,10 @@ def test_a_database_from_before_this_slice_upgrades_with_an_empty_task_applies_t
         assert "proposals_digest" not in {col["name"] for col in inspect(c).get_columns("task_checks")}
     db.migrate()
     with db.engine.connect() as c:
-        assert {col["name"] for col in inspect(c).get_columns("task_applies")} == {"id", "created_at", "updated_at", "user_id", "run_id", "status", "files", "dirs", "digest", "error"}
+        assert {col["name"] for col in inspect(c).get_columns("task_applies")} == {
+            "id", "created_at", "updated_at", "user_id", "run_id", "status", "files", "dirs", "digest", "error",
+            "commit_state", "commit_branch", "commit_id", "committed_at", "commit_error",  # added by 0018 (slice AZ): the upgrade runs every migration to the head
+        }
         assert "proposals_digest" in {col["name"] for col in inspect(c).get_columns("task_checks")}
         indexed = {tuple(i["column_names"]) for i in inspect(c).get_indexes("task_applies")}
         assert {("user_id",), ("run_id",), ("status",)} <= indexed

@@ -278,6 +278,13 @@ class TaskApply(Base):
     dirs: Mapped[list] = mapped_column(JSON, default=list)
     digest: Mapped[str] = mapped_column(String(16))
     error: Mapped[str] = mapped_column(Text, default="")
+    # A commit is a step AFTER an apply (slice AZ, docs/branch-commit.md), so it is recorded on the apply's own row. `commit_state`: "" (none made), `committing` (the branch is being made: nothing may undo,
+    # keep, delete or check this apply meanwhile), `committed`, or `interrupted` (the server stopped while it was being made: the branch may or may not exist). A commit never changes `status`.
+    commit_state: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    commit_branch: Mapped[str] = mapped_column(String(120), default="", server_default="")
+    commit_id: Mapped[str] = mapped_column(String(64), default="", server_default="")  # the whole commit id (SHA-1 or SHA-256); a page shows the first twelve characters
+    committed_at: Mapped[str] = mapped_column(String(32), default="", server_default="")
+    commit_error: Mapped[str] = mapped_column(Text, default="", server_default="")
 
 
 class ModelCall(Base):

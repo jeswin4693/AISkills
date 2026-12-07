@@ -52,16 +52,28 @@ def worst_outcome(outcomes: Iterable[str]) -> str:
     return next((o for o in _RANKED if o in present), "")
 
 
+COMMIT_BUSY = "A commit of this change is being made right now. Wait for it to end."
+
+
+def commit_view(row: TaskApply) -> dict[str, Any] | None:
+    """The commit made from an apply, as a page reads it: None when there is nothing to say (no commit was tried and none failed), else its state, the branch, the first twelve characters of the
+    commit's id (never the whole id), when it was made and its error in words. Never a path."""
+    if not row.commit_state and not row.commit_error:
+        return None
+    return {"state": row.commit_state or "", "branch": row.commit_branch or "", "commit_id": (row.commit_id or "")[:12], "committed_at": row.committed_at or "", "error": row.commit_error or ""}
+
+
 def apply_view(row: TaskApply) -> dict[str, Any]:
-    """An apply as a page reads it: its status, the files it holds (path, new, lines added and removed) and what to do next. Never a fingerprint and never a path of the folder. A record of files
-    that is damaged shows none rather than crashing a page."""
+    """An apply as a page reads it: its status, the files it holds (path, new, lines added and removed), its commit and what to do next. Never a fingerprint and never a path of the folder. A record
+    of files that is damaged shows none rather than crashing a page. While a commit is being made nothing can be undone or kept (the branch is being made from exactly these files)."""
     try:
         files = [{"path": f.path, "new": f.new, "added": f.added, "removed": f.removed} for f in files_from_records(row.files)]
     except ValueError:
         files = []
+    free = row.status in WAY_BACK and row.commit_state != "committing"
     return {
         "id": row.id, "status": row.status, "live": row.status in LIVE, "created_at": row.created_at, "updated_at": row.updated_at, "files": files, "error": row.error,
-        "can_undo": row.status in WAY_BACK, "can_keep": row.status in WAY_BACK,
+        "can_undo": free, "can_keep": free, "commit": commit_view(row),
     }
 
 
@@ -240,6 +252,8 @@ class TaskApplies:
             raise WrongState(f"There is nothing to {verb}: this run's change is not applied to your folder.")
         if row.status == "applying":
             raise WrongState("An apply of this change is writing right now. Wait for it to end.")
+        if row.commit_state == "committing":
+            raise WrongState(COMMIT_BUSY)  # the branch is being made from exactly these files: undoing or keeping now would change them or end the record under it
         return run, row
 
     def _folder(self, run: TaskRun) -> Path:

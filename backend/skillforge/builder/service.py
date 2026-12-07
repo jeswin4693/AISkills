@@ -22,7 +22,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from pydantic import ValidationError
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 
 from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
@@ -139,8 +139,11 @@ class Builder:
                 s.execute(select(func.count()).select_from(model).where(model.user_id == user_id, model.status == "working")).scalar_one()
                 for model in (BuildSession, EvalRun, SuggestRun, ScanRun, TaskRun, TaskCheck)
             )
-            # an apply is writing files while it is `applying` (the others hold a way back but do nothing): erasing now would remove the record while the write goes on
-            writing = s.execute(select(func.count()).select_from(TaskApply).where(TaskApply.user_id == user_id, TaskApply.status == "applying")).scalar_one()
+            # an apply is writing files while it is `applying`, and a commit is making a branch while its apply says `committing` (the others hold a way back but do nothing): erasing now would remove
+            # the record while the work goes on. One row is counted once, whichever of the two it is.
+            writing = s.execute(
+                select(func.count()).select_from(TaskApply).where(TaskApply.user_id == user_id, or_(TaskApply.status == "applying", TaskApply.commit_state == "committing"))
+            ).scalar_one()
             return working + writing
 
     def drop_runs_of(self, user_id: str, kind: str, name: str) -> int:

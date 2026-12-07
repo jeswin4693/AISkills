@@ -115,7 +115,14 @@ class Database:
                     error="The server stopped while this was writing. Some files may already be changed. Use Restore the originals.",
                 )
             )
-            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount + task_runs.rowcount + task_checks.rowcount + applies.rowcount
+            commits = s.execute(  # a commit that was being made: the branch may or may not exist now. The apply itself is untouched (its way back is intact), only the commit's own state changes, and the words name the branch without claiming either
+                update(TaskApply).where(TaskApply.commit_state == "committing").values(
+                    commit_state="interrupted", updated_at=stamp,
+                    commit_error="The server stopped while the branch '" + TaskApply.commit_branch + "' was being made. It may or may not exist: check with git branch. "
+                    "This change is still applied, and you can undo it or keep it.",
+                )
+            )
+            return len(jobs) + runs.rowcount + tests.rowcount + scans.rowcount + task_runs.rowcount + task_checks.rowcount + applies.rowcount + commits.rowcount
 
     def close(self) -> None:
         self.engine.dispose()

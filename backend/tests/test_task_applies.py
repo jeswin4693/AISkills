@@ -320,7 +320,8 @@ def test_an_apply_is_shown_without_a_hash_or_a_path(make, root):
     lab = checking(make, root)
     live_apply(lab, "applied", error="")
     shown = applies(lab).preview(lab.rid)["apply"]
-    assert set(shown) == {"id", "status", "live", "created_at", "updated_at", "files", "error", "can_undo", "can_keep"}
+    assert set(shown) == {"id", "status", "live", "created_at", "updated_at", "files", "error", "can_undo", "can_keep", "commit"}
+    assert shown["commit"] is None  # no commit was tried (slice AZ): there is nothing to say
     assert shown["files"] == [{"path": "src/util.py", "new": False, "added": 1, "removed": 1}]
     assert "a" * 64 not in json.dumps(shown) and "b" * 64 not in json.dumps(shown)  # the fingerprints stay in the row
 

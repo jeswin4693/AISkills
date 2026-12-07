@@ -13,13 +13,15 @@ This first half holds the parts that start no program: the branch's name, the co
 
 from __future__ import annotations
 
+import contextlib
+import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from .apply import PlannedFile, _state, _target, sha256_hex
-from .gitrun import Git, GitRefused
+from .gitrun import Git, GitRefused, GitResult
 
 BRANCH_PREFIX = "skillforge/"
 SUBJECT_MAX = 100  # characters; a longer line is cut off by most tools that show a history
@@ -327,3 +329,90 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
         modes[s.path] = entry[0] if entry is not None else "100644"
     if staged and equal == len(staged):
         problems.append("The repository's last commit already holds this change, so there is nothing to commit.")
+
+
+# ---- making the commit by hand ----------------------------------------------------------------------------------------------------------------
+
+REFLOG_MESSAGE = "SkillForge: branch made from an apply"  # fixed words: the branch's own history says where it came from
+_ID = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")  # a SHA-1 or a SHA-256 object id
+
+
+class CommitFailed(Exception):
+    """The commit was not made. The message is plain words (what git printed is never shown: it can hold a path). `started_ref` is True ONLY when the outcome of the call that creates the branch is
+    unknown (it timed out or died): a clean "no" from git means no branch was made and is False, and so is every failure before that call."""
+
+    def __init__(self, message: str, *, started_ref: bool = False) -> None:
+        super().__init__(message)
+        self.started_ref = started_ref
+
+
+def _ok(done: GitResult, what: str) -> None:
+    if done.code != 0:
+        raise CommitFailed(f"git could not {what}, so no branch was made.")
+
+
+def _object(done: GitResult, what: str) -> str:
+    """The one object id a successful call printed; anything else is a failure."""
+    out = done.out.decode("ascii", "replace").strip()
+    if done.code != 0 or not _ID.match(out):
+        raise CommitFailed(f"git could not {what}, so no branch was made.")
+    return out
+
+
+def make_commit(git: Git, staged: Sequence[Staged], look: RepoLook, *, message: str, branch: str) -> str:
+    """Make ONE commit holding exactly `staged` on a NEW branch, and return its id. It is built with git's plumbing in a scratch index kept in the server's own folder, never inside the
+    repository: the person's HEAD, index, working files, stash, config and other branches are not touched, and the branch is created only if it does not exist (the old value must be "nothing").
+    Only a clean look is committed. Every call after the first uses the commit id that was checked, not the word HEAD, so a HEAD that moves cannot change what the commit is built from."""
+    if look.problems or not look.head or look.author is None:
+        raise CommitFailed("The repository was not checked clean, so no commit was made.")
+    for s in staged:
+        if s.path not in look.blobs or s.path not in look.modes:
+            raise CommitFailed(f"'{s.path}' was not approved by the check of the repository, so no commit was made.")
+    try:
+        body = message.encode("utf-8")
+    except UnicodeEncodeError:
+        raise CommitFailed("The commit message holds a character that cannot be stored, so no commit was made.") from None
+    try:
+        return _build(git, staged, look, body, branch)
+    except GitRefused as exc:
+        raise CommitFailed(str(exc)) from None
+    finally:
+        for name in ("index", "index.lock"):
+            with contextlib.suppress(OSError):
+                (git.scratch / name).unlink()
+
+
+def _build(git: Git, staged: Sequence[Staged], look: RepoLook, message: bytes, branch: str) -> str:
+    where = git.run("rev-parse", "--show-toplevel", "HEAD^{commit}", "HEAD^{tree}")
+    lines = where.out.decode("utf-8", "replace").split("\n")
+    if where.code != 0 or len(lines) < 3:
+        raise CommitFailed("git could not read the repository, so no branch was made.")
+    top_path, head, head_tree = lines[0].strip(), lines[1].strip(), lines[2].strip()
+    if head != look.head:
+        raise CommitFailed("The repository's last commit changed after it was checked (HEAD moved), so nothing was written. Look again, then try once more.")
+    top = git.at(Path(top_path))
+    index = git.scratch / "index"
+    for name in ("index", "index.lock"):  # a leftover of a call that died
+        with contextlib.suppress(OSError):
+            (git.scratch / name).unlink()
+    scratch = top.with_index(index)
+    _ok(scratch.run("read-tree", head), "read the last commit")
+    for s in staged:
+        rel = look.prefix + s.path
+        blob = _object(scratch.run("hash-object", "-w", "--stdin", f"--path={rel}", stdin=s.after), f"store '{s.path}'")
+        if blob != look.blobs[s.path]:
+            raise CommitFailed(f"'{s.path}' was stored differently from how it was checked, so no branch was made.")
+        _ok(scratch.run("update-index", "--add", "--cacheinfo", f"{look.modes[s.path]},{blob},{rel}"), f"stage '{s.path}'")
+    tree = _object(scratch.run("write-tree"), "write the files' tree")
+    if tree == head_tree:
+        raise CommitFailed("This change makes no difference to the repository's last commit, so there is nothing to commit.")
+    commit = _object(top.run("commit-tree", tree, "-p", head, stdin=message, author=look.author), "make the commit")
+    try:
+        done = top.run("update-ref", "-m", REFLOG_MESSAGE, f"refs/heads/{branch}", commit, "0" * len(commit))
+    except GitRefused:
+        raise CommitFailed(
+            "git did not finish making the branch, so it is not known whether the branch exists. Check with git branch before trying again.", started_ref=True,
+        ) from None
+    if done.code != 0:
+        raise CommitFailed(f"git could not make the branch '{branch}' (a branch of that name, or one that clashes with it, may already exist), so none was made.")
+    return commit

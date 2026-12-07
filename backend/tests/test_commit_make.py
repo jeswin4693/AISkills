@@ -1,0 +1,385 @@
+"""Slice AZ, task 4: making the commit by hand (`conductor/commit.py::make_commit`, docs/branch-commit.md).
+
+The commit is built with git's plumbing in a scratch index and a new branch is pointed at it, so the person's index, HEAD, working files, stash, config and other branches are not touched. These
+tests run real git and check exactly that, next to what the commit DOES hold: only the files Apply wrote, stored the way `git add` would store them, with the parent that was looked at.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, snapshot
+from test_commit_look import BRANCH, SETUP, added, edit, repo_with
+
+from skillforge.conductor import apply as ap
+from skillforge.conductor.commit import CommitFailed, RepoLook, Staged, look_at_repository, make_commit, message_of
+from skillforge.conductor.gitrun import ALLOWED, Git, GitRefused
+
+needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+RUN, APPLY = "a" * 32, "b" * 32
+NEW_REFS = (".git/refs/heads/skillforge/",)  # the one thing a commit adds to the snapshot of a repository
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    return tmp_path
+
+
+def planned(staged: list[Staged]) -> list[ap.PlannedFile]:
+    return [ap.PlannedFile(s.path, s.new, s.original, s.after, "" if s.original is None else ap.sha256_hex(s.original), ap.sha256_hex(s.after), s.added, s.removed) for s in staged]
+
+
+def commit(folder: Path, staged: list[Staged], tmp_path: Path, *, branch: str = BRANCH) -> str:
+    """The real flow, as the service will run it: look, then make."""
+    g = Git(folder, tmp_path / "scratch")
+    found = look_at_repository(g, staged, branch)
+    assert found.problems == [], found.problems
+    return make_commit(g, staged, found, message=message_of("Add it", RUN, APPLY, planned(staged)), branch=branch)
+
+
+def objects(repo: Path) -> int:
+    return int(snapshot(repo)["objects"])
+
+
+# ---- what the commit holds -------------------------------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_the_commit_holds_exactly_the_files_and_nothing_else(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n", "b.py": b"b = 1\n", "c.py": b"c = 1\n"})
+    (repo / "c.py").write_bytes(b"c = 1\ndirty = 1\n")  # the person's own, unrelated, uncommitted edit
+    old = git(repo, "rev-parse", "HEAD")
+    staged = [edit(repo, "a.py", b"a = 2\n"), added(repo, "pkg/new.py", b"n = 1\nm = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    assert found.problems == []
+    message = message_of("Add it", RUN, APPLY, planned(staged))
+    commit_id = make_commit(g, staged, found, message=message, branch=BRANCH)
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}") == commit_id
+    assert git(repo, "diff-tree", "--no-commit-id", "--name-status", "-r", commit_id).splitlines() == ["M\ta.py", "A\tpkg/new.py"]
+    assert git(repo, "rev-parse", f"{commit_id}^") == old
+    assert git(repo, "rev-list", "--parents", "-n1", commit_id).split() == [commit_id, old]  # exactly one parent
+    assert git(repo, "cat-file", "commit", commit_id).split("\n\n", 1)[1] == message.rstrip("\n")
+    assert git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", commit_id) == "Pat <pat@example.com>|Pat <pat@example.com>"
+    assert git(repo, "show", f"{commit_id}:a.py") == "a = 2"
+    assert git(repo, "show", f"{commit_id}:c.py") == "c = 1"  # the person's dirty file is not in it
+
+
+@needs_git
+def test_the_persons_checkout_is_untouched(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n", "b.py": b"b = 1\n", "c.py": b"c = 1\n"})
+    (repo / "b.py").write_bytes(b"b = 1\nstaged = 1\n")
+    git(repo, "add", "b.py")  # a staged change to another file
+    (repo / "c.py").write_bytes(b"c = 1\ndirty = 1\n")  # and an unstaged one
+    git(repo, "stash", "list")
+    staged = [edit(repo, "a.py", b"a = 2\n"), added(repo, "new.py", b"n\n")]
+    before = snapshot(repo)
+    cached, branch_before = git(repo, "diff", "--cached", "--name-only"), git(repo, "branch", "--show-current")
+    commit(repo, staged, env)
+    after = snapshot(repo, ignore=NEW_REFS)
+    assert int(after.pop("objects")) > int(before.pop("objects"))  # the commit's objects were written
+    assert after == before  # HEAD, the index, the config, packed refs, every other ref and every working file
+    assert git(repo, "diff", "--cached", "--name-only") == cached == "b.py"
+    assert git(repo, "branch", "--show-current") == branch_before == "main"
+    assert git(repo, "stash", "list") == ""
+
+
+CONTENTS = {
+    "lf": (b"a\nb\n", b"a\nb\nc\n"),
+    "crlf": (b"a\r\nb\r\n", b"a\r\nb\r\nc\r\n"),
+    "mixed": (b"a\r\nb\nc\r\n", b"a\r\nb\nc\r\nd\n"),
+    "no final newline": (b"a\nb", b"a\nb\nc"),
+    "byte-order mark": (b"\xef\xbb\xbfa\r\nb\r\n", b"\xef\xbb\xbfa\r\nb\r\nc\r\n"),
+}
+
+
+@needs_git
+@pytest.mark.parametrize("scope", ["global", "repo"])
+@pytest.mark.parametrize("autocrlf", ["true", "false", "input"])
+@pytest.mark.parametrize("kind", list(CONTENTS))
+def test_stored_text_equals_git_add(env, kind, autocrlf, scope):
+    old, new = CONTENTS[kind]
+    files = {"f.txt": old, "g.txt": b"g\n"}
+    if scope == "global":  # the setting lives only in the person's own git file
+        (env / "home" / ".gitconfig").write_text(HOME_CONFIG.replace("autocrlf = false", f"autocrlf = {autocrlf}"), encoding="utf-8")
+        repo = repo_with(env, files)
+    else:  # and now only in the repository's own settings
+        repo = repo_with(env, files, config={"core.autocrlf": autocrlf})
+    staged = [edit(repo, "f.txt", new), added(repo, "n.txt", new)]
+    commit_id = commit(repo, staged, env)
+    copy = env / "copy"
+    shutil.copytree(repo, copy)
+    git(copy, "add", "-A")
+    for name in ("f.txt", "n.txt"):
+        assert git(repo, "rev-parse", f"{commit_id}:{name}") == git(copy, "rev-parse", f":{name}"), name
+
+
+@needs_git
+def test_modes(env):
+    repo = repo_with(env, {"run.sh": b"echo 1\n", "plain.txt": b"p\n"})
+    git(repo, "update-index", "--chmod=+x", "run.sh")
+    git(repo, *SETUP, "commit", "-q", "-m", "x")
+    commit_id = commit(repo, [edit(repo, "run.sh", b"echo 2\n"), edit(repo, "plain.txt", b"q\n"), added(repo, "new.sh", b"n\n")], env)
+    modes = {line.split("\t")[1]: line.split()[0] for line in git(repo, "ls-tree", commit_id).splitlines()}
+    assert modes == {"run.sh": "100755", "plain.txt": "100644", "new.sh": "100644"}
+
+
+@needs_git
+def test_the_bytes_committed_are_the_bytes_that_were_checked(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    staged = [edit(repo, "a.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    (repo / "a.py").write_bytes(b"a = 'changed on disk after the check'\n")
+    commit_id = make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert git(repo, "show", f"{commit_id}:a.py") == "a = 2"
+
+
+@needs_git
+def test_a_subfolder_project_and_odd_names_commit_correctly(env):
+    names = ["-n.txt", "a b.txt", "é.txt", "a,b.txt", "[x].txt", "#h.txt", "%41.txt", "a'b.txt", "--help.txt"]
+    repo = repo_with(env, {"top.txt": b"t\n", **{f"sub/{n}": b"1\n" for n in names}})
+    project = repo / "sub"
+    staged = [edit(project, n, b"2\n") for n in names] + [added(project, "-new.txt", b"n\n"), added(project, "deep/er/new.txt", b"n\n")]
+    commit_id = commit(project, staged, env)
+    listing = git(repo, "-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r", commit_id).splitlines()
+    assert sorted(listing) == sorted([f"sub/{n}" for n in names] + ["sub/-new.txt", "sub/deep/er/new.txt"])
+    assert git(repo, "show", f"{commit_id}:sub/a,b.txt") == "2"
+    assert git(repo, "show", f"{commit_id}:top.txt") == "t"
+
+
+@needs_git
+def test_a_subfolders_own_attributes_apply_to_its_files(env):
+    """`sub/.gitattributes` decides how `sub/a.txt` is stored. Asked from the project folder, git reads `--path=sub/a.txt` as `sub/sub/a.txt` (checked with real git: `--path` is relative to the folder
+    git runs in), so the rule must be ANCHORED (`/a.txt`, a loose `*.txt` would match at any depth and hide the mistake) to tell the two apart."""
+    repo = repo_with(env, {"sub/.gitattributes": b"/a.txt text\n/n.txt text\n", "sub/a.txt": b"a\nb\n"})
+    project = repo / "sub"
+    commit_id = commit(project, [edit(project, "a.txt", b"a\r\nb\r\nc\r\n"), added(project, "n.txt", b"x\r\ny\r\n")], env)
+    copy = env / "copy"
+    shutil.copytree(repo, copy)
+    git(copy, "add", "-A")
+    for name in ("a.txt", "n.txt"):
+        assert git(repo, "rev-parse", f"{commit_id}:sub/{name}") == git(copy, "rev-parse", f":sub/{name}"), name
+    assert git(repo, "cat-file", "blob", f"{commit_id}:sub/n.txt") == "x\ny"  # normalised to LF by the sub-folder's rule, so the blob is not the bytes on disk
+
+
+@needs_git
+def test_a_head_that_moves_during_the_commit_cannot_change_what_it_is_built_from(env, monkeypatch):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    real = Git.run
+
+    def run(self, sub, *a, **k):
+        if sub == "read-tree":  # the person commits something else just after the commit's parent was checked
+            (repo / "late.txt").write_bytes(b"late\n")
+            git(repo, "add", "late.txt")
+            git(repo, *SETUP, "commit", "-q", "-m", "late")
+        return real(self, sub, *a, **k)
+
+    monkeypatch.setattr(Git, "run", run)
+    commit_id = make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert git(repo, "rev-parse", f"{commit_id}^") == found.head  # built on the commit that was checked
+    assert git(repo, "ls-tree", "--name-only", commit_id).split() == ["README.md", "src"]  # and from its files: the late file is not in it
+
+
+@needs_git
+def test_a_detached_head_commits_on_the_detached_commit(env):
+    repo = repo_with(env)
+    git(repo, "checkout", "-q", "--detach")
+    detached = git(repo, "rev-parse", "HEAD")
+    commit_id = commit(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    assert git(repo, "rev-parse", f"{commit_id}^") == detached
+    assert git(repo, "rev-parse", "HEAD") == detached  # still where it was
+    assert git(repo, "symbolic-ref", "-q", "HEAD", check=False) == ""  # and still detached
+
+
+@needs_git
+def test_a_linked_work_tree_commits(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    wt = env / "wt"
+    git(repo, "worktree", "add", "-q", "-b", "other", str(wt))
+    main_before = snapshot(repo)
+    tree_head, tree_status = git(wt, "rev-parse", "HEAD"), git(wt, "status", "--porcelain=v1")
+    commit_id = commit(wt, [edit(wt, "a.py", b"a = 2\n")], env)
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}") == commit_id  # the branch is in the shared refs
+    assert git(repo, "rev-parse", f"{commit_id}^") == tree_head
+    after = snapshot(repo, ignore=NEW_REFS)
+    assert int(after.pop("objects")) > int(main_before.pop("objects")) and after == main_before  # the main work tree is untouched
+    assert git(wt, "rev-parse", "HEAD") == tree_head and git(wt, "branch", "--show-current") == "other"
+    assert git(wt, "status", "--porcelain=v1") != tree_status  # the edit is still there as the person's change
+
+
+@needs_git
+def test_a_path_over_259_characters_commits(env):
+    deep = "/".join(["d" * 30] * 9)  # nine folders of 30 characters: a path over 270
+    rel = f"{deep}/file.txt"
+    repo = env / "repo"
+    long = (lambda p: "\\\\?\\" + str(p).replace("/", "\\")) if os.name == "nt" else str
+    try:
+        repo.mkdir()
+        git(repo, "-c", "init.defaultBranch=main", "init", "-q")
+        git(repo, "config", "core.longpaths", "true")
+        os.makedirs(long(repo / deep))
+        Path(long(repo / rel)).write_bytes(b"1\n")
+        git(repo, "add", "-A")
+        git(repo, *SETUP, "commit", "-q", "-m", "first")
+    except (OSError, AssertionError):
+        pytest.skip("a path this long cannot be made here")
+    Path(long(repo / rel)).write_bytes(b"2\n")
+    commit_id = commit(repo, [Staged(rel, False, b"2\n", b"1\n", 1, 1)], env)
+    assert git(repo, "show", f"{commit_id}:{rel}") == "2"
+
+
+@needs_git
+def test_nothing_of_the_repository_starts(env):
+    repo = repo_with(env)
+    marker = env / "marker.txt"
+    marker.write_text("")
+    install_markers(repo, marker)
+    commit(repo, [edit(repo, "src/util.py", b"a = 2\n"), added(repo, "src/new.py", b"n\n")], env)
+    assert marker.read_text() == "", "a program of the repository was started"
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}")  # and the work really was done
+
+
+@needs_git
+def test_only_allowed_git_calls_are_started(env, monkeypatch):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n"), added(repo, "src/new.py", b"n\n")]
+    real, calls, indexes = subprocess.run, [], []
+
+    def record(argv, *a, **k):
+        calls.append(list(argv))
+        indexes.append(k["env"].get("GIT_INDEX_FILE"))
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    commit(repo, staged, env)
+    assert calls
+    assert {i for i in indexes if i} == {str(env / "scratch" / "index")}  # the only index git is ever pointed at is the scratch one, outside the repository
+    for argv in calls:
+        assert Path(argv[0]).stem.lower() == "git"
+        i = 1
+        while argv[i] in ("-C", "-c"):
+            i += 2
+        sub = argv[i]
+        assert sub in ALLOWED or (sub == "config" and argv[i + 1] in ("--get", "--get-regexp")), argv  # settings are only ever READ
+
+
+# ---- what it refuses and how it fails --------------------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_a_branch_that_exists_is_never_moved(env):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    assert found.problems == []
+    git(repo, "branch", BRANCH)  # made by somebody after the look
+    there = git(repo, "rev-parse", f"refs/heads/{BRANCH}")
+    with pytest.raises(CommitFailed) as seen:
+        make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert seen.value.started_ref is False  # a clean "no": no branch was made
+    assert git(repo, "rev-parse", f"refs/heads/{BRANCH}") == there
+
+
+@needs_git
+def test_head_moving_after_the_look_is_refused_and_nothing_is_written(env):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    git(repo, *SETUP, "commit", "-q", "--allow-empty", "-m", "the person committed in between")
+    count = objects(repo)
+    with pytest.raises(CommitFailed, match="changed") as seen:
+        make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert seen.value.started_ref is False
+    assert objects(repo) == count
+    assert git(repo, "branch", "--list", BRANCH) == ""
+
+
+@needs_git
+def test_a_look_with_problems_is_never_committed(env):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, "bad..name")
+    assert found.problems
+    count = objects(repo)
+    with pytest.raises(CommitFailed):
+        make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert objects(repo) == count and git(repo, "branch", "--list", BRANCH) == ""
+
+
+@needs_git
+def test_a_failure_before_update_ref_leaves_no_branch_and_a_timeout_at_it_is_unknown(env, monkeypatch):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    real = Git.run
+
+    def failing(at: str, why: str):
+        def run(self, sub, *a, **k):
+            if sub == at:
+                raise GitRefused(why)
+            return real(self, sub, *a, **k)
+
+        return run
+
+    monkeypatch.setattr(Git, "run", failing("commit-tree", "git did not answer in time, so nothing was done."))
+    with pytest.raises(CommitFailed) as before:
+        make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert before.value.started_ref is False
+    assert git(repo, "branch", "--list", BRANCH) == ""
+
+    monkeypatch.setattr(Git, "run", failing("update-ref", "git did not answer in time, so nothing was done."))
+    with pytest.raises(CommitFailed) as at:
+        make_commit(g, staged, found, message="x\n", branch=BRANCH)
+    assert at.value.started_ref is True  # the outcome of THIS call is not known
+    assert "nothing was done" not in str(at.value)  # so it must not claim that
+    assert "git branch" in str(at.value)
+
+
+@needs_git
+def test_a_change_that_makes_no_difference_is_not_committed(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    g = Git(repo, env / "scratch")
+    same = Staged("a.py", False, b"a = 1\n", b"a = 1\n", 0, 0)  # the file as it already is
+    found = look_at_repository(g, [Staged("a.py", False, b"a = 2\n", b"a = 1\n", 1, 1)], BRANCH)
+    hand_made = RepoLook([], found.head, "", found.author, {"a.py": git(repo, "rev-parse", "HEAD:a.py")}, {"a.py": "100644"})  # a look that approved it (the real one would refuse)
+    count = objects(repo)
+    with pytest.raises(CommitFailed, match="no difference"):
+        make_commit(g, [same], hand_made, message="x\n", branch=BRANCH)
+    assert git(repo, "branch", "--list", BRANCH) == "" and objects(repo) == count
+
+
+@needs_git
+def test_a_file_the_look_never_approved_and_bytes_it_did_not_check_are_refused(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n", "b.py": b"b = 1\n"})
+    g = Git(repo, env / "scratch")
+    checked = [edit(repo, "a.py", b"a = 2\n")]
+    found = look_at_repository(g, checked, BRANCH)
+    with pytest.raises(CommitFailed, match="b.py"):  # a second file the look knows nothing about
+        make_commit(g, checked + [added(repo, "b.py", b"x\n", write=False)], found, message="x\n", branch=BRANCH)
+    with pytest.raises(CommitFailed, match="differently"):  # the same file with other bytes than were checked
+        make_commit(g, [Staged("a.py", False, b"a = 3\n", b"a = 1\n", 1, 1)], found, message="x\n", branch=BRANCH)
+    assert git(repo, "branch", "--list", BRANCH) == ""  # no branch either way (the second refusal may have stored one loose blob before it noticed: harmless, nothing points at it)
+    assert git(repo, "log", "--oneline", "main").count("\n") == 0  # and main still has its one commit
+
+
+@needs_git
+def test_the_scratch_index_is_removed_and_the_persons_index_is_not_touched(env):
+    repo = repo_with(env)
+    before = (repo / ".git" / "index").read_bytes()
+    commit(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    assert not (env / "scratch" / "index").exists()  # removed when done
+    assert not (repo / ".git" / "index.lock").exists()
+    assert (repo / ".git" / "index").read_bytes() == before

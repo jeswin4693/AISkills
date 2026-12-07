@@ -11,6 +11,7 @@ import { useTaskRun } from "@/lib/useTaskRun";
 import { Alert, Button, Spinner } from "../ui";
 import { PlanApply } from "./PlanApply";
 import { PlanCheck } from "./PlanCheck";
+import { PlanCommit } from "./PlanCommit";
 import { RunChecksChoice } from "./RunChecks";
 import { RunView } from "./RunView";
 
@@ -35,6 +36,8 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
   const [startError, setStartError] = useState<string | null>(null);
   const [runId, setRunId] = useState<string | null>(null);
   const [checksChanged, setChecksChanged] = useState(0); // raised by section 9 when the run's checks change, so section 10 reads the change again
+  const [applyChanged, setApplyChanged] = useState(0); // raised by section 10 after an apply, an undo or a keep, so section 11 reads the change again
+  const [commitChanged, setCommitChanged] = useState(0); // raised by section 11 after a commit, so section 10 shows the branch it made
   const [earlier, setEarlier] = useState<TaskRunSummary[] | null>(null);
   const { run, error, adopt, stalled, check } = useTaskRun(runId);
   const checks = useRunChecks(planId, repo);
@@ -220,7 +223,8 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
         />
       )}
       {run && <PlanCheck key={`check:${run.id}`} run={run} onChanged={() => setChecksChanged((n) => n + 1)} />}
-      {run && <PlanApply key={`apply:${run.id}`} run={run} refresh={checksChanged} />}
+      {run && <PlanApply key={`apply:${run.id}`} run={run} refresh={checksChanged + commitChanged} onChanged={() => setApplyChanged((n) => n + 1)} />}
+      {run && <PlanCommit key={`commit:${run.id}`} run={run} refresh={checksChanged + applyChanged} onChanged={() => setCommitChanged((n) => n + 1)} />}
 
       {earlier && earlier.length > 0 && (
         <div>

@@ -105,6 +105,11 @@ export function byHandCommands(p: Pick<TaskCommitPreview, "files" | "branch">): 
   return [`git switch -c ${p.branch}`, `git add -- ${paths.join(" ")}`, "git commit"];
 }
 
+/** How to look at what the new branch holds. "" for a branch name that is not plain: a copied command must never hold text a shell would read as code. */
+export function logCommand(branch: string): string {
+  return isPlain(branch) ? `git log ${branch}` : "";
+}
+
 /** Shown in the Undo box when a commit exists: Undo puts the files back and leaves the branch, so it says how to remove the branch if it is not wanted. */
 export function undoBranchNote(c: TaskApplyCommit): string {
   if (!isPlain(c.branch)) return "The branch made from this change stays after an undo. Remove it yourself with git branch -D if you do not want it.";

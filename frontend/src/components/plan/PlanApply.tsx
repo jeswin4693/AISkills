@@ -5,6 +5,7 @@ import {
   ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply, statusLabel,
   undoButton, verdictShown,
 } from "@/lib/applyChange";
+import { undoBranchNote } from "@/lib/commitBranch";
 import { outcomeTone } from "@/lib/taskCheck";
 import type { TaskApply, TaskCheckOutcome, TaskRun } from "@/lib/types";
 import { useTaskApply } from "@/lib/useTaskApply";
@@ -25,13 +26,17 @@ const PROBLEM_TITLE: Record<string, string> = { failed: "The change was not writ
  * none of the project's code runs. Two ticks guard it: one for the write, and a second that names the problem when the last check of THIS change found one. Everything the server or the project
  * said is shown as plain text. Every rule (what may be pressed, what is sent, what is said) is a function in `lib/applyChange.ts`; this file only draws.
  */
-export function PlanApply({ run, refresh = 0 }: { run: TaskRun; refresh?: number }) {
+export function PlanApply({ run, refresh = 0, onChanged }: { run: TaskRun; refresh?: number; onChanged?: () => void }) {
   const eligible = run.proposed > 0 && (run.status === "done" || run.status === "stopped");
   const { preview, error, actionError, busy, apply, undo, keep, reload } = useTaskApply(eligible ? run.id : null, refresh);
   const [confirm, setConfirm] = useState(false); // every tick starts cleared
   const [ack, setAck] = useState(false);
   const [confirmUndo, setConfirmUndo] = useState(false);
   const [confirmKeep, setConfirmKeep] = useState(false);
+  // What section 11 shows depends on what this section did: an apply, an undo or a keep (a refusal changes nothing, so nothing is told).
+  const told = async (action: Promise<boolean>) => {
+    if (await action) onChanged?.();
+  };
 
   // A tick belongs to what the person saw when they gave it. When the change itself moved, the last check changed, or the apply went somewhere (written, undone, kept, failed), the page was redrawn from a
   // new read, so every tick goes back to cleared. A refusal that leaves all of that as it was keeps what was ticked.
@@ -177,7 +182,8 @@ export function PlanApply({ run, refresh = 0 }: { run: TaskRun; refresh?: number
               <span>{UNDO_CONFIRM}</span>
             </label>
             <p className="text-xs text-muted">It puts back exactly the files this apply wrote. If you edited one of them since, nothing is put back and it says so: your later edit is never overwritten.</p>
-            <Button busy={busy === "undo"} disabled={!canUndoNow(a, confirmUndo).ok || !idle} onClick={() => void undo(confirmUndo)}>
+            {a.commit !== null && a.commit.state !== "" && <p className="text-xs text-muted">{undoBranchNote(a.commit)}</p>}
+            <Button busy={busy === "undo"} disabled={!canUndoNow(a, confirmUndo).ok || !idle} onClick={() => void told(undo(confirmUndo))}>
               {undoButton(a.status)}
             </Button>
             {!canUndoNow(a, confirmUndo).ok && <p className="text-xs text-muted">{canUndoNow(a, confirmUndo).why}</p>}
@@ -192,7 +198,7 @@ export function PlanApply({ run, refresh = 0 }: { run: TaskRun; refresh?: number
               <input type="checkbox" className="mt-1 size-4" checked={confirmKeep} onChange={(e) => setConfirmKeep(e.target.checked)} />
               <span>{KEEP_CONFIRM}</span>
             </label>
-            <Button busy={busy === "keep"} disabled={!canKeepNow(a, confirmKeep).ok || !idle} onClick={() => void keep(confirmKeep)}>
+            <Button busy={busy === "keep"} disabled={!canKeepNow(a, confirmKeep).ok || !idle} onClick={() => void told(keep(confirmKeep))}>
               Keep this change
             </Button>
             {!canKeepNow(a, confirmKeep).ok && <p className="text-xs text-muted">{canKeepNow(a, confirmKeep).why}</p>}
@@ -225,7 +231,7 @@ export function PlanApply({ run, refresh = 0 }: { run: TaskRun; refresh?: number
                 </label>
               )}
               <div className="space-y-1.5">
-                <Button variant="primary" busy={busy === "apply"} disabled={!gate.ok || !idle} onClick={() => void apply(confirm, ack)}>
+                <Button variant="primary" busy={busy === "apply"} disabled={!gate.ok || !idle} onClick={() => void told(apply(confirm, ack))}>
                   Apply the change
                 </Button>
                 {!gate.ok && preview.reasons.length === 0 && <p className="text-xs text-muted">{gate.why}</p>}

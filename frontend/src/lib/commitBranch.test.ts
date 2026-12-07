@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, byHandCommands, canCommitNow, commitBody, commitLine, showCommit, subjectProblem, switchHelp, undoBranchNote,
+  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, byHandCommands, canCommitNow, commitBody, commitLine, logCommand, showCommit, subjectProblem, switchHelp, undoBranchNote,
 } from "./commitBranch";
 import type { TaskApplyCheck, TaskApplyCommit, TaskCommitPreview } from "./types";
 
@@ -183,6 +183,13 @@ describe("the same by hand, when the commit was refused or the change was kept",
   });
 });
 
+describe("looking at the new branch", () => {
+  it("is git log of the branch, and nothing for a name that is not plain", () => {
+    expect(logCommand(BRANCH)).toBe(`git log ${BRANCH}`);
+    for (const bad of ["a b", "-p", "x;y", "", "../x"]) expect(logCommand(bad), bad).toBe("");
+  });
+});
+
 describe("what is said about the branch after an Undo", () => {
   it("says the branch stays and how to remove it", () => {
     const note = undoBranchNote(made());
@@ -254,7 +261,7 @@ describe("no label claims the change works", () => {
       strings.push(canCommitNow(p, c, a, s).why);
     }
     for (const h of [...switchHelp(preview()), ...switchHelp(preview({ files: [{ path: "a.py", new: true, added: 1, removed: 0 }] }))]) strings.push(h.label, h.command);
-    strings.push(...byHandCommands(preview()));
+    strings.push(...byHandCommands(preview()), logCommand(BRANCH));
     for (const c of [made(), made({ state: "committing" }), made({ state: "interrupted", error: "x" }), made({ state: "", error: "git said no" })]) strings.push(commitLine(c), undoBranchNote(c));
     expect(strings.length).toBeGreaterThan(20);
     for (const s of strings) expect(s, s).not.toMatch(OVERCLAIM);

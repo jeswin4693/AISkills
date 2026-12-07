@@ -66,12 +66,13 @@ describe("the subject line", () => {
 
   it("asks for a subject when there is none or only spaces", () => {
     expect(subjectProblem("")).toMatch(/subject/i);
-    expect(subjectProblem("   \t ")).toMatch(/subject/i);
+    expect(subjectProblem("   \t ")).toBe("Write a subject for the commit."); // trimmed first: the tab is not "an invisible character" here, there is no subject at all
   });
 
   it("allows 100 characters and refuses 101, counting characters and not UTF-16 units", () => {
     expect(subjectProblem("x".repeat(100))).toBe("");
     expect(subjectProblem("x".repeat(101))).toMatch(/at most 100/);
+    expect(subjectProblem(` ${"x".repeat(100)} `)).toBe(""); // the spaces at the ends are trimmed before they are counted (102 with them, 100 without)
     expect(subjectProblem("😀".repeat(100))).toBe(""); // 100 characters, 200 units
     expect(subjectProblem("😀".repeat(101))).toMatch(/at most 100/);
   });
@@ -138,6 +139,13 @@ describe("what the commit sends", () => {
     expect(commitBody(bad, "x", true, false).acknowledge).toBe("");
     expect(commitBody(preview({ check: check() }), "x", true, true).acknowledge).toBe(""); // ticked but not needed
     expect(commitBody(preview(), "x", true, true).acknowledge).toBe(""); // no check at all
+  });
+
+  it("sends each of the three problems' codes as itself when the second box was ticked", () => {
+    for (const code of ACK_CODES) {
+      const bad = preview({ check: check({ outcome: code, needs_acknowledge: true }) });
+      expect(commitBody(bad, "x", true, true).acknowledge, code).toBe(code);
+    }
   });
 
   it("never sends a code the server does not know", () => {
@@ -219,6 +227,8 @@ describe("one line for a commit", () => {
 
   it("says an interrupted try may have made the branch, naming it", () => {
     const line = commitLine(made({ state: "interrupted", commit_id: "", committed_at: "", error: "It may exist." }));
+    expect(line).toMatch(/^Interrupted/);
+    expect(line).not.toMatch(/committed/i); // an interrupted try is never worded as a commit that was made
     expect(line).toMatch(/may exist/i);
     expect(line).toContain(BRANCH);
   });

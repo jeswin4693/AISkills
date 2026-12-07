@@ -4,7 +4,7 @@ import type {
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
-import type { TaskApply, TaskApplyBody, TaskApplyPreview, TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskRun, TaskRunCheckOptions, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
+import type { TaskApply, TaskApplyBody, TaskApplyPreview, TaskCheck, TaskCheckPreview, TaskCheckStartBody, TaskCommitBody, TaskCommitPreview, TaskRun, TaskRunCheckOptions, TaskRunPreview, TaskRunStart, TaskRunSummary } from "./types";
 import { SIGNED_OUT_EVENT } from "./auth";
 
 // "same-origin" (set when the hosted version is built) means the page and the API share one address, so calls are relative.
@@ -239,6 +239,11 @@ export const api = {
   undoTaskApply: (run: string, confirmUndo: boolean) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply/undo`, { confirm_undo: confirmUndo }),
   /** Keep the change and delete the saved originals: there is no undo after this. */
   keepTaskApply: (run: string, confirmKeep: boolean) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply/keep`, { confirm_keep: confirmKeep }),
+  // ---- putting the applied change on a new git branch (slice AZ): one commit of exactly the applied files, nothing pushed; the hosted version refuses both ----
+  /** What putting the applied change on a new branch would do, as of now: the branch and subject, who git would say made it, the files, a fingerprint and every reason it is refused. A read. */
+  taskCommitPreview: (run: string) => get<TaskCommitPreview>(`/api/task-runs/${encodeURIComponent(run)}/apply/commit`),
+  /** Make the branch and its one commit. 400 without the confirmation or with a bad subject, 409 when the change moved, is not allowed now, or a commit, apply or check is going. Returns the apply as it ended. */
+  commitTaskApply: (run: string, body: TaskCommitBody) => post<TaskApply>(`/api/task-runs/${encodeURIComponent(run)}/apply/commit`, body),
   startSuggest: (path: string, focus: string | undefined, withIdeas: boolean) =>
     post<SuggestRun>("/api/suggestions", { path, focus: focus || null, with_ideas: withIdeas }),
   suggestRun: (id: string) => get<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}`),

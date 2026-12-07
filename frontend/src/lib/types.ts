@@ -1868,6 +1868,8 @@ export interface TaskApply {
   error: string;
   can_undo: boolean;
   can_keep: boolean;
+  /** The branch and commit made from this apply (slice AZ), or null when none was tried and none failed. */
+  commit: TaskApplyCommit | null;
 }
 
 /** What the last check found about THESE proposals (a check of another change is never shown here). `needs_acknowledge` is true for a problem that needs the second tick. */
@@ -1900,5 +1902,52 @@ export interface TaskApplyPreview {
 export interface TaskApplyBody {
   digest: string;
   confirm_apply: boolean;
+  acknowledge: "" | TaskApplyAck;
+}
+
+// ---- putting an applied change on a new git branch (slice AZ, docs/branch-commit.md): one commit of exactly the applied files, nothing pushed ----
+
+/**
+ * How the commit of an apply stands. `committing` is only true while it is being made; `interrupted` means it is not known whether the branch exists (the server stopped, or git did not answer);
+ * `""` with an `error` means git said no and no branch was made. Fixed words from the server: never a path, and never what git printed.
+ */
+export interface TaskApplyCommit {
+  state: "" | "committing" | "committed" | "interrupted";
+  branch: string;
+  /** The first twelve characters of the commit's id. */
+  commit_id: string;
+  committed_at: string;
+  error: string;
+}
+
+/** What putting the applied change on a new branch would do, as of now. A read: nothing is written to the repository, no model is asked, and no path or git output is in it. */
+export interface TaskCommitPreview {
+  run_id: string;
+  allowed: boolean;
+  /** Every reason a branch cannot be made, in words. Empty when `allowed`. */
+  reasons: string[];
+  /** Named by code from two ids; the person cannot change it. */
+  branch: string;
+  /** The first line of the commit message: the only words a person writes. */
+  subject: string;
+  /** Who git would say made the commit (its own settings), or null when not known yet. */
+  author: { name: string; email: string } | null;
+  files: TaskApplyFile[];
+  /** A fingerprint of exactly this change: the commit sends it back, and a change that moved since is refused. */
+  digest: string;
+  check: TaskApplyCheck | null;
+  /** The status of the apply this would commit, or "" when the change was never applied. */
+  apply_status: TaskApplyStatus | "";
+  commit: TaskApplyCommit | null;
+  /** False for a run that read a copy of a public GitHub repository: there is no repository of the person's to write to. */
+  local: boolean;
+}
+
+/** The body of the commit. `confirm_commit` is exactly what was ticked; `acknowledge` is the check's code only when the second box was ticked and needed, else "". */
+export interface TaskCommitBody {
+  digest: string;
+  confirm_commit: boolean;
+  branch: string;
+  subject: string;
   acknowledge: "" | TaskApplyAck;
 }

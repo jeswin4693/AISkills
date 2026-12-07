@@ -24,7 +24,7 @@ function preview(over: Partial<TaskApplyPreview> = {}): TaskApplyPreview {
 function applied(over: Partial<TaskApply> = {}): TaskApply {
   return {
     id: "a", status: "applied", live: true, created_at: "2026-12-03T10:00:00", updated_at: "2026-12-03T10:00:05", files: [{ path: "src/util.py", new: false, added: 2, removed: 1 }],
-    error: "", can_undo: true, can_keep: true, ...over,
+    error: "", can_undo: true, can_keep: true, commit: null, ...over,
   };
 }
 

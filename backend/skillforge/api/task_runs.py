@@ -133,6 +133,21 @@ class KeepBody(BaseModel):
     confirm_keep: StrictBool
 
 
+class CommitBody(BaseModel):
+    """Putting an applied change on a new git branch (slice AZ, docs/branch-commit.md). Four things must be said, none of them has a default a client could rely on: `digest` is the fingerprint of the
+    change the person READ, `confirm_commit` is a real true (a word or a number is a 422, never taken for consent), `branch` is the branch name the page showed (code names it; a different one is a 409)
+    and `subject` is the first line of the commit message (the only words a person writes; the service checks it again). `acknowledge` names the problem the last check found when there was one, as for
+    Apply (`""` when there was none). A test pins the list to `conductor.apply.ACK_CODES`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    digest: str = Field(pattern=r"^[0-9a-f]{16}$")
+    confirm_commit: StrictBool
+    branch: str = Field(max_length=120)
+    subject: str = Field(max_length=300)
+    acknowledge: Literal["", "syntax_errors", "tests_regressed", "patch_fails"] = ""
+
+
 def _off(request: Request) -> None:
     if request.app.state.hosted is not None:
         raise HTTPException(403, HOSTED_OFF)
@@ -283,5 +298,25 @@ def task_runs_router() -> APIRouter:
         """Keep the change and delete the saved originals. After this there is no undo."""
         _off(request)
         return get_builder(request.app).task_applies.keep(rid, confirm_keep=body.confirm_keep, user=user_id(request))
+
+    # ---- putting the applied change on a new git branch (slice AZ, docs/branch-commit.md) -----------------------------------
+    # One commit holding exactly the applied files, on a NEW branch, made with git's plumbing: the person's branch, index, working files and settings are not touched, and nothing is pushed. The only
+    # program started is git. Static paths again (`/apply/commit`), so they cannot be read as a check id.
+
+    @r.get("/task-runs/{rid}/apply/commit")
+    def commit_preview(rid: str, request: Request) -> dict:
+        """What putting this run's applied change on a new branch would do, and whether it is allowed now, in words: the branch and subject, who git would say made the commit, the files, a fingerprint
+        and every reason it is refused. A read: nothing is written to the repository, no model is asked."""
+        _off(request)
+        return get_builder(request.app).task_commits.preview(rid, user=user_id(request))
+
+    @r.post("/task-runs/{rid}/apply/commit", status_code=201)
+    def commit_applied_change(rid: str, body: CommitBody, request: Request) -> dict:
+        """Make the branch and its one commit. 400 without the confirmation, with a bad subject, or without the second confirmation a failed check asks for; 409 when the change is not the one that
+        was read, when it is not allowed now (every reason is listed), or when a commit, an apply or a check is going. The answer is the apply as it ended: committed, or not, with the words why."""
+        _off(request)
+        return get_builder(request.app).task_commits.commit(
+            rid, digest=body.digest, confirm_commit=body.confirm_commit, branch=body.branch, subject=body.subject, acknowledge=body.acknowledge, user=user_id(request),
+        )
 
     return r

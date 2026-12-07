@@ -192,3 +192,21 @@ def test_a_folder_that_looks_like_a_repository_starts_nothing(tmp_path, monkeypa
     assert marker.read_text() == ""
     if plain != "true":
         pytest.skip("this git does not take the look-alike folder for a repository, so there was nothing to guard against")
+
+
+def test_at_is_the_same_git_in_another_folder(tmp_path):
+    g = Git(tmp_path / "a", tmp_path / "s", index=tmp_path / "i", exe="git")
+    h = g.at(tmp_path / "b")
+    assert h.folder == tmp_path / "b" and h.scratch == g.scratch and h.index == g.index
+    assert g.folder == tmp_path / "a"  # the original is not moved
+
+
+@needs_git
+def test_a_call_from_the_top_reads_paths_from_the_top(tmp_path, monkeypatch):
+    """Why `at` exists: in a sub-folder git reads `--path` and `check-attr` names from the CURRENT folder, but `update-index --cacheinfo` names from the top. Every call of the commit step runs from the top."""
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"sub/a.txt": b"a\n", ".gitattributes": b"sub/a.txt -text\nsub/b.txt text\n"})
+    top = Git(repo / "sub", tmp_path / "scratch").at(repo)
+    done = top.run("check-attr", "-z", "--stdin", "text", stdin=b"sub/a.txt\0")
+    assert done.out.split(b"\0")[:3] == [b"sub/a.txt", b"text", b"unset"]

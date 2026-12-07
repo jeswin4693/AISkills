@@ -7,6 +7,8 @@ This first half holds the parts that start no program: the branch's name, the co
   anything that is not plain printable text, so a name cannot forge a line of the message.
 * **Reading the files proves the folder still holds exactly what Apply wrote** and that the copy of each original Apply kept is still the original it was made from. A commit is made only from
   files read here, once: the bytes that are read are the bytes that are hashed and the bytes that are committed.
+* **The look at the repository writes nothing.** It asks git read-only questions (no `-w`, no scratch index) and lists EVERY reason a commit would not be faithful to the files Apply wrote, each
+  naming its file. Every call runs from the top of the repository, so one spelling of a path (`prefix + path`) is right for all of them.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .apply import PlannedFile, _state, _target, sha256_hex
+from .gitrun import Git, GitRefused
 
 BRANCH_PREFIX = "skillforge/"
 SUBJECT_MAX = 100  # characters; a longer line is cut off by most tools that show a history
@@ -123,3 +126,204 @@ def read_files(root: Path, files: Sequence[PlannedFile], backup: Path) -> tuple[
         elif why is not None:
             problems.append(why)
     return staged, problems
+
+
+# ---- the read-only look at the repository -----------------------------------------------------------------------------------------------------
+
+_FILE_MODES = ("100644", "100755")  # an ordinary file and an executable one: the only entries a commit of this kind may change
+_KINDS = {"120000": "a link", "160000": "a submodule", "040000": "a folder"}
+NOT_A_REPOSITORY = "This folder is not inside a git repository (or the repository is bare, with no working folder), so there is nothing to commit to."
+NO_COMMIT = "This repository has no commit yet, so there is nothing to put a branch on."
+
+
+@dataclass(frozen=True)
+class RepoLook:
+    """What a read-only look found. `problems` is every reason a commit cannot be made (empty: it can); a problem about one file starts with the file's name in single quotes, as the project knows
+    it. `head` is the commit the branch would start from, `prefix` is where the project sits inside the repository (`""` or `"sub/"`), `author` is the name and email git would use, and `blobs`
+    and `modes` are, keyed by the path in the PROJECT, the id the new file would have in git's object store (not stored: this look writes nothing) and the mode it would be committed with."""
+
+    problems: list[str]
+    head: str
+    prefix: str
+    author: tuple[str, str] | None
+    blobs: dict[str, str]
+    modes: dict[str, str]
+
+
+def _tree(git: Git, folder: str, cache: dict[str, dict[str, tuple[str, str]] | None]) -> dict[str, tuple[str, str]] | None:
+    """What the last commit holds directly inside `folder` (a path from the top, `""` for the top): name -> (mode, id). None when `folder` is not a folder there. Listed by tree, not by pattern,
+    so a name with `*` or `[` in it is only ever itself."""
+    if folder not in cache:
+        done = git.run("ls-tree", "-z", f"HEAD:{folder}" if folder else "HEAD")
+        entries: dict[str, tuple[str, str]] | None = None
+        if done.code == 0:
+            entries = {}
+            for record in done.out.split(b"\0"):
+                meta, _, name = record.partition(b"\t")
+                parts = meta.decode("ascii", "replace").split(" ")
+                if name and len(parts) == 3:
+                    entries[name.decode("utf-8", "replace")] = (parts[0], parts[2])
+        cache[folder] = entries
+    return cache[folder]
+
+
+def _locate(git: Git, rel: str, cache: dict[str, dict[str, tuple[str, str]] | None]) -> tuple[str, tuple[str, str] | None, str]:
+    """Where `rel` (from the top) stands in the last commit, walking its folders from the top. Returns (verdict, entry, detail): `ok` with the entry (None: nothing is held at that name, so
+    nothing deeper is either), `case` (a name that differs only by case is held; detail is its path), `through` (a folder on the way is a link, a submodule or a file; detail is its path) or
+    `unreadable`."""
+    parts = rel.split("/")
+    folder = ""
+    for i, part in enumerate(parts):
+        listing = _tree(git, folder, cache)
+        if listing is None:
+            return "unreadable", None, folder
+        entry = listing.get(part)
+        if entry is None:
+            clash = next((n for n in listing if n.casefold() == part.casefold()), None)
+            if clash is not None:
+                return "case", None, "/".join([*parts[:i], clash])
+            return "ok", None, ""
+        if i == len(parts) - 1:
+            return "ok", entry, ""
+        if entry[0] != "040000":
+            return "through", entry, "/".join(parts[: i + 1])
+        folder = "/".join(parts[: i + 1])
+    return "ok", None, ""
+
+
+def _nul_list(out: bytes) -> list[str]:
+    return [t.decode("utf-8", "replace") for t in out.split(b"\0") if t]
+
+
+def look_at_repository(git: Git, staged: Sequence[Staged], branch: str) -> RepoLook:
+    """Ask git, read-only, whether a commit of exactly these files can be made on a new branch, and list EVERY reason it cannot. Writes nothing: no `-w`, no scratch index, nothing in `.git`.
+    A `GitRefused` (git missing, a timeout, a folder git does not trust) becomes a problem in its own plain words."""
+    problems: list[str] = []
+    head = prefix = ""
+    author: tuple[str, str] | None = None
+    blobs: dict[str, str] = {}
+    modes: dict[str, str] = {}
+    try:
+        where = git.run("rev-parse", "--is-bare-repository", "--is-inside-work-tree", "--show-prefix")
+        lines = where.out.decode("utf-8", "replace").split("\n")
+        if where.code != 0 or len(lines) < 3 or lines[0].strip() != "false" or lines[1].strip() != "true":
+            return RepoLook([NOT_A_REPOSITORY], "", "", None, {}, {})
+        prefix = lines[2].strip()
+        top_done = git.run("rev-parse", "--show-toplevel")
+        if top_done.code != 0:
+            return RepoLook([NOT_A_REPOSITORY], "", "", None, {}, {})
+        top = git.at(Path(top_done.out.decode("utf-8", "replace").strip()))
+        tip = top.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        if tip.code != 0:
+            return RepoLook([NO_COMMIT], "", prefix, None, {}, {})
+        head = tip.out.decode("ascii", "replace").strip()
+        who: list[tuple[str, str]] = []
+        _identity(git, problems, who)
+        author = who[0] if who else None
+        _branch(top, branch, problems)
+        _files(top, staged, prefix, problems, blobs, modes)
+    except GitRefused as exc:
+        problems.append(str(exc))
+    return RepoLook(problems, head, prefix, author, blobs, modes)
+
+
+def _identity(git: Git, problems: list[str], out: list[tuple[str, str]]) -> None:
+    name = (git.config_value("user.name") or "").strip()
+    email = (git.config_value("user.email") or "").strip()
+    missing = [key for key, value in (("user.name", name), ("user.email", email)) if not value]
+    if missing:
+        problems.append(
+            f"Git has no {' and no '.join(missing)} set, so the commit cannot say who made it. "
+            'Set it once with git config --global (for example: git config --global user.name "Your Name"), then try again.'
+        )
+    else:
+        out.append((name, email))
+
+
+def _branch(top: Git, branch: str, problems: list[str]) -> None:
+    if top.run("check-ref-format", "--branch", branch).code != 0:
+        problems.append(f"'{branch}' is not a valid branch name.")
+    elif top.run("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").code == 0:
+        problems.append(f"A branch named '{branch}' already exists, so it is not made again. Undo this apply and run the change again, or delete that branch yourself.")
+
+
+def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str], blobs: dict[str, str], modes: dict[str, str]) -> None:
+    cache: dict[str, dict[str, tuple[str, str]] | None] = {}
+    live: list[tuple[Staged, str, tuple[str, str] | None]] = []
+    for s in staged:
+        rel = prefix + s.path
+        verdict, entry, detail = _locate(top, rel, cache)
+        if verdict == "case":
+            problems.append(f"'{s.path}' differs only by upper and lower case from '{detail}', which the repository already holds, so a commit could not tell them apart on every computer. Rename it by hand.")
+        elif verdict == "through":
+            kind = _KINDS.get(entry[0] if entry else "", "a file")
+            problems.append(f"'{s.path}' is inside '{detail}', which the repository holds as {kind}, so git would not treat it as a normal file. Make this change by hand.")
+        elif verdict == "unreadable":
+            problems.append(f"'{s.path}': git could not read the repository's last commit for its folder, so it cannot be checked.")
+        elif entry is not None and s.new:
+            problems.append(f"'{s.path}' is already in the repository's last commit, so it cannot be committed as a new file.")
+        elif entry is None and not s.new:
+            problems.append(f"'{s.path}' is not in the repository's last commit (git does not track it), so a change to it cannot be committed as an edit.")
+        elif entry is not None and entry[0] not in _FILE_MODES:
+            problems.append(f"'{s.path}' is {_KINDS.get(entry[0], 'not an ordinary file')} in the repository, not an ordinary file, so a commit of it is not made here.")
+        else:
+            live.append((s, rel, entry))
+    if not live:
+        return
+
+    stdin = b"".join(rel.encode("utf-8") + b"\0" for _, rel, _ in live)
+    attrs = top.run("check-attr", "-z", "--stdin", "filter", stdin=stdin)
+    if attrs.code != 0:
+        problems.append("git could not read the repository's attributes, so the files cannot be checked.")
+        return
+    tokens = _nul_list(attrs.out)
+    value_of = {tokens[i]: tokens[i + 2] for i in range(0, len(tokens) - 2, 3)}
+    still: list[tuple[Staged, str, tuple[str, str] | None]] = []
+    for s, rel, entry in live:
+        if value_of.get(rel, "unspecified") != "unspecified":
+            problems.append(f"'{s.path}' is handled by a git filter (for example git LFS), and this step does not run filters, so it cannot be committed here. Commit it with git itself.")
+        else:
+            still.append((s, rel, entry))
+    live = still
+
+    fresh = [(s, rel) for s, rel, _ in live if s.new]
+    ignored: set[str] = set()
+    if fresh:
+        asked = top.run("check-ignore", "-z", "--stdin", stdin=b"".join(rel.encode("utf-8") + b"\0" for _, rel in fresh))
+        if asked.code not in (0, 1):
+            problems.append("git could not read the repository's ignore rules, so the new files cannot be checked.")
+            return
+        ignored = set(_nul_list(asked.out))
+    still = []
+    for s, rel, entry in live:
+        if s.new and rel in ignored:
+            problems.append(f"'{s.path}' is ignored by the repository's ignore rules, so git would not add it. Change the ignore rule, or add the file by hand.")
+        else:
+            still.append((s, rel, entry))
+    live = still
+
+    def blob_of(data: bytes, rel: str) -> str | None:
+        done = top.run("hash-object", "--stdin", f"--path={rel}", stdin=data)  # no `-w`: this look stores nothing
+        return done.out.decode("ascii", "replace").strip() if done.code == 0 else None
+
+    equal = 0
+    for s, rel, entry in live:
+        new_id = blob_of(s.after, rel)
+        if new_id is None:
+            problems.append(f"'{s.path}' could not be prepared the way git would store it (for example a line-ending setting refused it), so it cannot be committed.")
+            continue
+        if entry is not None:
+            if new_id == entry[1]:
+                equal += 1  # the last commit already holds this file's new content
+            else:
+                original = blob_of(s.original, rel) if s.original is not None else None
+                if original != entry[1]:
+                    problems.append(
+                        f"'{s.path}' had changes of your own that are not committed (it was edited before this change was applied), so a commit of it would carry your edit as well. "
+                        "Commit your own edit with git first, or undo this apply."
+                    )
+                    continue
+        blobs[s.path] = new_id
+        modes[s.path] = entry[0] if entry is not None else "100644"
+    if staged and equal == len(staged):
+        problems.append("The repository's last commit already holds this change, so there is nothing to commit.")

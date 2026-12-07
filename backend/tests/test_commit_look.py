@@ -1,0 +1,293 @@
+"""Slice AZ, task 3: the read-only look at the repository before a commit (`conductor/commit.py::look_at_repository`, docs/branch-commit.md).
+
+Real git, in scratch repositories under a temporary home (`isolate_git`). The look must say, in words that name the file, everything that would make a commit unfaithful to the files Apply wrote
+(a link, a submodule, a filter such as LFS, an ignored new file, a case-only collision, the person's own earlier edit) and it must WRITE NOTHING: no object, no index, no ref.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo, snapshot
+
+from skillforge.conductor.commit import RepoLook, Staged, look_at_repository
+from skillforge.conductor.gitrun import Git, GitRefused
+
+needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+BRANCH = "skillforge/aaaaaaaa-bbbbbbbb"
+SETUP = ("-c", "user.name=Setup", "-c", "user.email=setup@example.com")
+
+
+def commit_all(repo: Path, message: str = "more") -> None:
+    git(repo, "add", "-A")
+    git(repo, *SETUP, "commit", "-q", "-m", message)
+
+
+def look(folder: Path, staged: list[Staged], tmp_path: Path, branch: str = BRANCH) -> RepoLook:
+    return look_at_repository(Git(folder, tmp_path / "scratch"), staged, branch)
+
+
+def edit(root: Path, rel: str, new: bytes, *, original: bytes | None = None, write: bool = True) -> Staged:
+    """An edit as Apply leaves it: the file holds `new`, and `original` (default: what the file holds now) is what it held before."""
+    if original is None:
+        original = (root / rel).read_bytes()
+    if write:
+        (root / rel).write_bytes(new)
+    return Staged(rel, False, new, original, 1, 1)
+
+
+def added(root: Path, rel: str, data: bytes, *, write: bool = True) -> Staged:
+    if write:
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    return Staged(rel, True, data, None, data.count(b"\n"), 0)
+
+
+def only(found: RepoLook, *words: str) -> None:
+    assert len(found.problems) == 1, found.problems
+    for w in words:
+        assert w in found.problems[0], (w, found.problems[0])
+
+
+def named(found: RepoLook) -> list[str]:
+    """The file each problem starts with (the text between the first pair of single quotes), for problems that are about one file."""
+    return [p.split("'")[1] for p in found.problems if p.startswith("'")]
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    return tmp_path
+
+
+def repo_with(tmp_path: Path, files: dict[str, bytes] | None = None, **kw) -> Path:
+    repo = tmp_path / "repo"
+    make_repo(repo, files or {"src/util.py": b"a = 1\n", "README.md": b"hi\n"}, **kw)
+    return repo
+
+
+# ---- a good change ---------------------------------------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_a_good_change_has_no_problems_and_blobs_equal_git_add(env):
+    # The repository stores LF (autocrlf = true); the working files are CRLF, as on Windows. The blob must be what `git add` stores, not the bytes on disk.
+    repo = repo_with(env, {"src/util.py": b"a = 1\r\nb = 2\r\n"}, config={"core.autocrlf": "true"})
+    staged = [edit(repo, "src/util.py", b"a = 1\r\nb = 3\r\n"), added(repo, "src/new.py", b"n = 1\r\nm = 2\r\n")]
+    found = look(repo, staged, env)
+    assert found.problems == []
+    assert found.prefix == ""
+    assert found.head == git(repo, "rev-parse", "HEAD")
+    assert found.author == ("Pat", "pat@example.com")
+    assert found.modes == {"src/util.py": "100644", "src/new.py": "100644"}
+    copy = env / "copy"
+    shutil.copytree(repo, copy)
+    git(copy, "add", "-A")
+    expected = {line.split("\t")[1]: line.split()[1] for line in git(copy, "ls-files", "-s").splitlines()}
+    assert found.blobs == {"src/util.py": expected["src/util.py"], "src/new.py": expected["src/new.py"]}
+    assert found.blobs["src/util.py"] != git(repo, "rev-parse", "HEAD:src/util.py")  # the edit is a different blob
+
+
+@needs_git
+def test_the_look_writes_nothing(env):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n"), added(repo, "src/new.py", b"n = 1\n")]
+    (repo / ".gitignore").write_text("*.tmp\n")
+    before = snapshot(repo)
+    look(repo, staged, env)  # the answer does not matter here, only that nothing changed
+    assert snapshot(repo) == before  # HEAD, index, config, refs, every working file and the number of objects
+    assert git(repo, "status", "--porcelain=v1", "--untracked-files=all")  # the person's changes are still there for them to see
+
+
+@needs_git
+def test_an_executable_file_keeps_its_mode(env):
+    repo = repo_with(env, {"run.sh": b"echo 1\n"})
+    git(repo, "update-index", "--chmod=+x", "run.sh")
+    git(repo, *SETUP, "commit", "-q", "-m", "x")
+    found = look(repo, [edit(repo, "run.sh", b"echo 2\n")], env)
+    assert found.problems == [] and found.modes == {"run.sh": "100755"}
+
+
+@needs_git
+def test_odd_names(env):
+    names = ["-n.txt", "--help.txt", "a b.txt", "é.txt", "sub dir/-x.txt"]
+    repo = repo_with(env, {n: b"1\n" for n in names})
+    staged = [edit(repo, n, b"2\n") for n in names] + [added(repo, "-new.txt", b"n\n"), added(repo, "--version", b"n\n")]
+    found = look(repo, staged, env)
+    assert found.problems == []  # no name was read as an option
+    assert set(found.blobs) == set(names) | {"-new.txt", "--version"}
+
+
+# ---- the repository itself -------------------------------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_not_a_repository_bare_or_empty_are_refused(env):
+    plain = env / "plain"
+    plain.mkdir()
+    if git(plain, "rev-parse", "--is-inside-work-tree", check=False) == "true":
+        pytest.skip("a repository holds the temporary folder, so there is no plain folder to try")
+    found = look(plain, [added(plain, "a.txt", b"x\n")], env)
+    only(found, "not inside a git repository")
+    assert found.head == "" and found.blobs == {}
+
+    bare = env / "bare.git"
+    git(env, "init", "-q", "--bare", str(bare))
+    only(look(bare, [added(bare, "a.txt", b"x\n", write=False)], env), "not inside a git repository")
+
+    empty = env / "empty"
+    empty.mkdir()
+    git(empty, "init", "-q")
+    only(look(empty, [added(empty, "a.txt", b"x\n")], env), "no commit yet")
+
+
+@needs_git
+def test_a_detached_head_is_fine(env):
+    repo = repo_with(env)
+    git(repo, "checkout", "-q", "--detach")
+    found = look(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    assert found.problems == [] and found.head == git(repo, "rev-parse", "HEAD")
+
+
+@needs_git
+def test_dubious_ownership_is_a_problem(env, monkeypatch):
+    repo = repo_with(env)
+
+    def refuse(self, *a, **k):
+        raise GitRefused("git does not trust the owner of this folder. Mark the folder as safe in your own git settings, then try again.")
+
+    monkeypatch.setattr(Git, "run", refuse)
+    found = look(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
+    only(found, "trust")
+
+
+@needs_git
+def test_no_identity_is_refused(env):
+    repo = repo_with(env)
+    (env / "home" / ".gitconfig").write_text("[core]\n\tautocrlf = false\n", encoding="utf-8")  # no name, no email
+    only(look(repo, [edit(repo, "src/util.py", b"a = 2\n")], env), "user.name", "user.email")
+    (env / "home" / ".gitconfig").write_text(HOME_CONFIG.replace("\tname = Pat\n", ""), encoding="utf-8")  # only the name is missing
+    found = look(repo, [edit(repo, "src/util.py", b"a = 3\n", original=b"a = 1\n")], env)
+    only(found, "user.name")
+    assert "user.email" not in found.problems[0]
+
+
+@needs_git
+def test_branch_invalid_or_existing_is_refused(env):
+    repo = repo_with(env)
+    staged = [edit(repo, "src/util.py", b"a = 2\n")]
+    assert look(repo, staged, env).problems == []
+    git(repo, "branch", BRANCH)
+    only(look(repo, staged, env), BRANCH, "already exists")
+    for bad in ("bad..name", "a b", "x.lock", "", "end/"):
+        only(look(repo, staged, env, branch=bad), "not a valid branch name")
+
+
+# ---- the files -------------------------------------------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_the_persons_own_edit_to_the_same_file_is_refused_naming_it(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n", "b.py": b"b = 1\n"})
+    # The person edited a.py before the run read it: the original Apply kept is not what the last commit holds.
+    (repo / "a.py").write_bytes(b"a = 1\nmine = 1\n")
+    found = look(repo, [edit(repo, "a.py", b"a = 1\nmine = 1\nmore = 1\n")], env)
+    only(found, "'a.py'", "your own")
+    assert named(found) == ["a.py"]
+    git(repo, "add", "a.py")  # the same when the person had already staged that edit
+    only(look(repo, [edit(repo, "a.py", b"a = 1\nmine = 1\nmore = 2\n", original=b"a = 1\nmine = 1\n")], env), "'a.py'", "your own")
+    # an edit to ANOTHER file is none of this change's business
+    (repo / "b.py").write_bytes(b"b = 1\nunrelated = 1\n")
+    clean = repo_with(env / "second", {"a.py": b"a = 1\n", "b.py": b"b = 1\n"})
+    (clean / "b.py").write_bytes(b"b = 1\nunrelated = 1\n")
+    assert look(clean, [edit(clean, "a.py", b"a = 2\n")], env).problems == []
+
+
+@needs_git
+def test_a_file_the_repository_does_not_track_is_refused_and_so_is_a_new_one_it_already_has(env):
+    repo = repo_with(env)
+    (repo / "notes.txt").write_bytes(b"mine\n")  # exists on disk, never committed
+    found = look(repo, [edit(repo, "notes.txt", b"mine\nmore\n"), added(repo, "README.md", b"other\n", write=False)], env)
+    assert named(found) == ["notes.txt", "README.md"]
+    assert "does not track" in found.problems[0] and "already" in found.problems[1]
+
+
+@needs_git
+def test_a_link_a_submodule_and_a_case_collision_are_refused_naming_the_file(env):
+    repo = repo_with(env, {"docs/x.md": b"x\n", "docs/Guide.md": b"g\n", "Src/a.py": b"a\n", "plain": b"p\n"})
+    target = git(repo, "hash-object", "-w", "--stdin", input=b"docs")
+    head = git(repo, "rev-parse", "HEAD")
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{target},link.txt")  # a link, as a Linux checkout holds it
+    git(repo, "update-index", "--add", "--cacheinfo", f"120000,{target},linked")  # a link to a folder
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor")  # a submodule
+    git(repo, *SETUP, "commit", "-q", "-m", "entries")
+    staged = [
+        edit(repo, "link.txt", b"x\n", original=b"docs"),  # an existing link
+        added(repo, "linked/new.py", b"n\n", write=False),  # inside a link
+        added(repo, "vendor/new.py", b"n\n", write=False),  # inside a submodule
+        added(repo, "plain/new.py", b"n\n", write=False),  # inside what the repository holds as a file
+        added(repo, "docs/guide.md", b"n\n", write=False),  # differs from a tracked name only by case
+        added(repo, "src/b.py", b"n\n", write=False),  # the folder differs only by case
+    ]
+    found = look(repo, staged, env)
+    assert named(found) == ["link.txt", "linked/new.py", "vendor/new.py", "plain/new.py", "docs/guide.md", "src/b.py"]
+    assert "link" in found.problems[0] and "link" in found.problems[1] and "submodule" in found.problems[2]
+    assert "case" in found.problems[4] and "case" in found.problems[5]
+
+
+@needs_git
+def test_a_filter_attribute_is_refused(env):
+    repo = repo_with(env, {".gitattributes": b"*.bin filter=lfs diff=lfs\n*.dat -text\n*.txt eol=crlf\n", "a.bin": b"1\n", "b.dat": b"1\n", "c.txt": b"1\r\n"})
+    staged = [edit(repo, "a.bin", b"2\n"), edit(repo, "b.dat", b"2\n"), edit(repo, "c.txt", b"2\r\n")]
+    found = look(repo, staged, env)
+    only(found, "'a.bin'", "filter")  # `-text` and `eol=crlf` change how text is stored, not which program stores it, and are accepted
+    assert set(found.blobs) >= {"b.dat", "c.txt"}
+
+
+@needs_git
+def test_a_new_ignored_file_is_refused_but_a_tracked_one_that_matches_a_pattern_is_not(env):
+    repo = repo_with(env, {".gitignore": b"*.log\nbuild/\n", "a.py": b"a\n"})
+    (repo / "kept.log").write_bytes(b"1\n")
+    git(repo, "add", "-f", "kept.log")
+    git(repo, *SETUP, "commit", "-q", "-m", "force")
+    staged = [edit(repo, "kept.log", b"2\n"), added(repo, "x.log", b"n\n"), added(repo, "build/out.txt", b"n\n"), added(repo, "fine.txt", b"n\n")]
+    found = look(repo, staged, env)
+    assert named(found) == ["x.log", "build/out.txt"]
+    assert all("ignore" in p for p in found.problems)
+    assert "kept.log" in found.blobs and "fine.txt" in found.blobs
+
+
+@needs_git
+def test_head_already_holding_the_change_is_refused(env):
+    repo = repo_with(env)
+    (repo / "src" / "util.py").write_bytes(b"a = 2\n")
+    commit_all(repo, "the person committed the same change themselves")
+    found = look(repo, [edit(repo, "src/util.py", b"a = 2\n", original=b"a = 1\n")], env)
+    only(found, "already holds")  # and NOT also "your own edit": HEAD's file differs from the original only because it already has the change
+
+
+# ---- a project in a sub-folder of the repository ---------------------------------------------------------------------------------------------
+
+
+@needs_git
+def test_a_subfolder_of_a_repository(env):
+    repo = repo_with(env, {"top.txt": b"t\n", "sub/a.py": b"a = 1\r\n", "sub/data.bin": b"1\n", "sub/.gitattributes": b"*.bin filter=lfs\n", "sub/.gitignore": b"*.out\n"},
+                     config={"core.autocrlf": "true"})
+    project = repo / "sub"
+    staged = [edit(project, "a.py", b"a = 2\r\n"), added(project, "b.py", b"b = 1\r\n")]
+    found = look(project, staged, env)
+    assert found.problems == []
+    assert found.prefix == "sub/"
+    assert set(found.blobs) == {"a.py", "b.py"}  # keyed by the path in the project, not in the repository
+    copy = env / "copy"
+    shutil.copytree(repo, copy)
+    git(copy, "add", "-A")
+    assert found.blobs["b.py"] == git(copy, "rev-parse", ":sub/b.py")
+    assert found.blobs["a.py"] == git(copy, "rev-parse", ":sub/a.py")
+    # the rules of the SUB-folder apply to its files, and a file is named as the project knows it
+    bad = [edit(project, "data.bin", b"2\n"), added(project, "x.out", b"n\n")]
+    both = look(project, bad, env)
+    assert named(both) == ["data.bin", "x.out"]
+    assert "filter" in both.problems[0] and "ignore" in both.problems[1]

@@ -74,6 +74,13 @@ class Git:
         other.index = Path(index)
         return other
 
+    def at(self, folder: Path) -> Git:
+        """The same git, working from another folder (the top of the repository). Git reads some names relative to the folder it runs in (`hash-object --path`, `check-attr`, `ls-tree`) and others
+        relative to the top (`update-index --cacheinfo`), so a project in a sub-folder would need two spellings of every path; running every call from the top needs one."""
+        other = copy.copy(self)
+        other.folder = Path(folder)
+        return other
+
     # ---- starting git -------------------------------------------------------------------------------------------------
 
     def _need_exe(self) -> str:

@@ -65,7 +65,9 @@ class ApplyRefused(Exception):
 
 
 def _plan_one(root: Path, p: Proposal, allowed: Sequence[str]) -> PlannedFile:
-    if not p.text:
+    if not p.text and p.added > 0:
+        # lines were added and no text is held: a run from before runs kept the proposed text. An EMPTY text with nothing added is a real proposal (it empties an existing file; the runner never
+        # proposes an empty NEW file), and an old run's existing file is refused below for having no recorded base: saying "from before runs kept it" about a real empty proposal sent a person in a loop (review of slice AX)
         raise Refused(f"'{p.path}' did not keep the text of its proposal (this run is from before runs kept it), so it cannot be applied. Run the plan again.")
     check_edit(root, p.path, allowed)  # the path rules and the plan's own list, as when it was proposed
     text = _load(root, p.path)[1]  # also the file rules: UTF-8, a size, not binary, not hard-linked, a file and not a folder
@@ -87,7 +89,10 @@ def _plan_one(root: Path, p: Proposal, allowed: Sequence[str]) -> PlannedFile:
         if _digest(text) != p.base:
             raise Refused(f"'{p.path}' changed since the run read it, so the proposed change is not applied over it. Run the plan again, or make the change by hand.")
         before = text.encode("utf-8")  # exact: `_load` only accepts text that is strict UTF-8
-    after = p.text.encode("utf-8")
+    try:
+        after = p.text.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate survives a model's JSON and a run's row, and no file can hold it
+        raise Refused(f"'{p.path}' holds a character that cannot be written to a file as UTF-8, so it cannot be applied. Make the change by hand.") from None
     return PlannedFile(p.path, before is None, before, after, "" if before is None else sha256_hex(before), sha256_hex(after), p.added, p.removed)
 
 
@@ -149,11 +154,7 @@ class UndoRefused(Exception):
 
 
 class _Step(Exception):
-    """A step of a write that failed, in words. `bad` are the files whose write our own read-back found wrong."""
-
-    def __init__(self, message: str, bad: frozenset[int] = frozenset()) -> None:
-        super().__init__(message)
-        self.bad = bad
+    """A step of a write that failed, in words."""
 
 
 def _why(exc: OSError) -> str:
@@ -218,9 +219,21 @@ def _remove(paths: Sequence[Path]) -> None:
             pass  # a temporary file that will not go is left; its name says what it is
 
 
-def _restore(root: Path, files: Sequence[PlannedFile], indexes: Sequence[int], made_dirs: Sequence[str], backup: Path, force: frozenset[int] = frozenset()) -> list[str]:
-    """Put the originals back for `indexes`, and remove the folders that were made. A file is put back only when it still holds what Apply wrote (or `force`: our own read-back found it
-    wrong), so a person's edit made a moment later is never overwritten; a backup that does not match its hash is never used. Returns the paths that could not be put back, in path order."""
+def _remove_strays(root: Path, files: Sequence[PlannedFile], backup: Path) -> None:
+    """Remove the temporary file THIS apply may have left beside each of its files (`.skillforge-apply-<apply id>-<n>.tmp`: a server that stopped between writing it and moving it leaves one, holding the
+    proposed text). Only that exact name, and never through a link: a name that belongs to another apply, or to the person, is not touched."""
+    for i, f in enumerate(files):
+        try:
+            check_inside(root, f.path)
+        except (OSError, Refused):
+            continue
+        _remove([_target(root, f.path).with_name(f".skillforge-apply-{backup.name}-{i}.tmp")])
+
+
+def _restore(root: Path, files: Sequence[PlannedFile], indexes: Sequence[int], made_dirs: Sequence[str], backup: Path) -> list[str]:
+    """Put the originals back for `indexes`, and remove the folders that were made. A file is put back only when it still holds what Apply wrote, so a person's edit made a moment later is never
+    overwritten or deleted, and nothing forces a file back: a file that is neither what Apply wrote nor what it was is somebody's (code cannot tell "the disk lost it" from "an editor saved over
+    it", and the second is far more likely). A backup that does not match its hash is never used. Returns the paths that could not be put back, in path order."""
     left: set[str] = set()
     for i in sorted(indexes, reverse=True):
         f = files[i]
@@ -230,7 +243,7 @@ def _restore(root: Path, files: Sequence[PlannedFile], indexes: Sequence[int], m
             state = _state(root, f)
             if state == "original":
                 continue
-            if state == "changed" and i not in force:
+            if state == "changed":
                 left.add(f.path)
                 continue
             if f.new:
@@ -273,7 +286,6 @@ def write_all(root: Path, files: Sequence[PlannedFile], dirs: Sequence[str], bac
     written: list[int] = []
     temps: list[Path] = []
     reason = ""
-    bad: frozenset[int] = frozenset()
     try:
         try:
             backup.mkdir(parents=True, exist_ok=False)
@@ -306,18 +318,21 @@ def write_all(root: Path, files: Sequence[PlannedFile], dirs: Sequence[str], bac
             except OSError as exc:
                 raise _Step(f"'{f.path}' could not be replaced ({_why(exc)}). Is it open in another program, or read-only?") from exc
             written.append(i)
-        wrong = frozenset(i for i, f in enumerate(files) if _read_back(root, f) != f.after_sha)
-        if wrong:
-            raise _Step(f"'{files[min(wrong)].path}' does not hold what was written (the disk did not keep it).", wrong)
+        for f in files:
+            now = _read_back(root, f)
+            if now != f.after_sha:
+                # never forced back, whichever it is: the file is left as it is, named, and the way back is kept (the restore below leaves a file that is not what was written)
+                what = "the file is not there: the disk did not keep it" if now is None else "something changed it after the write, so it is left as it is"
+                raise _Step(f"'{f.path}' does not hold what was written ({what}).")
         return
     except _Step as exc:
-        reason, bad = str(exc), exc.bad
+        reason = str(exc)
     except Refused as exc:
         reason = str(exc)
     except OSError as exc:
         reason = f"A file could not be written ({_why(exc)})."
     _remove(temps)
-    left = _restore(root, files, written, made, backup, bad)
+    left = _restore(root, files, written, made, backup)
     if left:
         raise ApplyFailed(
             f"{reason} Some files could not be put back as they were: {_names(left)}. Your originals are kept in the backup: use Restore the originals once whatever holds those files lets go.",
@@ -334,6 +349,7 @@ def undo_all(root: Path, files: Sequence[PlannedFile], dirs: Sequence[str], back
     if changed:
         raise UndoRefused(changed)
     left = _restore(root, files, [i for i, s in enumerate(states) if s == "applied"], dirs, backup)
+    _remove_strays(root, files, backup)  # what a crashed write left beside the files (it holds the PROPOSED text)
     if left:
         raise ApplyFailed(
             f"Some files could not be put back as they were: {_names(left)}. Your originals are kept in the backup: try again once whatever holds those files lets go.",

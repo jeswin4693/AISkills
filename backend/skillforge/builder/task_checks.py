@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import re
-import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -38,12 +37,11 @@ from .check_request import SENDS_PACKAGES, Bound, offers, request_for, sandbox_s
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
 from .repository import display_name, resolve_repo, source_of
-from .task_runs import TaskRuns, _stamp
+from .task_runs import CLAIM, TaskRuns, _stamp
 
 CHECK_LIST_MAX = 10  # checks one list shows (a run is checked a few times, not hundreds)
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
-_START = threading.Lock()  # one check-then-add at a time: two clicks cannot both start a check of the same run
-CLAIM = _START  # the same lock, under a name `task_applies` can use: a check cannot start between an apply's look and its insert, and an apply cannot start between a check's look and its insert
+_START = CLAIM  # one check-then-add at a time, and the very lock an apply's claim, Undo, Keep and Delete of a run take (it is made in `task_runs`): a check cannot start between an apply's look and its insert, nor an apply between a check's look and its insert
 log = logging.getLogger(__name__)
 
 SENDS = (

@@ -57,6 +57,8 @@ ALLOWED_SHOWN = 200
 TASK_SHOWN = 300
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
 _START = threading.Lock()  # one check-then-add at a time: two clicks cannot both start a run of the same plan
+CLAIM = threading.Lock()  # one lock for everything that decides whether a run's change may be applied, checked or lost: an apply's claim, a check's start, Undo, Keep and Delete of the run. Two of
+# them arriving together then have exactly one winner. It lives here because `task_checks` imports this module, so this module could not import it (review of slice AX: Delete did not take it)
 log = logging.getLogger(__name__)
 
 CHANGED = "This run was changed in another window. Reload it to see where it stands."
@@ -286,7 +288,7 @@ class TaskRuns:
         return patch_text(Proposal(**p) for p in state.proposals.values())
 
     def delete(self, rid: str, user: str = LOCAL_USER_ID) -> None:
-        with self.db.session() as s:
+        with CLAIM, self.db.session() as s:  # the same lock as an apply's claim: an apply that lands between these looks and the delete would write the folder and lose its record
             row = self._row(s, rid, user)
             if row.status == "working":
                 raise WrongState("This run is still going. Stop it first, or wait for it to pause or end, then delete it.")

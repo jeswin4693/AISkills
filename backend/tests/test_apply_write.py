@@ -166,23 +166,49 @@ def test_a_link_swapped_in_after_the_plan_is_refused_and_the_target_outside_is_u
     assert (outside / "a.py").read_bytes() == b"a = 1\n"
 
 
-def test_the_read_back_catches_a_write_that_did_not_hold(tmp_path, monkeypatch):
+def test_the_read_back_catches_a_file_that_no_longer_holds_what_was_written_and_leaves_it_alone(tmp_path, monkeypatch):
+    """Code cannot tell "the disk did not keep it" from "a person saved over it" (they look the same: other bytes), and the second is far more likely. So the restore never forces a file the
+    read-back found wrong: it is left as found, named, and the originals stay in the backup (review of slice AX, Important 1)."""
     root, backup, files, dirs = three(tmp_path)
     before = tree(root)
     real = os.replace
     done = {"n": 0}
 
-    def replace_then_corrupt(src, dst, *a, **k):
+    def replace_then_other_bytes(src, dst, *a, **k):
         real(src, dst, *a, **k)
         done["n"] += 1
         if done["n"] == 1:
-            Path(dst).write_bytes(b"corrupt")  # the disk did not keep what was written
+            Path(dst).write_bytes(b"other bytes")
 
-    monkeypatch.setattr(os, "replace", replace_then_corrupt)
+    monkeypatch.setattr(os, "replace", replace_then_other_bytes)
     with pytest.raises(ap.ApplyFailed) as caught:
         ap.write_all(root, files, dirs, backup)
-    assert caught.value.restored is True  # a file our own read-back found wrong is put back from the backup
-    assert tree(root) == before
+    assert caught.value.restored is False and caught.value.left == ["a.py"]  # named as not put back, so the record says so and keeps the way back
+    assert "left as it is" in str(caught.value) and "Nothing in your folder was changed" not in str(caught.value)  # never claims clean when it is not
+    after = tree(root)
+    assert after["a.py"] == b"other bytes"  # not overwritten with the original
+    assert {p: b for p, b in after.items() if p != "a.py"} == {p: b for p, b in before.items() if p != "a.py"}  # everything else is put back, and the new folder is gone
+    assert (backup / "0").read_bytes() == b"a = 1\n"  # the original of the file left alone is still kept
+
+
+@pytest.mark.parametrize("edited", ["a.py", "sub/deep/new.py"])
+def test_a_file_a_person_saved_after_it_was_written_is_not_overwritten_or_deleted_by_the_read_back(tmp_path, monkeypatch, edited):
+    """The person's editor saves a file that was already written, after the last file is written and before the read-back looks. An existing file must not be put back over their text, and a new
+    file must not be deleted (review of slice AX, Important 1)."""
+    root, backup, files, dirs = three(tmp_path)  # path order: a.py, b.py, sub/deep/new.py
+    real = os.replace
+
+    def replace(src, dst, *a, **k):
+        real(src, dst, *a, **k)
+        if str(dst).endswith("new.py"):  # the last file is in place...
+            (root / edited).write_bytes(b"mine = True\n")  # ...and the person saves another one a moment before the read-back
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(ap.ApplyFailed) as caught:
+        ap.write_all(root, files, dirs, backup)
+    assert caught.value.restored is False and caught.value.left == [edited]
+    assert (root / edited).read_bytes() == b"mine = True\n"  # their text is still there
+    assert backup.is_dir()  # the way back is kept for the caller
 
 
 # ---- undo ------------------------------------------------------------------------------------------------------------------------------------
@@ -245,6 +271,20 @@ def test_undo_leaves_a_file_that_is_already_original_alone(tmp_path):
     stamp = os.stat(root / "b.py").st_mtime_ns
     ap.undo_all(root, files, dirs, backup)
     assert os.stat(root / "b.py").st_mtime_ns == stamp
+
+
+def test_undo_removes_the_temporary_file_a_crashed_write_left_and_only_this_applys(tmp_path):
+    """A server that stops between writing a temporary file and moving it leaves `.skillforge-apply-<id>-<n>.tmp` holding the PROPOSED text in the person's folder. Restoring the originals must
+    clear it (review of slice AX, Minor 1), but never a file another apply, or the person, made (their name is not this apply's)."""
+    root, backup, files, dirs = three(tmp_path)
+    original = tree(root)
+    ap.write_all(root, files, dirs, backup)
+    put(root, f".skillforge-apply-{backup.name}-1.tmp", b"half written\n")  # this apply's, beside b.py
+    put(root, ".skillforge-apply-someone-else-1.tmp", b"not ours\n")
+    ap.undo_all(root, files, dirs, backup)
+    assert not (root / f".skillforge-apply-{backup.name}-1.tmp").exists()
+    assert (root / ".skillforge-apply-someone-else-1.tmp").read_bytes() == b"not ours\n"
+    assert {p: b for p, b in tree(root).items() if p != ".skillforge-apply-someone-else-1.tmp"} == original
 
 
 def test_a_backup_that_does_not_match_its_hash_is_never_used_to_restore(tmp_path):

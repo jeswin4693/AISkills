@@ -35,8 +35,7 @@ from ..library.remove import remove_tree
 from . import github
 from .errors import BadRequest, BuilderError, WrongState
 from .repository import display_name, read_failure, resolve_repo, source_of
-from .task_checks import CLAIM
-from .task_runs import TaskRuns, _stamp
+from .task_runs import CLAIM, TaskRuns, _stamp
 
 log = logging.getLogger(__name__)
 
@@ -219,16 +218,16 @@ class TaskApplies:
             write_all(folder, planned, dirs, backup)
         except ApplyFailed as exc:
             if exc.restored:
-                self._end(aid, "failed", str(exc))
+                view = self._end(aid, "failed", str(exc))
                 self._drop(backup)  # nothing changed, so there is nothing to go back to
             else:
-                self._end(aid, "restore_failed", str(exc))  # the backup stays: it is the only way back
+                view = self._end(aid, "restore_failed", str(exc))  # the backup stays: it is the only way back
         except Exception:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("apply %s failed", aid)
-            self._end(aid, "interrupted", "An unexpected error stopped the write. Some files may already be changed. Use Restore the originals.")
+            view = self._end(aid, "interrupted", "An unexpected error stopped the write. Some files may already be changed. Use Restore the originals.")
         else:
-            self._end(aid, "applied", "")
-        return self._view(aid)
+            view = self._end(aid, "applied", "")
+        return view
 
     # ---- undo and keep ----------------------------------------------------------------------------------------------
 
@@ -282,11 +281,10 @@ class TaskApplies:
             except UndoRefused as exc:
                 raise WrongState(str(exc)) from exc
             except ApplyFailed as exc:
-                self._end(row.id, "restore_failed", str(exc))
-                return self._view(row.id)
-            self._end(row.id, "undone", "")
+                return self._end(row.id, "restore_failed", str(exc))
+            view = self._end(row.id, "undone", "")
             self._drop(backup)
-            return self._view(row.id)
+            return view
 
     def keep(self, rid: str, *, confirm_keep: bool, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """Accept the change as it is on disk: the apply becomes history and its backup is removed. The way back is gone after this."""
@@ -294,18 +292,17 @@ class TaskApplies:
             raise BadRequest("Confirm that you want to keep this change. Nothing was changed.")
         with CLAIM:
             _, row = self._live(rid, user, "keep")
-            self._end(row.id, "kept", "")
+            view = self._end(row.id, "kept", "")
             self._drop(self.root / row.id)
-            return self._view(row.id)
+            return view
 
     # ---- the record, and leftovers ----------------------------------------------------------------------------------
 
-    def _end(self, aid: str, status: str, error: str) -> None:
+    def _end(self, aid: str, status: str, error: str) -> dict[str, Any]:
+        """Record how an apply ended and return it as a page reads it. The answer is read in the SAME transaction that ends the apply: a run whose apply ended `failed` (not a live status) can be
+        deleted a moment later, and an answer read afterwards would be `apply_view(None)`, a crash after the action had happened (review of slice AX)."""
         with self.db.session() as s:
             s.execute(update(TaskApply).where(TaskApply.id == aid).values(status=status, error=error, updated_at=_stamp()))
-
-    def _view(self, aid: str) -> dict[str, Any]:
-        with self.db.session() as s:
             return apply_view(s.get(TaskApply, aid))
 
     def _drop(self, backup: Path) -> bool:

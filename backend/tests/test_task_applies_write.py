@@ -14,6 +14,7 @@ import uuid
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_erase_person import block, erase, ew  # noqa: F401  (ew is a pytest fixture)
 from test_plan_api import root  # noqa: F401  (root is a pytest fixture: a small repository)
@@ -435,6 +436,54 @@ def test_deleting_a_run_leaves_no_apply_backup_folder(make, root):
     undo(lab)
     lab.runs.delete(lab.rid)
     assert backups(lab) == []
+
+
+def test_a_delete_and_an_apply_at_the_same_moment_have_exactly_one_winner(make, root, monkeypatch):
+    """Review of slice AX, Important 2: Delete looked, found no live apply, and was about to delete when the other window's Apply claimed, wrote the folder, and lost its record to the delete (its
+    backup was then swept at the next start). Delete now holds the same lock as an apply's claim, so the apply must WAIT for it and then find the run gone."""
+    lab = checking(make, root)
+    before = lab.tree()
+    real, other = Session.delete, {}
+
+    def delete(self, obj):
+        if isinstance(obj, TaskRun) and "thread" not in other:  # Delete has made its three looks and is about to delete the run
+
+            def apply_in_the_other_window():
+                try:
+                    other["view"] = go(lab)
+                except Exception as exc:  # noqa: BLE001 - the test reads what it was
+                    other["error"] = exc
+
+            other["thread"] = threading.Thread(target=apply_in_the_other_window)
+            other["thread"].start()
+            other["thread"].join(0.5)
+            other["waited"] = other["thread"].is_alive()  # it is waiting for the delete to finish, not writing
+        return real(self, obj)
+
+    monkeypatch.setattr(Session, "delete", delete)
+    lab.runs.delete(lab.rid)
+    other["thread"].join(10)
+    assert other["waited"] is True
+    assert "view" not in other and isinstance(other.get("error"), SessionNotFound)  # the apply found no run
+    assert lab.tree() == before  # the folder was not touched
+    assert rows(lab) == [] and backups(lab) == []  # and no record or backup was left behind
+
+
+def test_a_run_deleted_right_after_a_failed_apply_ended_does_not_crash_the_answer(make, root, monkeypatch):
+    """Review of slice AX, Important 2 (the other half): `failed` is not a live status, so the run can be deleted the moment the apply ends, and the answer, read from the database afterwards, was
+    `apply_view(None)`: a 500 after the action had happened. The answer is now read in the same transaction that ended the apply."""
+    lab = checking(make, root)
+    Lock(monkeypatch)  # every replace is refused: the write fails and is put back
+    dropped = service.TaskApplies._drop
+
+    def drop_then_the_run_is_deleted(self, backup):
+        found = dropped(self, backup)
+        lab.runs.delete(lab.rid)  # the person's other window deletes the run right after the apply ended
+        return found
+
+    monkeypatch.setattr(service.TaskApplies, "_drop", drop_then_the_run_is_deleted)
+    view = go(lab)
+    assert view["status"] == "failed" and view["live"] is False
 
 
 # ---- work, erase, sweep ----------------------------------------------------------------------------------------------------------------------

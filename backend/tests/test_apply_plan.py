@@ -167,6 +167,33 @@ def test_a_proposal_that_kept_no_text_is_refused_in_words(tmp_path):
     assert "did not keep" in str(caught.value)
 
 
+def test_a_proposal_that_empties_a_file_is_planned_and_is_not_called_an_old_run(tmp_path):
+    """An empty text is a real proposal when it empties a file (it has lines removed and a recorded base); "this run is from before runs kept it" is only said when lines were added and no text is
+    held (review of slice AX, Important 3: running the plan again gives the same answer, so the old words sent a person in a loop)."""
+    put(tmp_path, "pkg/__init__.py", b"x = 1\n")
+    made = proposal(tmp_path, "pkg/__init__.py", "")
+    assert made.text == "" and made.removed == 1 and made.added == 0 and made.base
+    (planned,) = plan(tmp_path, [made])
+    assert planned.after == b"" and planned.before == b"x = 1\n" and not planned.new and planned.removed == 1
+
+
+def test_an_old_run_that_added_lines_but_kept_no_text_is_still_refused_whatever_the_file(tmp_path):
+    made = dataclasses.replace(proposal(tmp_path, "pkg/new.py", "x = 1\n"), text="")  # a new file whose text a run from before slice AT did not keep
+    assert made.added == 1
+    with pytest.raises(ap.ApplyRefused) as caught:
+        plan(tmp_path, [made])
+    assert "did not keep" in str(caught.value)
+
+
+def test_a_proposal_whose_text_cannot_be_written_as_utf8_is_refused_in_words_not_with_a_crash(tmp_path):
+    """A lone surrogate survives a model's JSON and a run's row, but no file can hold it (review of slice AX, Minor 2: the preview answered 500)."""
+    put(tmp_path, "a.py", b"x = 1\n")
+    made = dataclasses.replace(proposal(tmp_path, "a.py", "x = 2\n"), text="x = " + chr(0xD800) + "\n")
+    with pytest.raises(ap.ApplyRefused) as caught:
+        plan(tmp_path, [made])
+    assert "'a.py'" in str(caught.value) and "UTF-8" in str(caught.value)
+
+
 def test_a_proposal_that_did_not_record_the_file_it_was_made_from_is_refused_in_words(tmp_path):
     put(tmp_path, "a.py", b"x = 1\n")
     made = [dataclasses.replace(proposal(tmp_path, "a.py", "x = 2\n"), base="")]  # a run from before proposals carried a fingerprint

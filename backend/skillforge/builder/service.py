@@ -49,6 +49,7 @@ from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
 from .task_applies import TaskApplies
 from .task_checks import TaskChecks
+from .task_commits import TaskCommits
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
 from .usage import usage_summary
@@ -115,6 +116,7 @@ class Builder:
         builder.retention.run_if_due()  # once at start; after this, at most once a day
         builder.task_checks.sweep()  # a check that was working was just marked failed, so any copy it left is nobody's: remove it
         builder.task_applies.sweep()  # an apply that was writing is now `interrupted` and keeps its backup; a backup folder no apply holding a way back owns is nobody's: remove it
+        builder.task_commits.sweep()  # a commit that was being made is now `interrupted` (its branch may exist and is the person's to look at); git's working folders it left are nobody's: remove them
         builder.installer.sweep()  # and an install it left half made (a private folder in the saved packages, or the files staged for one) is nobody's too
         return builder
 
@@ -197,6 +199,13 @@ class Builder:
         """Applying a run's change to the person's own folder (slice AX): the one place a run's edits are written. No model is asked, no process is started and no network is used; the backup of
         each apply is kept in a folder of this server's data folder named by the apply's id. It is off in the hosted version (the routes say so)."""
         return TaskApplies(self.db, self.task_runs, self.builds_root.parent / "applies")
+
+    @property
+    def task_commits(self) -> TaskCommits:
+        """Putting an applied change on a new git branch (slice AZ): one commit of exactly the applied files, made with git's plumbing so the person's branch, index and files are not touched. No model
+        is asked and nothing is pushed; git's private working places are kept in a folder of this server's data folder. It is off in the hosted version (the routes say so)."""
+        applies = self.task_applies
+        return TaskCommits(self.db, applies.runs, applies, self.builds_root.parent / "commits")
 
     @property
     def evals(self) -> EvalRuns:

@@ -242,6 +242,12 @@ describe("when the section is shown", () => {
     expect(showCommit(run, preview({ apply_status: "undone", commit: made() }))).toBe(true);
   });
 
+  it("stays for a change that was kept with no commit, so the page can say to commit by hand", () => {
+    expect(showCommit(run, preview({ apply_status: "kept", commit: null }))).toBe(true);
+    expect(showCommit({ proposed: 1, status: "working" }, preview({ apply_status: "kept" }))).toBe(false);
+    expect(showCommit(run, preview({ apply_status: "kept", local: false }))).toBe(false);
+  });
+
   it("is hidden until there is something to put on a branch", () => {
     expect(showCommit(run, null)).toBe(false);
     expect(showCommit(run, preview({ apply_status: "" }))).toBe(false); // never applied

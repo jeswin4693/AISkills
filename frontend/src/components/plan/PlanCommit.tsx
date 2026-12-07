@@ -89,6 +89,7 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
   const c = preview.commit;
   const made = c !== null && c.state !== "";
   const committed = c !== null && c.state === "committed";
+  const kept = preview.apply_status === "kept" && !made; // Keep removed the saved originals: a branch cannot be made from this change here, so the page says how to do it by hand
   const subject = typed ?? preview.subject;
   const problem = subjectProblem(subject);
   const gate = canCommitNow(preview, confirm, ack, subject);
@@ -217,44 +218,48 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
                 </ul>
               </Alert>
             )}
-            <fieldset className="space-y-2 rounded-md border border-border p-3">
-              <legend className="px-1 font-medium">Make the commit</legend>
-              <label className="block space-y-1">
-                <span className="font-medium">Subject line</span>
-                <input
-                  type="text"
-                  className={INPUT}
-                  value={subject}
-                  maxLength={SUBJECT_MAX * 4}
-                  aria-invalid={problem !== ""}
-                  aria-describedby="commit-subject-help"
-                  onChange={(e) => setTyped(e.target.value)}
-                />
-              </label>
-              <p id="commit-subject-help" className={`text-xs ${problem !== "" ? "text-bad" : "text-muted"}`}>
-                {problem !== "" ? problem : `The first line of the commit message, at most ${SUBJECT_MAX} characters. It is the only words you write here.`}
-              </p>
-              <label className="flex items-start gap-2">
-                <input type="checkbox" className="mt-1 size-4" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
-                <span>{COMMIT_CONFIRM}</span>
-              </label>
-              {preview.check?.needs_acknowledge && (
-                <label className="flex items-start gap-2">
-                  <input type="checkbox" className="mt-1 size-4" checked={ack} onChange={(e) => setAck(e.target.checked)} />
-                  <span>{COMMIT_ACK_LABEL(preview.check.outcome)}</span>
+            {!kept && (
+              <fieldset className="space-y-2 rounded-md border border-border p-3">
+                <legend className="px-1 font-medium">Make the commit</legend>
+                <label className="block space-y-1">
+                  <span className="font-medium">Subject line</span>
+                  <input
+                    type="text"
+                    className={INPUT}
+                    value={subject}
+                    maxLength={SUBJECT_MAX * 4}
+                    aria-invalid={problem !== ""}
+                    aria-describedby="commit-subject-help"
+                    onChange={(e) => setTyped(e.target.value)}
+                  />
                 </label>
-              )}
-              <div className="space-y-1.5">
-                <Button variant="primary" busy={busy === "commit"} disabled={!gate.ok || !idle} onClick={() => void make()}>
-                  Put it on a new branch
-                </Button>
-                {!gate.ok && preview.reasons.length === 0 && <p className="text-xs text-muted">{gate.why}</p>}
-              </div>
-            </fieldset>
+                <p id="commit-subject-help" className={`text-xs ${problem !== "" ? "text-bad" : "text-muted"}`}>
+                  {problem !== "" ? problem : `The first line of the commit message, at most ${SUBJECT_MAX} characters. It is the only words you write here.`}
+                </p>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1 size-4" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+                  <span>{COMMIT_CONFIRM}</span>
+                </label>
+                {preview.check?.needs_acknowledge && (
+                  <label className="flex items-start gap-2">
+                    <input type="checkbox" className="mt-1 size-4" checked={ack} onChange={(e) => setAck(e.target.checked)} />
+                    <span>{COMMIT_ACK_LABEL(preview.check.outcome)}</span>
+                  </label>
+                )}
+                <div className="space-y-1.5">
+                  <Button variant="primary" busy={busy === "commit"} disabled={!gate.ok || !idle} onClick={() => void make()}>
+                    Put it on a new branch
+                  </Button>
+                  {!gate.ok && preview.reasons.length === 0 && <p className="text-xs text-muted">{gate.why}</p>}
+                </div>
+              </fieldset>
+            )}
 
-            {(preview.reasons.length > 0 || actionError) && (
+            {(kept || preview.reasons.length > 0 || actionError) && (
               <div aria-label="Doing the same by hand" className="space-y-2 rounded-md border border-border p-3">
-                <p className="font-medium">Or do the same by hand:</p>
+                <p className="font-medium">
+                  {kept ? "This change was kept, so no branch can be made from it here. To put it on a branch yourself:" : "Or do the same by hand:"}
+                </p>
                 {byHand.length > 0 ? (
                   byHand.map((command) => <CopyCommand key={command} command={command} />)
                 ) : (

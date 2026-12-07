@@ -116,7 +116,10 @@ export function undoBranchNote(c: TaskApplyCommit): string {
   return `The branch ${c.branch} stays after an undo. If you do not want it, remove it with git branch -D ${c.branch}.`;
 }
 
-/** The section is for a run that has ended with proposals, read a folder on this computer, and whose change is applied, or that already holds a commit record. Nothing is drawn until the preview arrived. */
+/**
+ * The section is for a run that has ended with proposals, read a folder on this computer, and whose change is applied, was kept (the saved originals are gone, so the page says to commit by hand), or
+ * already holds a commit record. Nothing is drawn until the preview arrived.
+ */
 export function showCommit(run: Pick<TaskRun, "proposed"> & { status: string }, p: TaskCommitPreview | null): boolean {
-  return p !== null && p.local === true && run.proposed > 0 && (run.status === "done" || run.status === "stopped") && (p.apply_status === "applied" || p.commit !== null);
+  return p !== null && p.local === true && run.proposed > 0 && (run.status === "done" || run.status === "stopped") && (p.apply_status === "applied" || p.apply_status === "kept" || p.commit !== null);
 }

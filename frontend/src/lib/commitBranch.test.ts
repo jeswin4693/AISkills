@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, byHandCommands, canCommitNow, commitBody, commitLine, logCommand, showCommit, subjectProblem, switchHelp, undoBranchNote,
+  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, byHandCommands, canCommitNow, commitBody, commitLine, logCommand, offered, showCommit, subjectProblem, switchHelp, undoBranchNote,
 } from "./commitBranch";
 import type { TaskApplyCheck, TaskApplyCommit, TaskCommitPreview } from "./types";
 
@@ -255,6 +255,27 @@ describe("when the section is shown", () => {
     expect(showCommit(run, preview({ local: false }))).toBe(false); // a copy of a GitHub repository
     expect(showCommit({ proposed: 0, status: "done" }, preview())).toBe(false);
     expect(showCommit({ proposed: 1, status: "working" }, preview())).toBe(false);
+  });
+});
+
+describe("what the section offers", () => {
+  it("offers the form when nothing was tried, or when an earlier try was interrupted (the server says: delete the branch and try again)", () => {
+    expect(offered(preview())).toBe("form");
+    expect(offered(preview({ commit: made({ state: "", error: "git said no" }) }))).toBe("form"); // a clean failure: the person may try again
+    expect(offered(preview({ commit: made({ state: "interrupted", error: "the branch may exist" }) }))).toBe("form");
+  });
+
+  it("offers only what became of it once a branch was made or is being made", () => {
+    expect(offered(preview({ commit: made() }))).toBe("made");
+    expect(offered(preview({ commit: made({ state: "committing" }) }))).toBe("made");
+    expect(offered(preview({ apply_status: "undone", commit: made() }))).toBe("made"); // the branch stays after an undo
+    expect(offered(preview({ apply_status: "kept", commit: made() }))).toBe("made");
+  });
+
+  it("offers a hint, and no button, for a change that was kept with no commit", () => {
+    expect(offered(preview({ apply_status: "kept", commit: null }))).toBe("hint");
+    expect(offered(preview({ apply_status: "kept", commit: made({ state: "interrupted" }) }))).toBe("hint"); // Keep removed the saved originals: the server refuses a new try, so only the by-hand way is left
+    expect(offered(preview({ apply_status: "kept", commit: made({ state: "", error: "git said no" }) }))).toBe("hint");
   });
 });
 

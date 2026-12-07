@@ -110,6 +110,17 @@ export function logCommand(branch: string): string {
   return isPlain(branch) ? `git log ${branch}` : "";
 }
 
+/**
+ * What the section offers. `form`: a commit can be asked for (nothing was tried, a try failed cleanly, or one was interrupted: the server's own words say to delete the branch and try again).
+ * `made`: a branch was made or is being made, so only what became of it is shown. `hint`: the change was kept, Keep removed the saved originals and the server refuses a new try, so only the by-hand
+ * way is left. The server judges every try again; this only decides what is drawn.
+ */
+export function offered(p: Pick<TaskCommitPreview, "apply_status" | "commit">): "form" | "made" | "hint" {
+  const state = p.commit?.state ?? "";
+  if (state === "committed" || state === "committing") return "made";
+  return p.apply_status === "kept" ? "hint" : "form";
+}
+
 /** Shown in the Undo box when a commit exists: Undo puts the files back and leaves the branch, so it says how to remove the branch if it is not wanted. */
 export function undoBranchNote(c: TaskApplyCommit): string {
   if (!isPlain(c.branch)) return "The branch made from this change stays after an undo. Remove it yourself with git branch -D if you do not want it.";

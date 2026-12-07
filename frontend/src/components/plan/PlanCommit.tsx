@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { checkTitle } from "@/lib/applyChange";
 import {
-  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, SUBJECT_MAX, byHandCommands, canCommitNow, commitLine, logCommand, showCommit, subjectProblem, switchHelp,
+  COMMIT_ACK_LABEL, COMMIT_CONFIRM, COMMIT_WILL_NOT, SUBJECT_MAX, byHandCommands, canCommitNow, commitLine, logCommand, offered, showCommit, subjectProblem, switchHelp,
 } from "@/lib/commitBranch";
 import { outcomeTone } from "@/lib/taskCheck";
 import type { TaskCheckOutcome, TaskRun } from "@/lib/types";
@@ -87,9 +87,9 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
   if (!showCommit(run, preview)) return null;
 
   const c = preview.commit;
-  const made = c !== null && c.state !== "";
+  const made = c !== null && c.state !== ""; // there is something to say about an earlier try (it may have been interrupted)
   const committed = c !== null && c.state === "committed";
-  const kept = preview.apply_status === "kept" && !made; // Keep removed the saved originals: a branch cannot be made from this change here, so the page says how to do it by hand
+  const offer = offered(preview);
   const subject = typed ?? preview.subject;
   const problem = subjectProblem(subject);
   const gate = canCommitNow(preview, confirm, ack, subject);
@@ -205,7 +205,7 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
           </div>
         )}
 
-        {!made && (
+        {offer !== "made" && (
           <div className="space-y-3">
             {preview.reasons.length > 0 && (
               <Alert tone="warn" title="A branch cannot be made now">
@@ -218,7 +218,7 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
                 </ul>
               </Alert>
             )}
-            {!kept && (
+            {offer === "form" && (
               <fieldset className="space-y-2 rounded-md border border-border p-3">
                 <legend className="px-1 font-medium">Make the commit</legend>
                 <label className="block space-y-1">
@@ -255,10 +255,10 @@ export function PlanCommit({ run, refresh = 0, onChanged }: { run: TaskRun; refr
               </fieldset>
             )}
 
-            {(kept || preview.reasons.length > 0 || actionError) && (
+            {(offer === "hint" || preview.reasons.length > 0 || actionError) && (
               <div aria-label="Doing the same by hand" className="space-y-2 rounded-md border border-border p-3">
                 <p className="font-medium">
-                  {kept ? "This change was kept, so no branch can be made from it here. To put it on a branch yourself:" : "Or do the same by hand:"}
+                  {offer === "hint" ? "This change was kept, so no branch can be made from it here. To put it on a branch yourself:" : "Or do the same by hand:"}
                 </p>
                 {byHand.length > 0 ? (
                   byHand.map((command) => <CopyCommand key={command} command={command} />)

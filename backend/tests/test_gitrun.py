@@ -1,0 +1,194 @@
+"""Slice AZ, task 1: the one place git is started (`conductor/gitrun.py`, docs/branch-commit.md).
+
+The commit step of a task run is the first thing in this product that starts a program on the person's own repository. These tests pin what makes that acceptable: only a short list of git
+sub-commands can be asked for, every call runs under the same overrides and a cleaned environment, and **none of the repository's own programs starts** (a hook, a `core.fsmonitor` command, a
+signing program, an editor). The last one is proved against real git, with a control that shows plain git DOES start three of them, so an empty marker file means something.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, make_repo
+
+from skillforge.conductor import gitrun
+from skillforge.conductor.gitrun import ALLOWED, OUTPUT_CAP, Git, GitRefused, git_environment
+
+needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+
+PAT = ("Pat", "pat@example.com")
+
+
+def test_the_allowed_list_is_exactly_the_eleven_subcommands():
+    assert set(ALLOWED) == {
+        "rev-parse", "check-attr", "check-ignore", "ls-tree", "read-tree", "hash-object", "update-index", "write-tree", "commit-tree", "update-ref", "check-ref-format",
+    }
+    assert len(ALLOWED) == 11
+
+
+def test_only_the_listed_subcommands_are_started(tmp_path, monkeypatch):
+    def started(*a, **k):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(subprocess, "run", started)
+    monkeypatch.setattr(subprocess, "Popen", started)
+    g = Git(tmp_path, tmp_path / "scratch", exe="git")
+    for sub, args in (("status", ()), ("commit", ("-m", "x")), ("config", ("--get", "user.name")), ("push", ()), ("add", ("-A",)), ("", ())):
+        with pytest.raises(GitRefused):
+            g.run(sub, *args)
+
+
+def test_the_environment_is_cleaned(tmp_path, monkeypatch):
+    dirty = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_EXTERNAL_DIFF", "GIT_CONFIG_COUNT")
+    for var in dirty:
+        monkeypatch.setenv(var, "x")
+    env = git_environment(tmp_path)
+    for var in dirty:
+        assert var not in env
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_TERMINAL_PROMPT"] == "0"
+    assert env["GIT_OPTIONAL_LOCKS"] == "0"
+    assert env["HOME"] == str(tmp_path) and env["USERPROFILE"] == str(tmp_path) and env["XDG_CONFIG_HOME"] == str(tmp_path)
+    reading = git_environment(tmp_path, read_config=True)
+    for var in dirty + ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
+        assert var not in reading
+    assert reading["GIT_TERMINAL_PROMPT"] == "0" and reading["GIT_OPTIONAL_LOCKS"] == "0"
+    assert reading.get("HOME") == os.environ.get("HOME")  # a read of the person's own settings looks where they are
+
+
+def by_hand(call, branch: str) -> str:
+    """The whole by-hand commit, as the commit step will make it, plus the read calls that come before it. `call(sub, *args, stdin=None, ok=(0,))` returns the output as text."""
+    head = call("rev-parse", "--verify", "HEAD^{commit}")
+    call("rev-parse", "--show-toplevel")
+    call("check-attr", "filter", "--", "a.txt")
+    call("check-ignore", "-q", "--", "a.txt", ok=(0, 1))
+    call("ls-tree", "-z", "HEAD", "--", "a.txt")
+    call("read-tree", "HEAD")
+    blob = call("hash-object", "-w", "--stdin", "--path=a.txt", stdin=b"b\n")
+    call("update-index", "--add", "--cacheinfo", f"100644,{blob},a.txt")
+    tree = call("write-tree")
+    commit = call("commit-tree", tree, "-p", head, stdin=b"msg\n")
+    call("update-ref", f"refs/heads/{branch}", commit, "0" * 40)
+    return commit
+
+
+@needs_git
+def test_a_program_of_the_repository_never_starts(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.txt": b"a\n"})
+    marker = tmp_path / "marker.txt"
+    marker.write_text("")
+    install_markers(repo, marker)
+
+    g = Git(repo, tmp_path / "scratch").with_index(tmp_path / "scratch" / "index")
+
+    def isolated(sub, *args, stdin=None, ok=(0,)):
+        done = g.run(sub, *args, stdin=stdin, author=PAT if sub == "commit-tree" else None)
+        assert done.code in ok, done.err
+        return done.out.decode().strip()
+
+    by_hand(isolated, "sf/isolated")
+    assert marker.read_text() == "", "a program of the repository was started by the isolated calls"
+    assert git(repo, "rev-parse", "--verify", "refs/heads/sf/isolated")  # and the work really was done
+
+    # The control: the same calls through plain git, with the repository's settings in force.
+    env = {**os.environ, "GIT_INDEX_FILE": str(tmp_path / "plain-index")}
+
+    def plain(sub, *args, stdin=None, ok=(0,)):
+        done = subprocess.run(["git", "-C", str(repo), sub, *args], input=stdin, capture_output=True, env=env)
+        assert done.returncode in ok, done.stderr
+        return done.stdout.decode().strip()
+
+    by_hand(plain, "sf/plain")
+    started = set(marker.read_text().split())
+    assert {"fsmonitor", "post-index-change", "reference-transaction"} <= started, f"the markers do not work, so an empty file proves nothing (started: {started})"
+
+
+@needs_git
+def test_config_reads_see_the_persons_global_settings(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    g = Git(tmp_path, tmp_path / "scratch")
+    assert g.config_value("user.name") == "Pat"
+    assert g.config_value("user.email") == "pat@example.com"
+    assert g.config_value("no.such.key") is None
+
+
+@needs_git
+def test_the_stored_text_settings_are_passed_to_the_isolated_calls(tmp_path, monkeypatch):
+    home = isolate_git(monkeypatch, tmp_path)
+    (home / ".gitconfig").write_text(HOME_CONFIG + "[core]\n\tautocrlf = true\n[safe]\n\tdirectory = *\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.txt": b"a\n"})
+    real, calls = subprocess.run, []
+
+    def record(argv, *a, **k):
+        calls.append(list(argv))
+        return real(argv, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", record)
+    Git(repo, tmp_path / "scratch").run("hash-object", "--stdin", stdin=b"x\n")
+    hashed = next(c for c in calls if "hash-object" in c)
+    assert any(a == "-c" and b == "core.autocrlf=true" for a, b in zip(hashed, hashed[1:]))
+    assert not any("safe.directory" in part for part in hashed)
+
+
+def test_git_missing_is_a_refusal_in_words(tmp_path, monkeypatch):
+    monkeypatch.setattr(gitrun.shutil, "which", lambda *_a, **_k: None)
+    g = Git(tmp_path, tmp_path / "scratch")
+    with pytest.raises(GitRefused, match="git was not found"):
+        g.run("rev-parse", "--show-toplevel")
+
+
+def test_dubious_ownership_is_refused_in_words(tmp_path, monkeypatch):
+    def fake(argv, *a, **k):
+        return subprocess.CompletedProcess(argv, 128, b"", b"fatal: detected dubious ownership in repository at 'C:/secret/place'\n")
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    with pytest.raises(GitRefused) as seen:
+        Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
+    assert "trust" in str(seen.value)
+    assert "secret" not in str(seen.value) and "place" not in str(seen.value)
+
+
+def test_a_hung_git_and_too_much_output_are_refused(tmp_path, monkeypatch):
+    def hung(argv, *a, **k):
+        raise subprocess.TimeoutExpired(argv, 30)
+
+    monkeypatch.setattr(subprocess, "run", hung)
+    with pytest.raises(GitRefused, match="did not answer"):
+        Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
+
+    def huge(argv, *a, **k):
+        return subprocess.CompletedProcess(argv, 0, b"x" * (OUTPUT_CAP + 1), b"")
+
+    monkeypatch.setattr(subprocess, "run", huge)
+    with pytest.raises(GitRefused, match="too much"):
+        Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
+
+
+@needs_git
+def test_a_folder_that_looks_like_a_repository_starts_nothing(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"sub/keep.txt": b"x\n"})
+    marker = tmp_path / "marker.txt"
+    marker.write_text("")
+    lure = tmp_path / "lure.sh"
+    lure.write_text(f'#!/bin/sh\necho lure >> "{marker.as_posix()}"\nprintf "\\0"\n', encoding="utf-8", newline="\n")
+    sub = repo / "sub"
+    (sub / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (sub / "objects").mkdir()
+    (sub / "refs").mkdir()
+    (sub / "config").write_text(f"[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tfsmonitor = '{lure.as_posix()}'\n", encoding="utf-8")
+
+    plain = git(sub, "rev-parse", "--is-bare-repository", check=False)  # what plain git makes of the look-alike folder
+    done = Git(sub, tmp_path / "scratch").run("rev-parse", "--is-bare-repository")
+    assert done.out.decode().strip() != "true", "the project's own files were taken for a repository"
+    assert marker.read_text() == ""
+    if plain != "true":
+        pytest.skip("this git does not take the look-alike folder for a repository, so there was nothing to guard against")

@@ -593,7 +593,8 @@ uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requ
 
 # 2. Run the tests (offline)
 cd backend
-C:\dev\venvs\aiskills\Scripts\python.exe -m pytest
+C:\dev\venvs\aiskills\Scripts\python.exe -m pytest            # one after another: about 17 minutes
+C:\dev\venvs\aiskills\Scripts\python.exe -m pytest -n 6       # on 6 workers at once (pytest-xdist): about 6 minutes, the same tests
 
 # 3. For the AI parts later: copy .env.example to .env, then set LLM_MODEL and your API key
 #    (GOOGLE_API_KEY for Gemini, OPENAI_API_KEY, or ANTHROPIC_API_KEY for provider anthropic). Never commit .env.

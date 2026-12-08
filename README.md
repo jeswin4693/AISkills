@@ -542,7 +542,7 @@ After Apply has written a run's change into your folder, the Task Plan page has 
 - **What the page never says:** that the change works, is safe, is correct or was tested. The commit message says: "Made without the project's hooks and not signed. Nothing was run or tested."
 - **Four real runs** (the configured model, real git, scratch repositories): a new file plus an edit (**37 programs started, every one an allowed git call with the overrides, 0 of the planted hook and fsmonitor markers ran, against 6 for plain git as the control; preview 0.73 s, commit 1.45 s**), a CRLF file in a sub-folder (stored byte for byte as `git add` would), a Git LFS filter (refused, nothing written), and your own edit (refused, naming the file).
 - **Checked:** **207 deliberate breaks** of the rules, every one caught in the end (19 first-time survivors strengthened; two of them, "a bare repository" and "outside a work tree", only by tests with a faked git answer, because real git cannot tell them apart from the next guard), one more in the real browser; backend **6,041 passed / 12 skipped**, web **742 and a clean typecheck**, browser **192 of 192**; **one independent review: 1 Critical (git fetched in a partial clone and started the repository's own fetch program), 2 Important (the preview started a file's filter program when another file had an empty `filter=`; a file the repository holds with Windows line endings was refused with a false reason), all three fixed test-first and then broken on purpose (11 breaks, 10 caught first time, 1 strengthened), and 8 Minor [listed in the doc](docs/branch-commit.md)**.
-- **Limits, plainly:** not a security boundary (the overrides name the settings known to start a program: a net, not a proof); the commit is unsigned and made without your hooks, so a project that needs either commits by hand; the change stays uncommitted on your own branch until you undo it or switch; a global ignore file written with `~` is not read; tested with git 2.53 on Windows only (the no-fetch guarantee needs git 2.45 or newer).
+- **Limits, plainly:** not a security boundary (the overrides name the settings known to start a program: a net, not a proof); the commit is unsigned and made without your hooks, so a project that needs either commits by hand; the change stays uncommitted on your own branch until you undo it or switch; tested with git 2.53 on Windows and git 2.47.3 on Linux, see [docs/linux-tests.md](docs/linux-tests.md) (the no-fetch guarantee needs git 2.45 or newer).
 
 ## Run the local API (the web UI talks to it)
 
@@ -595,6 +595,9 @@ uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requ
 cd backend
 C:\dev\venvs\aiskills\Scripts\python.exe -m pytest            # one after another: about 17 minutes
 C:\dev\venvs\aiskills\Scripts\python.exe -m pytest -n 6       # on 6 workers at once (pytest-xdist): about 6 minutes, the same tests
+cd ..
+powershell -File scripts\linux-tests.ps1                      # the same tests on Linux git, in a throwaway container (Docker in WSL): see docs/linux-tests.md
+cd backend
 
 # 3. For the AI parts later: copy .env.example to .env, then set LLM_MODEL and your API key
 #    (GOOGLE_API_KEY for Gemini, OPENAI_API_KEY, or ANTHROPIC_API_KEY for provider anthropic). Never commit .env.

@@ -1937,11 +1937,11 @@ try {
     await shot(page, "35k-run-checks-phone");
     await page.setViewportSize({ width: 1280, height: 900 });
   });
-  await step("a run whose two different changes leave the same test failing is stopped by code, which names the test and says it did not decide the change is wrong", async () => {
+  await step("a run whose checks find the same test failing twice is stopped by code, which names the test and says it did not decide the change is wrong", async () => {
     fs.writeFileSync(loopModeFile, "thrash");
     await armChecks();
     await startRun().click();
-    const verdict = runBox().getByText(/^Stopped: the same test failed after two different changes \("test_routes\.Routes\.test_route"\)\./);
+    const verdict = runBox().getByText(/^Stopped: the same test failed in two of the checks \("test_routes\.Routes\.test_route"\)\./);
     await verdict.waitFor({ timeout: 60000 });
     assert.ok((await verdict.innerText()).includes("it did not decide the change is wrong"), "the stop is not a judgement");
     await runBox().getByRole("heading", { name: "Checks the model asked for (2 of 3)" }).waitFor();

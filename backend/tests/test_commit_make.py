@@ -613,3 +613,52 @@ def test_a_partial_clone_never_makes_git_fetch_a_missing_file(env):
     assert marker.read_text() == "", "git started the fetch program of the repository's own settings"
     assert git(clone, "rev-parse", f"refs/heads/{BRANCH}")  # and the work really was done
     assert git(clone, "show", f"{BRANCH}:keep/a.txt") == "a2"
+
+
+# ---- folder names that only Linux allows (slice BB, task 2: the git-branch tests were run on Linux git; review item M8 of slice AZ said these cannot be made on Windows; docs/superpowers/specs/2026-12-08-linux-git-design.md) ----
+
+only_on_linux = pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold a trailing space, a tab, a quote, a backslash or a line break")
+
+
+@needs_git
+@only_on_linux
+@pytest.mark.parametrize(
+    "name",
+    ["sub ", "trail  ", "sub /deep ", "t\tab", 'q"uote', "back\\slash", "x/ y /z"],
+    ids=["trailing space", "two trailing spaces", "trailing space in a parent folder", "tab", "quote", "backslash", "spaces around a folder"],
+)
+def test_a_commit_from_a_project_with_an_awkward_folder_name_holds_the_files_in_that_folder(env, name):
+    # The look used to trim git's answer about where the project sits, so a trailing space would have named a folder that is not there. Real Linux git: the look is clean, the prefix is exact, the files land in that folder.
+    repo = repo_with(env, {f"{name}/a.py": b"a = 1\n", "top.txt": b"t\n"})
+    project = repo / name
+    staged = [edit(project, "a.py", b"a = 2\n"), added(project, "new.py", b"n = 1\n")]
+    sha = commit(project, staged, env)
+    names = sorted(n for n in git(repo, "ls-tree", "-r", "--name-only", "-z", sha).split("\0") if n)
+    assert names == sorted([f"{name}/a.py", f"{name}/new.py", "top.txt"]), names
+    assert git(repo, "show", f"{sha}:{name}/a.py") == "a = 2" and git(repo, "show", f"{sha}:{name}/new.py") == "n = 1" and git(repo, "show", f"{sha}:top.txt") == "t"
+
+
+@needs_git
+@only_on_linux
+def test_a_repository_whose_own_folder_ends_in_a_space_is_read_exactly(env):
+    top = env / "top "
+    make_repo(top, {"proj/a.py": b"a = 1\n", "top.txt": b"t\n"})
+    project = top / "proj"
+    staged = [edit(project, "a.py", b"a = 2\n"), added(project, "new.py", b"n = 1\n")]
+    sha = commit(project, staged, env)
+    names = sorted(n for n in git(top, "ls-tree", "-r", "--name-only", "-z", sha).split("\0") if n)
+    assert names == ["proj/a.py", "proj/new.py", "top.txt"], names
+
+
+@needs_git
+@only_on_linux
+@pytest.mark.parametrize("name", ["a\nb", "a\nb/c d"], ids=["a line break in the folder name", "a line break in a parent folder"])
+def test_a_project_whose_folder_name_holds_a_line_break_is_refused_in_words_and_nothing_is_made(env, name):
+    # git prints the place of such a folder with the line break inside it, which cannot be told from a wrong answer, so the look refuses instead of guessing (real git, not a faked answer).
+    repo = repo_with(env, {f"{name}/a.py": b"a = 1\n", "top.txt": b"t\n"})
+    project = repo / name
+    found = look_at_repository(Git(project, env / "scratch"), [edit(project, "a.py", b"a = 2\n")], BRANCH)
+    assert found.problems == [commit_module.PLACE_NOT_UNDERSTOOD], found.problems
+    assert str(env) not in found.problems[0], "the words never hold a path"
+    assert found.blobs == {} and found.head == "" and found.prefix == ""
+    assert git(repo, "for-each-ref", "refs/heads/skillforge") == "", "no branch was made"

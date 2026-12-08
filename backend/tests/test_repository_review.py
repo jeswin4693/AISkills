@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -64,9 +65,10 @@ def test_network_paths_are_not_read(make):
         assert r.status_code == 400 and "network" in r.json()["detail"].lower(), p
 
 
-def test_a_folder_with_dot_dot_is_named_by_the_folder_it_is(make, root):
+@pytest.mark.parametrize("sep", ["/", pytest.param(BS, marks=pytest.mark.skipif(os.sep != BS, reason="a backslash separates folders only on Windows; on Linux it is one odd folder name"))])
+def test_a_folder_with_dot_dot_is_named_by_the_folder_it_is(make, root, sep):
     (root / "sub").mkdir()
-    doc = post(make([]), "/api/repos/analyze", path=str(root / "sub") + BS + "..").json()
+    doc = post(make([]), "/api/repos/analyze", path=str(root / "sub") + sep + "..").json()
     assert doc["name"] == root.name
 
 

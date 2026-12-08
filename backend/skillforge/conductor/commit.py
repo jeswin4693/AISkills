@@ -355,6 +355,12 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
                             f"'{s.path}' is held by the repository's last commit with its line endings exactly as they are on disk, but your git settings (core.autocrlf or core.eol) would store "
                             "them converted, so a commit made here would change every line ending of the file as well. Commit it with git itself, or change the setting."
                         )
+                    elif s.original is not None and original is None:
+                        # git REFUSED to hash the original, so there is nothing to compare with the last commit: "different" would be a guess, and "your own edit" a claim nobody made.
+                        problems.append(
+                            f"'{s.path}' as it was before this change could not be prepared the way git would store it (for example a line-ending setting refused it), so it cannot be compared "
+                            "with the repository's last commit and this step cannot tell whether you edited it. Commit it with git itself, or undo this apply."
+                        )
                     else:
                         problems.append(
                             f"'{s.path}' had changes of your own that are not committed (it was edited before this change was applied), so a commit of it would carry your edit as well. "
@@ -387,11 +393,11 @@ def _ok(done: GitResult, what: str) -> None:
         raise CommitFailed(f"git could not {what}, so no branch was made.")
 
 
-def _object(done: GitResult, what: str) -> str:
-    """The one object id a successful call printed; anything else is a failure."""
+def _object(done: GitResult, what: str, hint: str = "") -> str:
+    """The one object id a successful call printed; anything else is a failure. `hint` is a likely cause that the failing call can name (what git printed is never shown, so it cannot say it itself)."""
     out = done.out.decode("ascii", "replace").strip()
     if done.code != 0 or not _ID.match(out):
-        raise CommitFailed(f"git could not {what}, so no branch was made.")
+        raise CommitFailed(f"git could not {what}{hint}, so no branch was made.")
     return out
 
 
@@ -437,7 +443,10 @@ def _build(git: Git, staged: Sequence[Staged], look: RepoLook, message: bytes, b
     _ok(scratch.run("read-tree", head), "read the last commit")
     for s in staged:
         rel = look.prefix + s.path
-        blob = _object(scratch.run("hash-object", "-w", "--stdin", f"--path={rel}", stdin=s.after), f"store '{s.path}'")
+        blob = _object(  # `core.safecrlf = true` refuses a file only when git WRITES it, which the look (it writes nothing) cannot do: so this is where that setting says no, and the words name it
+            scratch.run("hash-object", "-w", "--stdin", f"--path={rel}", stdin=s.after), f"store '{s.path}'",
+            " (for example a line-ending setting such as core.safecrlf refused it; commit it with git itself)",
+        )
         if blob != look.blobs[s.path]:
             raise CommitFailed(f"'{s.path}' was stored differently from how it was checked, so no branch was made.")
         _ok(scratch.run("update-index", "--add", "--cacheinfo", f"{look.modes[s.path]},{blob},{rel}"), f"stage '{s.path}'")

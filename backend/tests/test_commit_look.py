@@ -619,3 +619,92 @@ def test_the_persons_own_edit_is_still_named_as_such_when_line_endings_are_also_
     (env / "home" / ".gitconfig").write_text(HOME_CONFIG.replace("autocrlf = false", "autocrlf = true"), encoding="utf-8")
     found = look(repo, [edit(repo, "a.txt", b"one\r\ntwo\r\nthree\r\n", original=b"one\r\nmine\r\n")], env)
     only(found, "'a.txt'", "changes of your own")
+
+
+# ---- the true reason when git could not prepare a file's ORIGINAL (slice BA, task 6; review item M5 of slice AZ; docs/superpowers/specs/2026-12-08-unhashable-original-design.md) ----------------
+# The look hashes a file's original (what it held before the change) to compare it with the last commit. If git REFUSED that hash, the old code compared "nothing" with the last commit's blob, found
+# them different, and said "had changes of your own that are not committed": nothing says the person edited anything. Real git (2.53, checked) never refuses the look's read-only hash: `core.safecrlf`
+# refuses only when git WRITES an object (`hash-object -w`), and a failed encoding is a warning with exit 0. So a refused answer is faked here, the way the attribute answers are above.
+
+
+def refusing_hash_of(monkeypatch, original: bytes, *, also_as_is: bool = False, new: bytes | None = None) -> None:
+    """Make git refuse to hash `original` the way it would store it (and, with `also_as_is`, as it is), and optionally the `new` content too."""
+    real = Git.run
+
+    def refuse(self, sub, *args, stdin=None, **kw):
+        as_is = "--no-filters" in args
+        if sub == "hash-object" and ((stdin == original and (also_as_is or not as_is)) or (new is not None and stdin == new)):
+            return GitResult(128, b"", "fatal: refused for this test")
+        return real(self, sub, *args, stdin=stdin, **kw)
+
+    monkeypatch.setattr(Git, "run", refuse)
+
+
+@needs_git
+def test_an_original_that_git_refused_to_prepare_is_not_called_an_edit_of_the_persons(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})  # the last commit holds LF; the file was CRLF on disk before the change
+    staged = [edit(repo, "a.py", b"a = 2\n", original=b"a = 1\r\n")]
+    refusing_hash_of(monkeypatch, b"a = 1\r\n")
+    found = look(repo, staged, env)
+    only(found, "'a.py'", "could not be prepared", "before this change")
+    assert "changes of your own" not in found.problems[0] and "edited" in found.problems[0]
+    assert found.blobs == {}, "nothing is passed on for a file that cannot be compared"
+
+
+@needs_git
+def test_the_words_about_an_original_that_cannot_be_prepared_name_no_path_and_say_what_to_do(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    staged = [edit(repo, "a.py", b"a = 2\n", original=b"a = 1\r\n")]
+    refusing_hash_of(monkeypatch, b"a = 1\r\n")
+    words = look(repo, staged, env).problems[0]
+    assert str(env) not in words and "refused for this test" not in words and "Commit it with git itself" in words
+
+
+@needs_git
+def test_an_original_refused_both_ways_is_still_not_called_an_edit_of_the_persons(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    staged = [edit(repo, "a.py", b"a = 2\n", original=b"a = 1\r\n")]
+    refusing_hash_of(monkeypatch, b"a = 1\r\n", also_as_is=True)  # even the hash with no conversion at all was refused: nothing can be compared
+    only(look(repo, staged, env), "'a.py'", "could not be prepared")
+
+
+@needs_git
+def test_an_original_refused_but_held_by_the_last_commit_as_it_is_keeps_the_line_ending_reason(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\r\n"})  # committed with `autocrlf = false`: the last commit holds the CRLF bytes exactly as they are on disk
+    staged = [edit(repo, "a.py", b"a = 2\n", original=b"a = 1\r\n")]
+    refusing_hash_of(monkeypatch, b"a = 1\r\n")  # the converted hash is refused, the as-is hash answers and equals the last commit
+    found = look(repo, staged, env)
+    only(found, "'a.py'", "line endings", "core.autocrlf")
+    assert "could not be prepared" not in found.problems[0] and "changes of your own" not in found.problems[0]
+
+
+@needs_git
+def test_a_new_content_that_git_refused_to_prepare_is_refused_in_words(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    staged = [edit(repo, "a.py", b"a = 2\n", original=b"a = 1\n")]
+    refusing_hash_of(monkeypatch, b"never", new=b"a = 2\n")
+    found = look(repo, staged, env)
+    only(found, "'a.py'", "could not be prepared the way git would store it")
+    assert "before this change" not in found.problems[0], "this is the NEW content: the other sentence is about the original"
+
+
+@needs_git
+def test_an_original_that_hashes_but_differs_is_still_the_persons_own_edit(env, monkeypatch):
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    staged = [edit(repo, "a.py", b"a = 3\n", original=b"a = 2\n")]  # nothing refuses it, and it is not what the last commit holds
+    refusing_hash_of(monkeypatch, b"some other bytes")  # the fake is on, and does not touch this file
+    found = look(repo, staged, env)
+    only(found, "'a.py'", "changes of your own")
+    assert "could not be prepared" not in found.problems[0]
+
+
+@needs_git
+def test_the_words_that_say_git_refused_are_never_said_when_git_was_not_asked(env):
+    # An edit with NO original is not something Apply makes (an added file has none, and is refused earlier when the last commit holds it), but if one ever reached the look, git was never asked to hash an
+    # original, so "git refused" would be false. It is still refused (nothing is passed on), in the older words, which claim nothing about git.
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    (repo / "a.py").write_bytes(b"a = 2\n")
+    found = look(repo, [Staged("a.py", False, b"a = 2\n", None, 1, 1)], env)
+    only(found, "'a.py'", "changes of your own")
+    assert "could not be prepared" not in found.problems[0]
+    assert found.blobs == {}

@@ -67,6 +67,45 @@ def test_a_branch_is_never_made_in_a_different_repository_than_the_folders_own(e
     assert git(gitdir, "for-each-ref", "refs/heads/skillforge") == "", "and none in the project's own"
 
 
+# ---- a file that git refuses to STORE under a strict line-ending setting (slice BA, task 6; review item M5 of slice AZ; docs/superpowers/specs/2026-12-08-unhashable-original-design.md) ----------
+# `core.safecrlf = true` makes git refuse a file only when it WRITES the object (`hash-object -w`), never in the look's read-only hash (checked with real git 2.53). So the look is clean and the commit
+# then says no. It says it safely (no branch, nothing changed), but the old words ("git could not store 'a.py'") did not say why.
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "config",
+    [{"core.autocrlf": "true", "core.safecrlf": "true"}, {"core.autocrlf": "input", "core.safecrlf": "true"}],
+    ids=["autocrlf true", "autocrlf input"],
+)
+def test_a_file_that_a_strict_line_ending_setting_refuses_to_store_is_refused_with_the_cause_and_nothing_changes(env, config):
+    new = b"a = 2\n" if config["core.autocrlf"] == "true" else b"a = 2\r\n"  # `true` refuses a file that holds a bare LF, `input` one that holds CRLF
+    repo = repo_with(env, {"a.py": b"a = 1\n"})
+    for key, value in config.items():
+        git(repo, "config", key, value)
+    staged = [edit(repo, "a.py", new, original=b"a = 1\n")]
+    before = snapshot(repo)
+    with pytest.raises(CommitFailed) as refused:
+        commit(repo, staged, env)  # the look is clean (the helper asserts it): only the write says no
+    words = str(refused.value)
+    assert "'a.py'" in words and "line-ending setting" in words and "core.safecrlf" in words and "no branch was made" in words, words
+    assert "commit it with git itself" in words, "the words say what to do, not only why"
+    assert str(env) not in words and refused.value.started_ref is False
+    assert snapshot(repo) == before and git(repo, "for-each-ref", "refs/heads/skillforge") == "", "nothing was written anywhere in the repository"
+
+
+def test_an_object_failure_without_a_hint_has_exactly_the_plain_words():
+    with pytest.raises(CommitFailed) as refused:
+        commit_module._object(GitResult(1, b"", ""), "make the commit")
+    assert str(refused.value) == "git could not make the commit, so no branch was made.", "only the store step names a likely cause"
+
+
+def test_an_object_failure_with_a_hint_puts_it_between_the_action_and_the_ending():
+    with pytest.raises(CommitFailed) as refused:
+        commit_module._object(GitResult(1, b"", ""), "store 'a.py'", " (a hint)")
+    assert str(refused.value) == "git could not store 'a.py' (a hint), so no branch was made."
+
+
 # ---- a repository that asks for a split index (slice BA, task 3; review item M2 of slice AZ; docs/superpowers/specs/2026-12-08-split-index-design.md) ---------------
 # With `core.splitIndex = true`, git writes a shared index file `.git/sharedindex.<id>` every time it writes an index, even a scratch one named by GIT_INDEX_FILE: it is kept in the git
 # folder, not next to the index. The commit step builds its commit in a scratch index, so it must not leave one behind in the person's `.git`.

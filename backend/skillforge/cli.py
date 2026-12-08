@@ -435,7 +435,10 @@ def _make_ask(answers_file: str | None):
         if not sys.stdin.isatty():
             raise NeedAnswers(questions)
         print("\nI need a few more details:")
-        return {q.slot: input(f"\n{q.text}\n> ") for q in questions}
+        try:
+            return {q.slot: input(f"\n{q.text}\n> ") for q in questions}
+        except EOFError:  # the input ended (Ctrl-D, Ctrl-Z, or a terminal with nothing behind it): the same as having no terminal, so say how to answer in a file
+            raise NeedAnswers(questions) from None
 
     return interactive
 
@@ -444,7 +447,10 @@ def _interactive_approve(spec: RequirementSpec) -> bool:
     if not sys.stdin.isatty():
         raise BuildError("Approval needs a person. Read the requirement above, then run again with --yes.")
     print("\n" + _render_spec(spec))
-    return input("\nApprove this requirement and build the skill? [y/N] ").strip().lower() in ("y", "yes")
+    try:
+        return input("\nApprove this requirement and build the skill? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:  # the input ended before an answer: nothing was approved, and nothing is built
+        raise BuildError("Approval needs a person. Read the requirement above, then run again with --yes.") from None
 
 
 def _description_from_args(args: argparse.Namespace) -> str:
@@ -1262,6 +1268,15 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Run one command. Ctrl-C ends any of them with one line and the usual exit code 130, not a page of traceback (slice BB task 4)."""
+    try:
+        return _dispatch(argv)
+    except KeyboardInterrupt:
+        print("Stopped (Ctrl-C).", file=sys.stderr)
+        return 130
+
+
+def _dispatch(argv: list[str] | None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")

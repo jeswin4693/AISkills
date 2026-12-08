@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo, snapshot, split_repository
 
+from skillforge.conductor import commit as commit_module
 from skillforge.conductor.commit import NOT_A_REPOSITORY, RepoLook, Staged, look_at_repository, same_repository
 from skillforge.conductor.gitrun import Git, GitRefused, GitResult
 
@@ -708,3 +709,76 @@ def test_the_words_that_say_git_refused_are_never_said_when_git_was_not_asked(en
     only(found, "'a.py'", "changes of your own")
     assert "could not be prepared" not in found.problems[0]
     assert found.blobs == {}
+
+
+# ---- a project in a sub-folder: the OTHER path in a sentence is named the way the project knows it (slice BA, task 7; review item M6 of slice AZ; docs/superpowers/specs/2026-12-08-subfolder-wording-design.md) ----
+# A file is named from the project's folder ("guide.md"), but the sentences about a case-only clash and about a link named the other path from the TOP of the repository ("sub/Guide.md"): two spellings
+# in one sentence, and the second is not a name the person's project uses. Inside the project both are now named alike; a place above the project keeps the repository's spelling and says so.
+
+WHERES = ["sub", "a/b"]  # one level and two levels deep: the prefix is "sub/" and "a/b/"
+
+
+def hold(repo: Path, mode: str, name: str, content: bytes = b"docs") -> None:
+    """Make the last commit hold `name` with a special mode (a link as a Linux checkout holds it), the way the test above does."""
+    target = git(repo, "hash-object", "-w", "--stdin", input=content)
+    git(repo, "update-index", "--add", "--cacheinfo", f"{mode},{target},{name}")
+    git(repo, *SETUP, "commit", "-q", "-m", "entry")
+
+
+@needs_git
+@pytest.mark.parametrize("where", WHERES)
+def test_a_case_clash_in_a_subfolder_project_names_the_other_file_as_the_project_does(env, where):
+    repo = repo_with(env, {f"{where}/Guide.md": b"g\n", f"{where}/Docs/x.md": b"x\n"})
+    project = repo / where
+    found = look(project, [added(project, "guide.md", b"n\n", write=False), added(project, "docs/new.md", b"n\n", write=False)], env)
+    assert found.prefix == where + "/" and len(found.problems) == 2, found.problems
+    assert found.problems[0].startswith("'guide.md' differs only by upper and lower case from 'Guide.md', which the repository already holds"), found.problems[0]
+    assert found.problems[1].startswith("'docs/new.md' differs only by upper and lower case from 'Docs', which the repository already holds"), found.problems[1]
+    assert all(where + "/" not in p and str(env) not in p for p in found.problems), "the repository's top is not a place the project names"
+    assert all(p.endswith("so a commit could not tell them apart on every computer. Rename it by hand.") for p in found.problems), "the sentence is still one sentence"
+
+
+@needs_git
+@pytest.mark.parametrize("where", WHERES)
+def test_a_link_in_a_subfolder_project_names_the_link_as_the_project_does(env, where):
+    repo = repo_with(env, {f"{where}/a.py": b"a = 1\n"})
+    hold(repo, "120000", f"{where}/linked")
+    project = repo / where
+    found = look(project, [added(project, "linked/new.py", b"n\n", write=False)], env)
+    only(found, "'linked/new.py' is inside 'linked', which the repository holds as a link")
+    assert where + "/" not in found.problems[0] and str(env) not in found.problems[0]
+    assert found.problems[0].endswith("so git would not treat it as a normal file. Make this change by hand.")
+
+
+@needs_git
+def test_the_words_of_an_ordinary_repository_are_unchanged(env):
+    # The control: with nothing in front of the project's paths (prefix "") the other path is the same in both spellings, and the words are exactly what they were.
+    repo = repo_with(env, {"docs/Guide.md": b"g\n"})
+    hold(repo, "120000", "linked")
+    found = look(repo, [added(repo, "docs/guide.md", b"n\n", write=False), added(repo, "linked/new.py", b"n\n", write=False)], env)
+    assert found.prefix == ""
+    assert found.problems[0].startswith("'docs/guide.md' differs only by upper and lower case from 'docs/Guide.md', which the repository already holds"), found.problems[0]
+    assert found.problems[1].startswith("'linked/new.py' is inside 'linked', which the repository holds as a link"), found.problems[1]
+
+
+@needs_git
+def test_a_place_above_the_project_keeps_the_repositorys_spelling_and_says_so(env):
+    # The last commit holds a FILE named `sub`; on disk `sub` is the project's folder. The file in the way is not inside the project, so there is no project name for it: it is named as the repository
+    # holds it, with a note that says from where it is counted, and it is not an absolute path.
+    repo = repo_with(env, {"sub": b"i am a file\n", "top.txt": b"t\n"})
+    (repo / "sub").unlink()
+    project = repo / "sub"
+    found = look(project, [added(project, "a.py", b"n\n")], env)
+    only(found, "'a.py' is inside 'sub' (counted from the top of the repository), which the repository holds as a file")
+    assert str(env) not in found.problems[0]
+
+
+def test_the_rule_that_names_a_path_the_way_the_project_does():
+    name = commit_module._as_the_project_names_it
+    assert name("docs/Guide.md", "") == "'docs/Guide.md'", "no prefix: the project IS the repository"
+    assert name("sub/docs/Guide.md", "sub/") == "'docs/Guide.md'"
+    assert name("a/b/Guide.md", "a/b/") == "'Guide.md'"
+    assert name("sub", "sub/") == "'sub' (counted from the top of the repository)", "the project's own folder is not inside the project"
+    assert name("a", "a/b/") == "'a' (counted from the top of the repository)"
+    assert name("subway/x.md", "sub/") == "'subway/x.md' (counted from the top of the repository)", "a folder that only starts with the same letters is not the project"
+    assert name("Sub/x.md", "sub/") == "'Sub/x.md' (counted from the top of the repository)", "the prefix is matched exactly, case included"

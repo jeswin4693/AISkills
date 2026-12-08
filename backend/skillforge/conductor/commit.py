@@ -202,6 +202,16 @@ def _nul_list(out: bytes) -> list[str]:
     return [t.decode("utf-8", "replace") for t in out.split(b"\0") if t]
 
 
+def _as_the_project_names_it(path: str, prefix: str) -> str:
+    """`path` is counted from the top of the repository (that is how `_locate` walks), but the file a sentence is about is counted from the PROJECT's folder, so a sentence named two spellings of one place
+    when the project sits in a sub-folder (slice BA, task 7). Inside the project the other path is named the project's way, quoted. A place that is not inside it (the folder the project sits in, or one
+    above it) has no project name: it keeps the repository's spelling and the sentence says from where it is counted. Matched exactly, case included, and never an absolute path. With no prefix (the
+    project IS the repository) every path starts with it, so nothing is cut and nothing is added."""
+    if path.startswith(prefix):
+        return f"'{path[len(prefix):]}'"
+    return f"'{path}' (counted from the top of the repository)"
+
+
 def same_repository(git: Git, top: Git) -> bool:
     """Do `git` (run from the project's folder) and `top` (run again from the top of the working tree that git reported) belong to the SAME repository? They need not: a `core.worktree` setting can
     name the working tree of ANOTHER repository, and git run from there finds that repository's own `.git`. Everything done from that top would then be read from, and written to, a repository
@@ -276,10 +286,13 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
         rel = prefix + s.path
         verdict, entry, detail = _locate(top, rel, cache)
         if verdict == "case":
-            problems.append(f"'{s.path}' differs only by upper and lower case from '{detail}', which the repository already holds, so a commit could not tell them apart on every computer. Rename it by hand.")
+            problems.append(
+                f"'{s.path}' differs only by upper and lower case from {_as_the_project_names_it(detail, prefix)}, which the repository already holds, so a commit could not tell them apart on every computer. "
+                "Rename it by hand."
+            )
         elif verdict == "through":
             kind = _KINDS.get(entry[0] if entry else "", "a file")
-            problems.append(f"'{s.path}' is inside '{detail}', which the repository holds as {kind}, so git would not treat it as a normal file. Make this change by hand.")
+            problems.append(f"'{s.path}' is inside {_as_the_project_names_it(detail, prefix)}, which the repository holds as {kind}, so git would not treat it as a normal file. Make this change by hand.")
         elif verdict == "unreadable":
             problems.append(f"'{s.path}': git could not read the repository's last commit for its folder, so it cannot be checked.")
         elif entry is not None and s.new:

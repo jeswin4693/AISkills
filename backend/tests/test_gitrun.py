@@ -203,7 +203,7 @@ def test_every_call_has_a_time_limit_and_one_without_input_never_reads_this_proc
             assert k.get("stdin") is subprocess.DEVNULL, "a call without input must not read this process's own standard input"
 
 
-def test_every_call_carries_all_four_overrides_before_its_subcommand_and_asks_for_english(tmp_path, monkeypatch):
+def test_every_call_carries_all_five_overrides_before_its_subcommand_and_asks_for_english(tmp_path, monkeypatch):
     seen = spy_on_run(monkeypatch)
     scratch = tmp_path / "scratch"
     g = Git(tmp_path, scratch, exe="git")
@@ -213,7 +213,7 @@ def test_every_call_carries_all_four_overrides_before_its_subcommand_and_asks_fo
     assert len(seen) > len(ALLOWED), "the settings read and the config read are calls too"
     for argv, k in seen:
         settings = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"]
-        for override in (f"core.hooksPath={scratch / 'nohooks'}", "core.fsmonitor=false", "commit.gpgsign=false", "safe.bareRepository=explicit"):
+        for override in (f"core.hooksPath={scratch / 'nohooks'}", "core.fsmonitor=false", "commit.gpgsign=false", "safe.bareRepository=explicit", "core.splitIndex=false"):
             assert override in settings, f"{override} is missing from {argv[-3:]}"
         last_c = max(i for i, part in enumerate(argv) if part == "-c")
         assert argv[last_c + 2] in {*ALLOWED, "config"}, "every -c pair comes BEFORE the sub-command, where git reads it"
@@ -240,7 +240,7 @@ def test_only_the_five_stored_text_settings_are_ever_passed_on(tmp_path, monkeyp
     seen = spy_on_run(monkeypatch, answer=lambda argv: b"/x/ignore\n" if "--type=path" in argv else printed if "config" in argv else b"")
     Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
     argv = next(a for a, _ in reversed(seen) if "rev-parse" in a)
-    pairs = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][4:]  # after the four overrides every call carries
+    pairs = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][5:]  # after the five overrides every call carries
     assert pairs == ["core.autocrlf=true", "core.eol=lf", "core.safecrlf=warn", "core.excludesFile=/x/ignore", "core.longpaths=true"]
 
 
@@ -273,9 +273,9 @@ def spy_with_settings(monkeypatch, printed=b"", path_answer=b"", path_code=0):
 
 
 def passed_on(seen) -> list[str]:
-    """The `-c` pairs the last `rev-parse` call carried after the four overrides every call has."""
+    """The `-c` pairs the last `rev-parse` call carried after the five overrides every call has."""
     argv = next(a for a, _ in reversed(seen) if "rev-parse" in a)
-    return [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][4:]
+    return [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][5:]
 
 
 def ask(tmp_path):

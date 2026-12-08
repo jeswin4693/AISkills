@@ -47,6 +47,30 @@ def objects(repo: Path) -> int:
     return int(snapshot(repo)["objects"])
 
 
+# ---- a repository that asks for a split index (slice BA, task 3; review item M2 of slice AZ; docs/superpowers/specs/2026-12-08-split-index-design.md) ---------------
+# With `core.splitIndex = true`, git writes a shared index file `.git/sharedindex.<id>` every time it writes an index, even a scratch one named by GIT_INDEX_FILE: it is kept in the git
+# folder, not next to the index. The commit step builds its commit in a scratch index, so it must not leave one behind in the person's `.git`.
+
+
+def shared_indexes(repo: Path) -> list[str]:
+    return sorted(p.name for p in (repo / ".git").glob("sharedindex.*"))
+
+
+@needs_git
+def test_a_repository_that_asks_for_a_split_index_gets_no_shared_index_file_from_the_look_or_the_commit(env):
+    repo = repo_with(env, {"a.py": b"a = 1\n", "b.py": b"b = 1\n"})
+    git(repo, "config", "core.splitIndex", "true")  # AFTER the set-up, so the person's own index is not split yet and any shared index below was written by the step
+    assert shared_indexes(repo) == []
+    staged = [edit(repo, "a.py", b"a = 2\n"), added(repo, "pkg/new.py", b"n = 1\n")]
+    g = Git(repo, env / "scratch")
+    found = look_at_repository(g, staged, BRANCH)
+    assert found.problems == [], found.problems
+    assert shared_indexes(repo) == [], "the read-only look wrote a shared index file"
+    make_commit(g, staged, found, message=message_of("Add it", RUN, APPLY, planned(staged)), branch=BRANCH)
+    assert shared_indexes(repo) == [], "building the commit in a scratch index wrote a shared index file into the person's .git"
+    assert git(repo, "show", f"{BRANCH}:a.py") == "a = 2" and git(repo, "show", f"{BRANCH}:pkg/new.py") == "n = 1", "and the commit holds the files, as it does without a split index"
+
+
 # ---- what the commit holds -------------------------------------------------------------------------------------------------------------------
 
 

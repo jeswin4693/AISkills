@@ -5,8 +5,8 @@ command, a signing program, an editor. This module is the only code that starts 
 
 * **Only a short list of sub-commands** (`ALLOWED`) can be asked for. Anything else is refused before a process exists. `config` is reachable only through `Git.config_value`, which reads.
 * **Only a real program**: a `git` whose name ends in `.cmd` or `.bat` is refused before a process exists (slice BA), because Windows would start `cmd.exe` and every file name would be shell text.
-* **Every call carries the same overrides** (`-c core.hooksPath=<an empty folder>`, `-c core.fsmonitor=false`, `-c commit.gpgsign=false`, `-c safe.bareRepository=explicit`) and a **cleaned
-  environment**: this process's own `GIT_*` variables are removed, and the system and global settings files are not read, so a program named there is never started either. A real test with a
+* **Every call carries the same five overrides** (`-c core.hooksPath=<an empty folder>`, `-c core.fsmonitor=false`, `-c commit.gpgsign=false`, `-c safe.bareRepository=explicit`, and since slice BA
+  `-c core.splitIndex=false`, which starts nothing but keeps git from leaving a shared index file in the person's `.git`) and a **cleaned environment**: this process's own `GIT_*` variables are removed, and the system and global settings files are not read, so a program named there is never started either. A real test with a
   marker script for each way a repository can start something proves it, next to a control that shows plain git DOES start three of them (`tests/test_gitrun.py`).
 * The few settings that decide how text is STORED and which files are ignored (`core.autocrlf`, `core.eol`, `core.safecrlf`, `core.excludesFile`, `core.longpaths`) are read once, with the person's
   real settings, and passed explicitly: they start nothing, and without them a commit would store a Windows file differently from `git add`. The ignore file is passed as the FULL path git would
@@ -100,7 +100,8 @@ class Git:
             nohooks.mkdir(parents=True, exist_ok=True)  # an empty folder: git looks for hooks there and finds none
         except OSError:
             raise GitRefused("A private working folder for git could not be made.") from None
-        pairs = (f"core.hooksPath={nohooks}", "core.fsmonitor=false", "commit.gpgsign=false", "safe.bareRepository=explicit")
+        # `core.splitIndex=false`: with it on, git writes a shared index file `.git/sharedindex.<id>` for every index it writes, even the scratch one, and that file would be left in the person's `.git`
+        pairs = (f"core.hooksPath={nohooks}", "core.fsmonitor=false", "commit.gpgsign=false", "safe.bareRepository=explicit", "core.splitIndex=false")
         return [part for pair in pairs for part in ("-c", pair)]
 
     @staticmethod

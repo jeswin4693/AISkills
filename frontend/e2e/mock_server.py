@@ -41,7 +41,7 @@ from skillforge.db import Database
 from skillforge.evaluate import Reply
 from skillforge.guide.models import GuideDraft, JourneyDraft, PartDraft, StepDraft
 from skillforge.library import Library
-from skillforge.providers import MockProvider, ProviderError
+from skillforge.providers import MockProvider, ProviderError, build_provider
 from skillforge.sandbox import InstallRun, RunResult
 from skillforge.settings import EnvSettings
 from skillforge.suggest.models import Suggestion, SuggestionSet
@@ -333,7 +333,7 @@ class ScriptedChecks:
 
 def provider():
     if not FLAG.exists():
-        raise ProviderError("LLM_PROVIDER is ''. Supported: custom, gemini, groq, mistral, openai, openrouter. Set it in .env.")
+        build_provider("", "", {})  # the real factory's own "no model is set up yet" error, so this scripted server cannot go stale (slice BB task 4)
     return MockProvider(respond)
 
 

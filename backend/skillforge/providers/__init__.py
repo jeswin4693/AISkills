@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .base import CallOptions, Capabilities, ErrorKind, GeneratingProvider, Generation, LLMProvider, ProviderError, Usage
+from .base import CallOptions, Capabilities, ErrorKind, GeneratingProvider, Generation, LLMProvider, NoModelError, ProviderError, Usage
 from .factory import build_provider, key_variables, provider_from_env, supported_names
 from .mock import MockProvider
 from .openai_compat import OpenAICompatibleProvider
@@ -26,6 +26,6 @@ def __getattr__(name: str) -> Any:
 
 __all__ = [
     "AnthropicProvider", "CallOptions", "Capabilities", "ErrorKind", "GeneratingProvider", "Generation", "LLMProvider",
-    "MockProvider", "OpenAICompatibleProvider", "ProviderError", "Usage", "build_provider", "key_variables",
+    "MockProvider", "NoModelError", "OpenAICompatibleProvider", "ProviderError", "Usage", "build_provider", "key_variables",
     "provider_from_env", "supported_names",
 ]

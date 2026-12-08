@@ -78,7 +78,7 @@ def test_every_secret_is_listed_for_redaction():
 
 
 def test_default_errors_are_the_ones_provider_from_env_gives():
-    with pytest.raises(ProviderError, match="LLM_PROVIDER is ''"):
+    with pytest.raises(ProviderError, match="No model is set up yet"):
         load_profiles({})
     with pytest.raises(ProviderError, match="GOOGLE_API_KEY is empty"):
         load_profiles({"LLM_PROVIDER": "gemini", "LLM_MODEL": "m"})

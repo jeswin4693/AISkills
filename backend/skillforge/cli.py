@@ -27,7 +27,7 @@ from .library import Library, LibraryError, compare_with_risk, export_skill, imp
 from .library.evidence import CiteReport, RefreshReport, cite, evidence_focus, recheck_version, refresh
 from .ai import service_from_env
 from .ai.doctor import check_models, describe
-from .providers import LLMProvider, ProviderError
+from .providers import LLMProvider, NoModelError, ProviderError
 from .sandbox import probe_sandbox
 from .suggest.facts import collect_facts
 from .suggest.pipeline import SuggestReport
@@ -36,6 +36,14 @@ from .validate import validate_skill_dir
 from .validate.static import read_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# What a person who has set up no model is told, under the plain sentence the error itself carries (slice BB task 4: the first walk, from a fresh clone, found
+# only "LLM_PROVIDER is ''"). The command line has no Settings page, so the steps are here; a web page shows only the sentence.
+_FIRST_MODEL_STEPS = """To set one up:
+  1. Copy .env.example to .env (both are in the project's top folder; .env is never committed).
+  2. In .env set LLM_PROVIDER (for example gemini), LLM_MODEL (a model your key can use) and that provider's key (GOOGLE_API_KEY for gemini).
+  3. From the backend folder, check it with: python -m skillforge models --test
+The Setup part of the README has the details. The graph and `suggest --facts-only` need no model."""
 
 
 # ---- a repository given as the link of a public GitHub repository (docs/cli-github-links.md) ---------------------------------
@@ -1273,6 +1281,9 @@ def main(argv: list[str] | None = None) -> int:
             return handler(args)
         except NeedAnswers as exc:
             print(_need_answers_message(exc), file=sys.stderr)
+            return 2
+        except NoModelError as exc:  # before ProviderError, which it is a kind of
+            print(f"error: {exc}\n{_FIRST_MODEL_STEPS}", file=sys.stderr)
             return 2
         except (ProviderError, BuildError, LibraryError, query.QueryError, NotADirectoryError, OSError, ValueError, PlanError, RepoError) as exc:
             print(f"error: {exc}", file=sys.stderr)

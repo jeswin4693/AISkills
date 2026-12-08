@@ -41,6 +41,13 @@ class ProviderError(Exception):
         self.detail = detail
 
 
+class NoModelError(ProviderError):
+    """No provider is chosen at all (`LLM_PROVIDER` is empty): the state of a fresh clone, as opposed to a model that is set up wrongly.
+
+    A class of its own so that each surface can answer in its own way: a web page shows the plain sentence and has a Settings page for the rest, and the
+    command line, which has none, adds the numbered steps (slice BB task 4)."""
+
+
 @dataclass(frozen=True)
 class Usage:
     """Tokens a call used, as the provider reported them. None means the provider did not say."""

@@ -58,7 +58,7 @@ def test_factory_custom_provider_needs_an_address_and_a_key():
 @pytest.mark.parametrize(
     "env, message",
     [
-        ({}, "LLM_PROVIDER is ''"),
+        ({}, "No model is set up yet"),
         ({"LLM_PROVIDER": "nonsense"}, "Supported: anthropic, custom, gemini, groq, mistral, openai, openrouter"),
         ({"LLM_PROVIDER": "gemini"}, "LLM_MODEL is empty"),
         ({"LLM_PROVIDER": "gemini", "LLM_MODEL": "m"}, "GOOGLE_API_KEY is empty"),

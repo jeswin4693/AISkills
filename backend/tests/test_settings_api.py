@@ -45,7 +45,7 @@ def test_the_page_can_read_what_is_set_and_which_model_is_in_use(tmp_path):
     body = r.json()
     assert body["file"] == ".env" and [g["key"] for g in body["groups"]][:2] == ["model", "keys"]
     assert row(body, "LLM_MODEL")["value"] == "m1" and row(body, "GOOGLE_API_KEY")["set"] is False
-    assert body["status"]["configured"] is False and "LLM_PROVIDER" in body["status"]["detail"]
+    assert body["status"]["configured"] is False and body["status"]["detail"].startswith("No model is set up yet")
 
 
 def test_a_save_writes_the_file_and_the_answer_is_the_new_state_with_no_key_in_it(tmp_path, monkeypatch):

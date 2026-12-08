@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from .base import GeneratingProvider, ProviderError
+from .base import GeneratingProvider, NoModelError, ProviderError
 from .openai_compat import GEMINI_BASE_URL, OpenAICompatibleProvider
 
 # OpenAI-compatible endpoints: provider name -> (key variable, base URL or None for the vendor default). Gemini and OpenAI
@@ -35,6 +35,10 @@ def build_provider(
 ) -> GeneratingProvider:
     """One adapter for `name` and `model`, with its key read from `env`. Raises ProviderError saying what is missing."""
     name = name.strip().lower()
+    if not name:  # nothing chosen at all: a plain sentence that names no file and no command, because a web page shows it too (the command line adds its steps)
+        raise NoModelError(
+            f"No model is set up yet. Choose a provider ({', '.join(supported_names())}), a model your key can use, and the key for that provider."
+        )
     if name not in supported_names():
         raise ProviderError(f"LLM_PROVIDER is '{name}'. Supported: {', '.join(supported_names())}. Set it in .env.")
     model = model.strip()

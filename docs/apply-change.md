@@ -111,15 +111,15 @@ In all four, **the programs started during Apply, Undo and Keep were counted by 
 
 ## Left open on purpose (Minor findings of the one independent review)
 
-None of these loses a file or claims something untrue about your folder; each is listed so it is not forgotten.
+None of these loses a file or claims something untrue about your folder; each is listed so it is not forgotten. **Four were fixed in slice BB task 3** (3, 5, 7 and 9, each test-first, with deliberate breaks of the fix, all caught in the end) and are struck through below; the other six are still open.
 
 1. **Windows case:** if the plan lists `App.py` and the disk has `app.py`, Apply renames the file to `App.py` and Undo does not put the old spelling back. Reachable only when the plan's list differs in case from the disk.
 2. **Folders are made before each is judged for a link** (`write_all`): a link swapped into a parent folder in the milliseconds between the plan and the write would get a folder made through it. The files are judged one by one afterwards.
-3. **The page's "latest apply" is the newest by time, not "the live one if any"**: if the computer's clock stepped back, a history row could sort above the live one and the page would offer no Undo until it is read again.
+3. ~~**The page's "latest apply" is the newest by time, not "the live one if any"**: if the computer's clock stepped back, a history row could sort above the live one and the page would offer no Undo until it is read again.~~ **Fixed:** the preview looks for the live apply first and only then for the newest history row.
 4. **Two refusal sentences do not name their file** ("That path could not be checked...", "That path is outside the project folder"), and one uses a word of the model's prompt ("<allowed_files>").
-5. **A comment in `frontend/src/lib/types.ts`** says `error` is never a path; it can hold a project's relative paths (the page draws it as plain text, so only the comment is wrong).
+5. ~~**A comment in `frontend/src/lib/types.ts`** says `error` is never a path; it can hold a project's relative paths (the page draws it as plain text, so only the comment is wrong).~~ **Fixed:** the comments now say what is true.
 6. **A failed re-read of the preview is silent on the page** when an older preview is already shown.
-7. **After Keep of an interrupted apply whose files were all original,** the server would allow a new Apply but the page hides the form for good.
+7. ~~**After Keep of an interrupted apply whose files were all original,** the server would allow a new Apply but the page hides the form for good.~~ **Fixed:** the page draws the Apply form whenever the server says another apply is possible (`applyFormShown` in `lib/applyChange.ts`).
 8. **`POST .../apply` answers 201** even when the result is `failed` with nothing written; the page reads `status`, another client may not.
-9. **The preview API still returns the run's own verdict sentence** ("nothing was applied") while an apply is live; the page does not draw it, and another reader could.
+9. ~~**The preview API still returns the run's own verdict sentence** ("nothing was applied") while an apply is live; the page does not draw it, and another reader could.~~ **Fixed:** once the folder holds the change (live or kept) the sentence is qualified, so another reader of the API is not told "nothing was applied" about a folder that was written.
 10. **A later `replace_text` on a file a proposal emptied** is refused as "did not keep the text" by the runner (`runner.py`), the same empty-text ambiguity the plan check had; it concerns the run, not Apply.

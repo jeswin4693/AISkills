@@ -1,6 +1,6 @@
 # The model checks its own change (slice AW, Task Conductor step C5, fifth part)
 
-A Task Run's model can now **ask for a check of its own proposed change, read what the check found, and try again**. Code runs the check (slice AU's, unchanged), code writes what the model is shown, and **code stops the run when the same test fails after two different changes**. Nothing is applied to the person's folder.
+A Task Run's model can now **ask for a check of its own proposed change, read what the check found, and try again**. Code runs the check (slice AU's, unchanged), code writes what the model is shown, and **code stops the run when the same test fails in two of its checks**. Nothing is applied to the person's folder.
 
 Design: [the design](superpowers/specs/2026-12-03-check-loop-design.md). Plan: [the plan](superpowers/plans/2026-12-03-check-loop-slice-aw.md). Where it fits: [runner.md](runner.md) (the run), [check-the-change.md](check-the-change.md) (the check it uses), [install-packages.md](install-packages.md) (the optional install), [task-conductor.md](task-conductor.md) (the stop rules).
 
@@ -60,17 +60,17 @@ Section **8. Run it** has, before **Start**, a section **Let the model check its
   4. **After a `stale` check, proposing the same words on the moved file was refused as "nothing changed"**, because the digest ignored the file each proposal was built on. The digest now includes it.
 
   **10 more deliberate breaks, of those four fixes: 10 of 10 caught first time.**
-  The Minor findings, left open on purpose (each is small and none changes what a person is told that is false):
-  - The stop verdict says "after two different changes", which is not true for A, then B, then A again (checks 1 and 3 are the same proposals); "in two checks" would be exact.
-  - `make_checker` catches a bare `ValueError` and shows its text; it should catch only the refusals it knows.
-  - A second Start with different check choices silently returns the run that is going, with its old choices.
-  - The package confirmation is stored once and the network is allowed at every later check: after a long pause the project's list may differ from the one the person saw (the strict readers still apply).
-  - A new read of another folder clears the other choices but keeps the output confirmation ticked (visible, not a bypass).
-  - With 3 checks used and 2 made the count line omits "No more can be asked for", although a further check is refused.
-  - `describe()` does not clean the output itself (slice AU's `clean_output` already did, for every real report); a hand-made report could carry an escape character into a prompt.
-  - At Start the refusal "this server has no sandbox" comes before the consent check, the opposite of what the docstring says.
-  - The stop verdict prints empty brackets for a damaged saved state.
-  - The "folder has changed, read it again" note and the reason Start is disabled are plain paragraphs, not announced to a screen reader.
+  The Minor findings (each is small and none changes what a person is told that is false). **Six were fixed in slice BB task 3** (each test-first, with deliberate breaks of the fix, all caught in the end) and **four are left open**:
+  - ~~The stop verdict says "after two different changes", which is not true for A, then B, then A again.~~ **Fixed:** it says "in two of the checks" (true for A, B, A), and the model is told the same rule in its instructions. (The dated design and plan files keep the first wording, as a record.) **The browser suite is what found the one place that still expected the old sentence** (its "same test failing" step), so a wording change on the server must be searched for in `frontend/e2e/run.mjs` too.
+  - ~~`make_checker` catches a bare `ValueError` and shows its text.~~ **Fixed:** the refusals it knows are shown in their own words; any other `ValueError` is a fixed sentence, and its text goes only to the server's log.
+  - **Open:** A second Start with different check choices silently returns the run that is going, with its old choices.
+  - **Open:** The package confirmation is stored once and the network is allowed at every later check: after a long pause the project's list may differ from the one the person saw (the strict readers still apply).
+  - **Open:** A new read of another folder clears the other choices but keeps the output confirmation ticked (visible, not a bypass).
+  - ~~With 3 checks used and 2 made the count line omits "No more can be asked for".~~ **Fixed:** the page's count line looks at the larger of `made` and `used` (they are different numbers on purpose), so it says so whenever the limit is used up.
+  - ~~`describe()` does not clean the output itself.~~ **Fixed:** it cleans the failing output with slice AU's `clean_output`, so a hand-made report cannot carry an escape character into a prompt.
+  - ~~At Start the refusal "this server has no sandbox" comes before the consent check.~~ **Fixed:** the consent is asked first, as the docstring said.
+  - ~~The stop verdict prints empty brackets for a damaged saved state.~~ **Fixed:** the brackets are left out when there is nothing to show.
+  - **Open:** The "folder has changed, read it again" note and the reason Start is disabled are plain paragraphs, not announced to a screen reader.
 
 ## Limits, said out loud
 

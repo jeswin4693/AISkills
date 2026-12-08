@@ -51,7 +51,7 @@ One code, chosen by code, **worst first**:
 
 | Code | Headline | Colour |
 |---|---|---|
-| `stale` | The files changed since the run read them, so the proposed change was not checked. | amber |
+| `stale` | A file the change is made from is not as the run read it, so the proposed change was not checked. | amber |
 | `patch_fails` | The patch does not apply cleanly to a copy of the project. | red |
 | `syntax_errors` | A changed file does not compile. | red |
 | `tests_regressed` | Tests that did not fail before the change fail after it. | red |
@@ -149,13 +149,13 @@ The first version of the page mounted the run's view and the check's section as 
   - The output box shows the end of the first 200,000 bytes the sandbox kept, with no "cut" mark of its own (a comparison that depends on the missing end says so in its sentence).
   - The copy uses `shutil.copyfile`: a file swapped for a link between the scan and the copy (it needs somebody with write access to your folder at that moment) would be followed, and its size is not looked at again.
   - If the job queue refuses a check after its row was added, the row stays "working" until the next restart and blocks further checks and the deleting of the run.
-  - A proposed file that the copy left out (hard-linked, unreadable) is reported as "changed since the run read them".
+  - ~~A proposed file that the copy left out (hard-linked, unreadable) is reported as "changed since the run read them".~~ **Fixed in slice BB task 3:** the headline is now true for every cause (edited since, gone, or left out of the copy). The detail lists the files in two groups, "not in the copy" (a file with a second name on disk, one over the size limit, one that could not be read) and "not as the run read them", up to ten names each time; the left-out ones are found by comparing the project with the copy.
   - A server killed in the middle of a check leaves its container running until the container ends; the copy is swept at the next start, the container is not.
   - The compile checks also use Python 3.13 and Node 22, so a project written for another version can get a false "does not compile" (this limit was written for the tests only).
-  - A test run that exits 0 and printed nothing of the runner's own is "passed".
+  - ~~A test run that exits 0 and printed nothing of the runner's own is "passed".~~ **Fixed in slice BB task 3:** a run that exits 0 and prints nothing of the runner's own is never a pass. Before the change it is "could not run" (there is nothing to compare with); after the change it is a **failed** check, like "no tests were found". A run whose output the sandbox cut short is not treated this way (the runner's count comes at the end, which is what was cut), so a chatty project that really passed stays a pass.
   - The test commands are offered from the project's own folder, not from the copy (the design says the copy; the two differ only by files the copy leaves out).
   - No live test covers a hanging test (the kill path), an output flood in a real container, or a CRLF/BOM file through real git beside a hostile `.gitattributes`.
-  - A comment in `builder/erase.py` says a person "has none" of something it has.
+  - ~~A comment in `builder/erase.py` says a person "has none" of something it has.~~ **Fixed in slice BB task 3** (the comment now says what is true).
 - **A GitHub-link project is downloaded again.** If the repository moved on, the check says the files are stale.
 - **The secret-name net is a net.** A secret inside a file with an ordinary name would be in the copy (it stays in a container with no network, and the copy is removed, but it is there while the tests run).
 - **A file over 1,000,000 bytes, a link and a hard link are left out**, which can break a project's tests; that is counted and shown, not hidden.

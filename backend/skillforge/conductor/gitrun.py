@@ -9,7 +9,8 @@ command, a signing program, an editor. This module is the only code that starts 
   environment**: this process's own `GIT_*` variables are removed, and the system and global settings files are not read, so a program named there is never started either. A real test with a
   marker script for each way a repository can start something proves it, next to a control that shows plain git DOES start three of them (`tests/test_gitrun.py`).
 * The few settings that decide how text is STORED and which files are ignored (`core.autocrlf`, `core.eol`, `core.safecrlf`, `core.excludesFile`, `core.longpaths`) are read once, with the person's
-  real settings, and passed explicitly: they start nothing, and without them a commit would store a Windows file differently from `git add`. `safe.directory` is NEVER passed on: that would
+  real settings, and passed explicitly: they start nothing, and without them a commit would store a Windows file differently from `git add`. The ignore file is passed as the FULL path git would
+  use (git expands a `~` itself, and git's default file is looked for where git looks), because under the empty "home" a `~` would point nowhere. `safe.directory` is NEVER passed on: that would
   switch off git's own protection against a folder somebody else owns.
 
 The overrides are a **net**, not a proof: they name the settings known to start a program in these calls. This is not a security boundary (docs/branch-commit.md says so).
@@ -147,8 +148,30 @@ class Git:
                 name, _, value = entry.partition("\n")
                 if name.lower() in wanted:
                     found[wanted[name.lower()]] = value  # the last one wins, as in git
+            ignore_file = self._global_ignore_file("core.excludesFile" in found)
+            if ignore_file is not None:
+                found["core.excludesFile"] = ignore_file
             self._settings = [part for key, value in found.items() for part in ("-c", f"{key}={value}")]
         return self._settings
+
+    def _global_ignore_file(self, written: bool) -> str | None:
+        """The one ignore file outside the repository that git reads, as a FULL path, or None when there is none. Every call here runs with an empty "home", and git expands a `~` and looks for its
+        default file under that home, so without this the person's own ignore rules would be silently missing (a new file only they exclude could be committed).
+        * `core.excludesFile` is set: git itself expands it (`config --type=path`, read where the person's settings really are). If git cannot (`~someone` it does not know), plain git stops on every
+          command too, so this is refused in words and never guessed.
+        * not set: git's default, `$XDG_CONFIG_HOME/git/ignore`, else `$HOME/.config/git/ignore`, used only when the file exists (so every other call stays exactly as it was)."""
+        if written:
+            done = self._read("--type=path", "--get", "core.excludesFile")
+            if done.code != 0:
+                raise GitRefused("git could not read its settings.")
+            return done.out.decode("utf-8", "replace").rstrip("\r\n")
+        xdg = os.environ.get("XDG_CONFIG_HOME")
+        base = Path(xdg) if xdg else Path(os.environ.get("HOME") or os.path.expanduser("~")) / ".config"
+        default = base / "git" / "ignore"
+        try:
+            return default.as_posix() if default.is_file() else None
+        except OSError:
+            return None
 
     def run(self, sub: str, *args: str, stdin: bytes | None = None, author: tuple[str, str] | None = None) -> GitResult:
         """Ask git for one allowed sub-command. A non-zero exit is returned, not raised (`check-ignore` says "no" with 1); a sub-command that is not on the list, a missing git, a timeout, too much

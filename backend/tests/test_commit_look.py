@@ -259,6 +259,107 @@ def test_a_new_ignored_file_is_refused_but_a_tracked_one_that_matches_a_pattern_
     assert "kept.log" in found.blobs and "fine.txt" in found.blobs
 
 
+# ---- the person's own ignore file, outside the repository (slice BA, task 2; review item M1 of slice AZ; docs/superpowers/specs/2026-12-08-global-ignore-design.md) ------
+# Git reads ONE ignore file that is not in the repository: `core.excludesFile`, or when that is not set `$XDG_CONFIG_HOME/git/ignore` (else `$HOME/.config/git/ignore`). The commit step runs git with
+# an empty "home" so that none of the person's own programs start, and that used to hide this file too: a new file that only those rules exclude could have been committed.
+
+
+def global_ignore(home: Path, where: str, rules: str = "*.secret\n") -> Path:
+    path = home / where
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(rules, encoding="utf-8")
+    return path
+
+
+def settings_file(home: Path, extra: str) -> None:
+    (home / ".gitconfig").write_text(HOME_CONFIG + extra, encoding="utf-8")
+
+
+def new_secret(repo: Path) -> list[Staged]:
+    return [added(repo, "x.secret", b"n\n"), added(repo, "fine.txt", b"n\n")]
+
+
+def refused_only_the_secret(found: RepoLook) -> None:
+    assert named(found) == ["x.secret"] and "ignore" in found.problems[0], found.problems
+    assert "fine.txt" in found.blobs and "x.secret" not in found.blobs
+
+
+@needs_git
+def test_a_global_ignore_file_written_with_a_tilde_is_read(env):
+    home = env / "home"
+    settings_file(home, "[core]\n\texcludesFile = ~/.gitignore_global\n")
+    global_ignore(home, ".gitignore_global")
+    repo = repo_with(env)
+    assert git(repo, "check-ignore", "x.secret") == "x.secret", "plain git, with the same settings, ignores it: this is the rule the look must honour"
+    refused_only_the_secret(look(repo, new_secret(repo), env))
+
+
+@needs_git
+def test_a_global_ignore_file_written_as_a_full_path_is_read(env):
+    home = env / "home"
+    rules = global_ignore(env, "rules/ignore-rules.txt")
+    settings_file(home, f"[core]\n\texcludesFile = {rules.as_posix()}\n")
+    repo = repo_with(env)
+    assert git(repo, "check-ignore", "x.secret") == "x.secret"
+    refused_only_the_secret(look(repo, new_secret(repo), env))
+
+
+@needs_git
+def test_gits_default_global_ignore_file_is_read_when_no_setting_names_one(env):
+    home = env / "home"  # `isolate_git` makes the home folder XDG_CONFIG_HOME too, so the default file is <home>/git/ignore
+    global_ignore(home, "git/ignore")
+    repo = repo_with(env)
+    assert git(repo, "check-ignore", "x.secret") == "x.secret"
+    refused_only_the_secret(look(repo, new_secret(repo), env))
+
+
+@needs_git
+def test_the_default_global_ignore_file_under_the_home_folder_is_read_when_there_is_no_xdg_folder(env, monkeypatch):
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    home = env / "home"
+    global_ignore(home, ".config/git/ignore")
+    repo = repo_with(env)
+    assert git(repo, "check-ignore", "x.secret") == "x.secret"
+    refused_only_the_secret(look(repo, new_secret(repo), env))
+
+
+@needs_git
+def test_the_default_file_is_not_read_when_a_setting_names_another_file_as_git_does_not_either(env):
+    home = env / "home"
+    elsewhere = global_ignore(env, "rules/other.txt", rules="*.nothing\n")
+    settings_file(home, f"[core]\n\texcludesFile = {elsewhere.as_posix()}\n")
+    global_ignore(home, "git/ignore")  # the default file has the rule, but the setting replaces it
+    repo = repo_with(env)
+    assert git(repo, "check-ignore", "x.secret", check=False) == "", "plain git does not ignore it either"
+    found = look(repo, new_secret(repo), env)
+    assert found.problems == [] and {"x.secret", "fine.txt"} <= set(found.blobs)
+
+
+@needs_git
+def test_a_global_ignore_setting_git_cannot_expand_is_refused_in_words_as_git_itself_stops(env):
+    home = env / "home"
+    repo = repo_with(env)  # made first: with the setting below, plain git stops on every command
+    settings_file(home, "[core]\n\texcludesFile = ~nosuchuserzz/ignore\n")
+    found = look(repo, new_secret(repo), env)
+    only(found, "could not read its settings")
+    assert "nosuchuserzz" not in found.problems[0]
+
+
+@needs_git
+def test_the_look_still_starts_none_of_the_persons_own_programs_while_it_reads_their_ignore_file(env):
+    home = env / "home"
+    marker = env / "marker.txt"
+    marker.write_text("")
+    lure = env / "lure.sh"
+    lure.write_text(f'#!/bin/sh\necho lure >> "{marker.as_posix()}"\nprintf "\\0"\n', encoding="utf-8", newline="\n")
+    settings_file(home, f"[core]\n\texcludesFile = ~/.gitignore_global\n\tfsmonitor = '{lure.as_posix()}'\n")
+    global_ignore(home, ".gitignore_global")
+    repo = repo_with(env)
+    marker.write_text("")  # the set-up above may have used the person's settings; only what the look starts is counted
+    refused_only_the_secret(look(repo, new_secret(repo), env))
+    assert marker.read_text() == "", "the look started a program named in the person's own settings"
+
+
 @needs_git
 def test_head_already_holding_the_change_is_refused(env):
     repo = repo_with(env)

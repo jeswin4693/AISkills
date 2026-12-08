@@ -235,12 +235,141 @@ def test_a_failed_read_of_the_settings_is_a_refusal_in_words_not_an_empty_answer
 
 def test_only_the_five_stored_text_settings_are_ever_passed_on(tmp_path, monkeypatch):
     # What git printed for the settings read: the five that decide stored text, and four more that must never be passed on (one starts a program, one switches off git's protection).
-    printed = b"core.autocrlf\ntrue\0core.eol\nlf\0core.safecrlf\nwarn\0core.excludesfile\n/x/ignore\0core.longpaths\ntrue\0core.fsmonitor\nevil\0core.hookspath\n/evil\0core.editor\nevil\0safe.directory\n*\0"
-    seen = spy_on_run(monkeypatch, answer=lambda argv: printed if "config" in argv else b"")
+    printed = b"core.autocrlf\ntrue\0core.eol\nlf\0core.safecrlf\nwarn\0core.excludesfile\n~/ignore\0core.longpaths\ntrue\0core.fsmonitor\nevil\0core.hookspath\n/evil\0core.editor\nevil\0safe.directory\n*\0"
+    # the ignore file is written with a `~` here, and git's own expansion of it (the `--type=path` read) is what is passed on
+    seen = spy_on_run(monkeypatch, answer=lambda argv: b"/x/ignore\n" if "--type=path" in argv else printed if "config" in argv else b"")
     Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
     argv = next(a for a, _ in reversed(seen) if "rev-parse" in a)
     pairs = [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][4:]  # after the four overrides every call carries
     assert pairs == ["core.autocrlf=true", "core.eol=lf", "core.safecrlf=warn", "core.excludesFile=/x/ignore", "core.longpaths=true"]
+
+
+# ---- the person's own ignore file (slice BA, task 2; review item M1 of slice AZ; docs/superpowers/specs/2026-12-08-global-ignore-design.md) ---------------------------
+# Every call runs with an empty "home", so a `~` in `core.excludesFile` would point nowhere and git's default ignore file would not be found. The one setting is expanded by git itself
+# (`config --type=path`, read where the person's settings really are) and passed as a full path; with no setting, git's default location is looked for and passed only if the file exists.
+
+
+@pytest.fixture(autouse=True)
+def _a_home_with_no_ignore_file(tmp_path, monkeypatch):
+    """The step looks for git's default ignore file under the real home. These tests must not read the machine's own, so the home is an empty temporary folder."""
+    home = tmp_path / "nohome"
+    home.mkdir()
+    for var in ("HOME", "USERPROFILE", "XDG_CONFIG_HOME"):
+        monkeypatch.setenv(var, str(home))
+
+
+def spy_with_settings(monkeypatch, printed=b"", path_answer=b"", path_code=0):
+    """A recorder for `subprocess.run`: the settings read prints `printed`, the `--type=path` read prints `path_answer` and exits `path_code`, every other call prints nothing."""
+    seen: list[tuple[list[str], dict]] = []
+
+    def record(argv, *a, **k):
+        seen.append((list(argv), k))
+        if "--type=path" in argv:
+            return subprocess.CompletedProcess(argv, path_code, path_answer, b"")
+        return subprocess.CompletedProcess(argv, 0, printed if "config" in argv else b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", record)
+    return seen
+
+
+def passed_on(seen) -> list[str]:
+    """The `-c` pairs the last `rev-parse` call carried after the four overrides every call has."""
+    argv = next(a for a, _ in reversed(seen) if "rev-parse" in a)
+    return [value for flag, value in zip(argv, argv[1:]) if flag == "-c"][4:]
+
+
+def ask(tmp_path):
+    Git(tmp_path, tmp_path / "scratch", exe="git").run("rev-parse", "--show-toplevel")
+
+
+def test_an_ignore_file_written_with_a_tilde_is_passed_on_as_the_full_path_git_expanded(tmp_path, monkeypatch):
+    seen = spy_with_settings(monkeypatch, printed=b"core.excludesfile\n~/.gitignore_global\0", path_answer=b"/real/home/.gitignore_global\n")
+    ask(tmp_path)
+    reads = [(argv, k) for argv, k in seen if "--type=path" in argv]
+    assert len(reads) == 1, "one read, however many calls follow"
+    argv, k = reads[0]
+    assert argv[argv.index("--type=path") + 1 :] == ["--get", "core.excludesFile"]
+    assert "GIT_CONFIG_GLOBAL" not in k["env"] and "GIT_CONFIG_NOSYSTEM" not in k["env"], "git expands it under the person's real settings and home, where `~` means something"
+    assert "core.fsmonitor=false" in [value for flag, value in zip(argv, argv[1:]) if flag == "-c"], "and with the same overrides as every call"
+    assert passed_on(seen) == ["core.excludesFile=/real/home/.gitignore_global"], "git's own answer is passed on, never the raw `~` text"
+
+
+def test_an_ignore_setting_git_cannot_expand_is_a_refusal_in_words_and_nothing_else_is_asked(tmp_path, monkeypatch):
+    seen = spy_with_settings(monkeypatch, printed=b"core.excludesfile\n~nosuchuserzz/ignore\0", path_code=128)
+    with pytest.raises(GitRefused, match="could not read its settings") as refused:
+        ask(tmp_path)
+    assert "nosuchuserzz" not in str(refused.value)
+    assert not any("rev-parse" in argv for argv, _ in seen), "the call was never made"
+
+
+def test_with_no_setting_and_no_default_file_nothing_is_added_and_no_path_read_is_made(tmp_path, monkeypatch):
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == []
+    assert not any("--type=path" in argv for argv, _ in seen)
+
+
+def test_gits_default_ignore_file_is_passed_on_when_it_exists_under_the_xdg_folder(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "ignore").write_text("*.secret\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == [f"core.excludesFile={(xdg / 'git' / 'ignore').as_posix()}"]
+    assert not any("--type=path" in argv for argv, _ in seen), "nothing was written, so there is nothing for git to expand"
+
+
+def test_without_an_xdg_folder_the_default_ignore_file_is_looked_for_under_dot_config_in_the_home_folder(tmp_path, monkeypatch):
+    home = tmp_path / "somehome"
+    (home / ".config" / "git").mkdir(parents=True)
+    (home / ".config" / "git" / "ignore").write_text("*.secret\n")
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    monkeypatch.setenv("HOME", str(home))
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == [f"core.excludesFile={(home / '.config' / 'git' / 'ignore').as_posix()}"]
+
+
+def test_the_xdg_folder_wins_over_the_home_folder_as_in_git(tmp_path, monkeypatch):
+    xdg, home = tmp_path / "xdg", tmp_path / "somehome"
+    for base in (xdg / "git", home / ".config" / "git"):
+        base.mkdir(parents=True)
+        (base / "ignore").write_text("*.secret\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.setenv("HOME", str(home))
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == [f"core.excludesFile={(xdg / 'git' / 'ignore').as_posix()}"]
+
+
+def test_a_default_location_that_is_a_folder_is_not_passed_on(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    (xdg / "git" / "ignore").mkdir(parents=True)  # a folder named `ignore`: git would find no rules in it
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == []
+
+
+def test_a_default_location_git_cannot_look_at_is_not_an_error(tmp_path, monkeypatch):
+    def cannot(self):
+        raise OSError("no access")
+
+    monkeypatch.setattr(Path, "is_file", cannot)
+    seen = spy_with_settings(monkeypatch)
+    ask(tmp_path)
+    assert passed_on(seen) == []
+
+
+def test_a_setting_replaces_the_default_file_as_it_does_in_git(tmp_path, monkeypatch):
+    xdg = tmp_path / "xdg"
+    (xdg / "git").mkdir(parents=True)
+    (xdg / "git" / "ignore").write_text("*.secret\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    seen = spy_with_settings(monkeypatch, printed=b"core.excludesfile\n/mine/ignore\0", path_answer=b"/mine/ignore\n")
+    ask(tmp_path)
+    assert passed_on(seen) == ["core.excludesFile=/mine/ignore"], "one ignore file, the one the setting names: never both"
 
 
 @needs_git

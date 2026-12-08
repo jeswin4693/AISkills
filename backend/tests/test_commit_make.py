@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, make_repo, snapshot
+from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, make_repo, snapshot, split_repository
 from test_commit_look import BRANCH, SETUP, added, edit, repo_with
 
 from skillforge.conductor import apply as ap
@@ -45,6 +45,26 @@ def commit(folder: Path, staged: list[Staged], tmp_path: Path, *, branch: str = 
 
 def objects(repo: Path) -> int:
     return int(snapshot(repo)["objects"])
+
+
+# ---- a folder and the top of its working tree that belong to different repositories (slice BA, task 4; review item M3 of slice AZ) ---------------------------------
+# The look refuses this layout (test_commit_look.py). `make_commit` repeats the "go to the top" step, so it must refuse it too: the layout could change between the look and the commit, and a
+# branch must never be made in a repository the project folder does not belong to.
+
+
+@needs_git
+def test_a_branch_is_never_made_in_a_different_repository_than_the_folders_own(env):
+    project, other, gitdir = split_repository(env)
+    head = git(project, "rev-parse", "HEAD")
+    new = b"a = 2\n"
+    blob = git(project, "hash-object", "--stdin", input=new)  # no `-w`
+    staged = [Staged("a.py", False, new, b"a = 1\n", 1, 1)]
+    clean = RepoLook([], head, "proj/", ("Pat", "pat@example.com"), {"a.py": blob}, {"a.py": "100644"})  # a look that was clean, as if the layout had changed only after it
+    with pytest.raises(CommitFailed, match="different git repositories") as refused:
+        make_commit(Git(project, env / "scratch"), staged, clean, message="m", branch=BRANCH)
+    assert str(env) not in str(refused.value)
+    assert git(other, "for-each-ref", "refs/heads/skillforge") == "", "a branch was made in the OTHER repository"
+    assert git(gitdir, "for-each-ref", "refs/heads/skillforge") == "", "and none in the project's own"
 
 
 # ---- a repository that asks for a split index (slice BA, task 3; review item M2 of slice AZ; docs/superpowers/specs/2026-12-08-split-index-design.md) ---------------

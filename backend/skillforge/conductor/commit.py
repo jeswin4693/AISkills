@@ -14,6 +14,7 @@ This first half holds the parts that start no program: the branch's name, the co
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import unicodedata
 from collections.abc import Sequence
@@ -136,6 +137,10 @@ _FILE_MODES = ("100644", "100755")  # an ordinary file and an executable one: th
 _KINDS = {"120000": "a link", "160000": "a submodule", "040000": "a folder"}
 NOT_A_REPOSITORY = "This folder is not inside a git repository (or the repository is bare, with no working folder), so there is nothing to commit to."
 NO_COMMIT = "This repository has no commit yet, so there is nothing to put a branch on."
+DIFFERENT_REPOSITORIES = (
+    "This folder and the top of its working tree belong to different git repositories (a `core.worktree` setting or a `.git` file points from one to the other), "
+    "so this step cannot tell which one a commit belongs in, and nothing was changed. Commit with git itself."
+)
 
 
 @dataclass(frozen=True)
@@ -197,6 +202,19 @@ def _nul_list(out: bytes) -> list[str]:
     return [t.decode("utf-8", "replace") for t in out.split(b"\0") if t]
 
 
+def same_repository(git: Git, top: Git) -> bool:
+    """Do `git` (run from the project's folder) and `top` (run again from the top of the working tree that git reported) belong to the SAME repository? They need not: a `core.worktree` setting can
+    name the working tree of ANOTHER repository, and git run from there finds that repository's own `.git`. Everything done from that top would then be read from, and written to, a repository
+    the project's folder does not belong to (slice BA, task 4). Each is asked for its own absolute git folder. git resolves the real path itself, so one repository is spelled the same way from both places; `normcase` below is a second net
+    for Windows, where a letter case and the direction of a slash are not a difference. An answer that is missing or not understood means "not the same"."""
+    here = git.run("rev-parse", "--absolute-git-dir")
+    there = top.run("rev-parse", "--absolute-git-dir")
+    if here.code != 0 or there.code != 0:
+        return False
+    a, b = (os.path.normcase(r.out.decode("utf-8", "replace").strip()) for r in (here, there))  # `normcase`: on Windows, letter case and the direction of a slash are not a difference
+    return a != "" and a == b
+
+
 def look_at_repository(git: Git, staged: Sequence[Staged], branch: str) -> RepoLook:
     """Ask git, read-only, whether a commit of exactly these files can be made on a new branch, and list EVERY reason it cannot. Writes nothing: no `-w`, no scratch index, nothing in `.git`.
     A `GitRefused` (git missing, a timeout, a folder git does not trust) becomes a problem in its own plain words."""
@@ -215,6 +233,8 @@ def look_at_repository(git: Git, staged: Sequence[Staged], branch: str) -> RepoL
         if top_done.code != 0:
             return RepoLook([NOT_A_REPOSITORY], "", "", None, {}, {})
         top = git.at(Path(top_done.out.decode("utf-8", "replace").strip()))
+        if not same_repository(git, top):
+            return RepoLook([DIFFERENT_REPOSITORIES], "", prefix, None, {}, {})
         tip = top.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
         if tip.code != 0:
             return RepoLook([NO_COMMIT], "", prefix, None, {}, {})
@@ -407,6 +427,8 @@ def _build(git: Git, staged: Sequence[Staged], look: RepoLook, message: bytes, b
     if head != look.head:
         raise CommitFailed("The repository's last commit changed after it was checked (HEAD moved), so nothing was written. Look again, then try once more.")
     top = git.at(Path(top_path))
+    if not same_repository(git, top):  # the look refuses this layout; checked again here because a branch must never be made in a repository the project's folder does not belong to
+        raise CommitFailed(DIFFERENT_REPOSITORIES)
     index = git.scratch / "index"
     for name in ("index", "index.lock"):  # a leftover of a call that died
         with contextlib.suppress(OSError):

@@ -6,13 +6,14 @@ Real git, in scratch repositories under a temporary home (`isolate_git`). The lo
 
 from __future__ import annotations
 
+import os
 import shutil
 from pathlib import Path
 
 import pytest
-from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo, snapshot
+from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo, snapshot, split_repository
 
-from skillforge.conductor.commit import NOT_A_REPOSITORY, RepoLook, Staged, look_at_repository
+from skillforge.conductor.commit import NOT_A_REPOSITORY, RepoLook, Staged, look_at_repository, same_repository
 from skillforge.conductor.gitrun import Git, GitRefused, GitResult
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
@@ -358,6 +359,96 @@ def test_the_look_still_starts_none_of_the_persons_own_programs_while_it_reads_t
     marker.write_text("")  # the set-up above may have used the person's settings; only what the look starts is counted
     refused_only_the_secret(look(repo, new_secret(repo), env))
     assert marker.read_text() == "", "the look started a program named in the person's own settings"
+
+
+# ---- a folder and the top of its working tree that belong to different repositories (slice BA, task 4; review item M3 of slice AZ; docs/superpowers/specs/2026-12-08-two-repositories-design.md) ----
+# The look finds the top of the working tree and then runs git again FROM there. With a `core.worktree` setting that names a folder which is itself another repository, that second run finds the
+# OTHER repository's own `.git`, and everything after it (the last commit, the branches, the files) would be read from a repository the project folder does not belong to.
+
+
+@needs_git
+def test_a_folder_whose_working_tree_top_belongs_to_a_different_repository_is_refused_in_words(env):
+    project, other, gitdir = split_repository(env)
+    assert git(project, "rev-parse", "--absolute-git-dir") != git(other, "rev-parse", "--absolute-git-dir"), "the layout: two repositories, the same last commit"
+    assert git(project, "rev-parse", "HEAD") == git(other, "rev-parse", "HEAD")
+    found = look(project, [edit(project, "a.py", b"a = 2\n")], env)
+    only(found, "different git repositories")
+    assert str(env) not in found.problems[0] and "g.git" not in found.problems[0], "the words name no path"
+    assert found.head == "" and found.blobs == {} and found.modes == {} and found.author is None, "nothing was read from either repository"
+
+
+class FakeGit:
+    """A stand-in for `Git` that answers every `run` with one canned answer: for the rule that compares two views of a repository (`same_repository`), which is pure once git has answered."""
+
+    def __init__(self, code: int, out: bytes) -> None:
+        self.answer = GitResult(code, out, "")
+
+    def run(self, *args, **kwargs) -> GitResult:
+        return self.answer
+
+
+def test_two_views_that_name_the_same_git_folder_are_the_same_repository():
+    assert same_repository(FakeGit(0, b"/r/.git\n"), FakeGit(0, b"/r/.git\n")) is True
+
+
+def test_two_views_that_name_different_git_folders_are_not():
+    assert same_repository(FakeGit(0, b"/r/.git\n"), FakeGit(0, b"/s/.git\n")) is False
+
+
+@pytest.mark.parametrize(
+    "here, there",
+    [
+        (FakeGit(128, b"/r/.git\n"), FakeGit(0, b"/r/.git\n")),
+        (FakeGit(0, b"/r/.git\n"), FakeGit(128, b"/r/.git\n")),
+        (FakeGit(128, b"/r/.git\n"), FakeGit(128, b"/r/.git\n")),
+        (FakeGit(0, b""), FakeGit(0, b"")),
+        (FakeGit(0, b"\n"), FakeGit(0, b"\n")),
+    ],
+    ids=["project folder failed", "top failed", "both failed", "no answer", "empty answer"],
+)
+def test_an_answer_that_is_missing_or_not_understood_is_not_the_same_repository(here, there):
+    assert same_repository(here, there) is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="letter case and slash direction are only not a difference on Windows")
+def test_on_windows_letter_case_and_slash_direction_are_not_a_difference():
+    assert same_repository(FakeGit(0, b"C:/Users/Pat/r/.git\n"), FakeGit(0, b"c:/users/pat/R/.git\n")) is True
+    assert same_repository(FakeGit(0, b"C:/Users/Pat/r/.git\n"), FakeGit(0, b"C:\\Users\\Pat\\r\\.git\n")) is True
+
+
+@needs_git
+@pytest.mark.parametrize("where, rel", [("", "src/util.py"), ("src", "util.py")], ids=["project at the top", "project in a sub-folder"])
+def test_an_ordinary_repository_is_one_repository_from_its_top_and_from_a_sub_folder(env, where, rel):
+    # Git spells its folder `.git` (relative) from the top of an ordinary repository and by a full path from a sub-folder. The comparison must ask for the FULL path on both sides.
+    repo = repo_with(env)
+    folder = repo / where if where else repo
+    found = look(folder, [edit(folder, rel, b"a = 2\n")], env)
+    assert found.problems == [], found.problems
+    assert found.head == git(repo, "rev-parse", "HEAD")
+
+
+@needs_git
+def test_a_linked_worktree_is_not_taken_for_two_repositories(env):
+    repo = repo_with(env)
+    wt = env / "wt"
+    git(repo, "worktree", "add", "-q", str(wt), "-b", "side")
+    found = look(wt, [edit(wt, "src/util.py", b"a = 2\n")], env)
+    assert found.problems == [], found.problems
+    assert found.head == git(wt, "rev-parse", "HEAD")
+
+
+@needs_git
+def test_a_repository_whose_git_folder_is_kept_elsewhere_is_not_taken_for_two_repositories(env):
+    sep = env / "sep"
+    sep.mkdir()
+    git(sep, "init", "-q", "-b", "main", "--separate-git-dir", str(env / "sep.git"))
+    (sep / "sub").mkdir()
+    (sep / "sub" / "a.py").write_bytes(b"a = 1\n")
+    git(sep, "add", "-A")
+    git(sep, *SETUP, "commit", "-q", "-m", "first")
+    found = look(sep / "sub", [edit(sep / "sub", "a.py", b"a = 2\n")], env)  # from a sub-folder too: the top is found and git is run again from there
+    assert found.problems == [], found.problems
+    assert found.head == git(sep, "rev-parse", "HEAD") and found.prefix == "sub/"
 
 
 @needs_git

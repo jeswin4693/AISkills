@@ -55,6 +55,22 @@ def make_repo(root: Path, files: dict[str, bytes], *, config: dict[str, str] | N
     git(root, "-c", "user.name=Setup", "-c", "user.email=setup@example.com", "commit", "-q", "-m", "first")
 
 
+def split_repository(root: Path) -> tuple[Path, Path, Path]:
+    """The contrived layout of review item M3 (slice BA, task 4): a project folder whose own `.git` file points at one git folder, while that folder's `core.worktree` names the working tree of a
+    DIFFERENT repository. Both have the same history (the git folder is a bare clone of the other repository), so their `HEAD` is the same commit and nothing looks wrong until the paths are compared.
+    From the project folder git says: repository = the git folder, top = the other repository's folder. Run again from that top, git finds the other repository's own `.git`.
+    Returns (the project folder, the other repository's top, the git folder the project folder belongs to)."""
+    other = root / "other"
+    make_repo(other, {"proj/a.py": b"a = 1\n", "README.md": b"hi\n"})
+    gitdir = root / "g.git"
+    git(root, "clone", "-q", "--bare", str(other), str(gitdir))
+    project = other / "proj"
+    (project / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")
+    git(root, "config", "--file", str(gitdir / "config"), "core.bare", "false")
+    git(root, "config", "--file", str(gitdir / "config"), "core.worktree", other.as_posix())
+    return project, other, gitdir
+
+
 def _script(path: Path, body: str) -> None:
     path.write_text("#!/bin/sh\n" + body, encoding="utf-8", newline="\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)

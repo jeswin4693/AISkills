@@ -171,6 +171,14 @@ try {
     await page.getByText("Linux, ready").waitFor({ timeout: 30000 }).catch(() => {}); // the sandbox may be absent on another machine
     await shot(page, "00-dashboard-empty");
   });
+  await step("the page names an icon and the icon loads, so a fresh browser has no favicon 404 to log (the first walk of the app found there was none)", async () => {
+    const href = await page.locator('link[rel~="icon"]').first().getAttribute("href");
+    assert.ok(href, "the page must link an icon");
+    const reply = await page.request.get(new URL(href, UI).toString());
+    assert.equal(reply.status(), 200);
+    assert.match(reply.headers()["content-type"] ?? "", /image\/svg\+xml/);
+    assert.match(await reply.text(), /^<svg\b/);
+  });
   await step("the sidebar leads to the library", async () => {
     await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Library" }).click();
     await page.waitForURL("**/library");
@@ -359,7 +367,7 @@ try {
   await step("without a model the builder says what to set up and never asks for a key", async () => {
     await page.goto(UI + "/builder");
     await page.getByText("No AI model is set up yet").waitFor();
-    await page.getByText("Supported: custom, gemini").first().waitFor(); // the server's own explanation of what is missing
+    await page.getByText("No model is set up yet. Choose a provider (anthropic, custom, gemini").first().waitFor(); // the server's own explanation of what is missing: the real factory's sentence, with no file and no command in it
     assert.equal(await page.locator('input[type="password"]').count(), 0);
     assert.equal(await page.getByLabel(/key/i).count(), 0, "the page must not ask for a key");
     await describe("A skill that counts TODO and FIXME comments in a folder.");

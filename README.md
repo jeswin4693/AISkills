@@ -3,7 +3,7 @@
 An open-source platform that **understands repositories**, **suggests ideas** grounded in them, and **builds
 reusable AI skills** from plain-English requirements.
 
-Status: **Understand, Suggest, Build (with a test harness, `eval`), Safety (static checks and a sandbox), Scripts, the skill Library (versions, risk diff, rescan), the read-only Task Plan, a local API with a database, the web UI (Builder, Library, Plugins, Repository with a drawn architecture map, and Settings), one model service with backup models, the hosted version, and the foundation for more kinds of builder (the kind registry), the Agent Builder and the Plugin Builder are built and tested (the MCP builders were built and then removed in slice AY: this app reads and checks MCP servers, it does not make them). The main paths were run live with Gemini (Groq as a backup, the hosted image in Docker).** The behavioural canary scan is built too (slice AG, below), and so is **Sign in with Google with one library per person** for the hosted version (slice AH, below), with **each person's own model key and a daily allowance on the server's model** (slice AI, below) and **limits per person with an owner's People page** (slice AJ, below), and then **a completion batch** (slice AK, below): deleting and erasing, the behaviour scan on a web page, and four smaller things. Not built yet: Node servers inside plugins, a function-level graph, and any real host (the hosted version was run only in Docker on this machine).
+Status: **Understand, Suggest, Build (with a test harness, `eval`), Safety (static checks and a sandbox), Scripts, the skill Library (versions, risk diff, rescan), the read-only Task Plan, a local API with a database, the web UI (Builder, Library, Plugins, Repository with a drawn architecture map, and Settings), one model service with backup models, the hosted version, and the foundation for more kinds of builder (the kind registry), the Agent Builder and the Plugin Builder are built and tested (the MCP builders were built and then removed in slice AY: this app reads and checks MCP servers, it does not make them). The main paths were run live with Gemini (Groq as a backup, the hosted image in Docker).** The behavioural canary scan is built too (slice AG, below), and so is **Sign in with Google with one library per person** for the hosted version (slice AH, below), with **each person's own model key and a daily allowance on the server's model** (slice AI, below) and **limits per person with an owner's People page** (slice AJ, below), and then **a completion batch** (slice AK, below): deleting and erasing, the behaviour scan on a web page, and four smaller things. The function-level graph ("Who calls what"), the Task Plan page and the runner that proposes, checks, applies and commits a change are built too (slices AL to AZ, below). Not built, on purpose: any real host (this project is used on one computer; the hosted version was run only in Docker on this machine), and Node servers inside plugins (they went with the MCP builders in slice AY).
 See [docs/roadmap.md](docs/roadmap.md). To try every feature yourself, step by step, with sample files and a practice library that leaves
 your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
 
@@ -11,6 +11,38 @@ your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
  Repo --> UNDERSTAND --graph facts--> SUGGEST --ideas with evidence--> BUILD --> skill packages
           (no AI)                     (AI + graph)                      (AI + templates)
 ```
+
+## Quick start
+
+The shortest way from a fresh clone to the app on your own screen. The graph and the facts-only ideas need **no key**; a model key is only for the parts that ask a model (Suggest, the Builder, the Testing Lab, the behaviour scan, the Task Plan). The steps below were done on a fresh clone in the first end-to-end walk ([the record](docs/superpowers/plans/2026-12-08-first-walk-slice-bb-task-4.md)).
+
+You need: **Python 3.13** (`uv` installs it), **Node 22**, and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
+
+```powershell
+# 1. Get the code and the Python side
+git clone https://github.com/jeswin4693/AISkills
+cd AISkills
+uv venv C:\dev\venvs\aiskills --python 3.13
+uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt
+
+# 2. Try it with no key: read any folder into a graph, and get ideas from its facts only
+cd backend
+C:\dev\venvs\aiskills\Scripts\python.exe -m skillforge graph stats ..\some-folder
+C:\dev\venvs\aiskills\Scripts\python.exe -m skillforge suggest ..\some-folder --facts-only
+
+# 3. Add a model (for everything that asks one): copy the example, fill in three lines, test it
+Copy-Item ..\.env.example ..\.env
+#    in .env set LLM_PROVIDER, LLM_MODEL (a model your key can use) and the key for that provider
+C:\dev\venvs\aiskills\Scripts\python.exe -m skillforge models --test
+
+# 4. The web app: the API in one terminal, the pages in another
+C:\dev\venvs\aiskills\Scripts\python.exe -m skillforge serve        # http://127.0.0.1:8000/api/docs
+cd ..\frontend
+npm install                                                          # once
+npm run dev                                                          # http://127.0.0.1:3000
+```
+
+Good to know: the very first command after installing is slower than later ones, because Python builds its caches; wait it out once. If you open the pages on another port than 3000, tell the API with `SKILLFORGE_UI_ORIGINS=http://127.0.0.1:<port>` (the cross-origin rule is strict on purpose). With no model set up, the pages and the commands say so plainly and say what to do. The full setup, with the tests, is under [Setup](#setup) below.
 
 ## Where it is going: more than skills (the Component Factory)
 
@@ -70,7 +102,7 @@ named the renamed function, the new caller and the changed structure (and expose
 2. **Phase 4 is built** (4a: MCP servers in plugins; 4b: hooks from a catalogue). A larger catalogue, `SessionStart` context hooks and a managed Python environment are possible later, none planned.
 3. **All three differentiators are built:** the risk diff and rescan, code-level evidence with drift detection (slice V), and **the behavioural canary scan** (slice AG, below)
    ([docs/differentiators.md](docs/differentiators.md)).
-4. **The Repository page, the Settings page, reading a repository from a GitHub link and the drawn architecture map are built** (slices W, X, Y and Z, below). Left of the web pages: a function-level graph (the map shows folders and the imports between them).
+4. **The Repository page, the Settings page, reading a repository from a GitHub link and the drawn architecture map are built** (slices W, X, Y and Z, below), and so is the function-level graph (slice AL: "Who calls what").
 
 The live list, with what was verified, is [docs/roadmap.md](docs/roadmap.md).
 

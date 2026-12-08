@@ -61,6 +61,55 @@ describe("answerProblem", () => {
   });
 });
 
+// The characters the server drops from an answer (`conductor/approval.py`, `_UNSAFE`), made from numbers so none is ever typed into this file. Slice BB task 3 (slice AN review, Minor).
+const ESC = String.fromCharCode(0x1b);
+const NUL = String.fromCharCode(0);
+const RLO = String.fromCharCode(0x202e);
+const ISOLATE = String.fromCharCode(0x2067);
+const KEPT_INVISIBLES = [String.fromCharCode(0x200e), String.fromCharCode(0x200f), String.fromCharCode(0xfeff), String.fromCharCode(0x85)]; // marks the server keeps: so does this page
+
+describe("what the server removes from an answer, which the page removes too", () => {
+  it("does not count a removed character toward the 2,000, or call an answer too long for them", () => {
+    expect(answerProblem(`${"a".repeat(MAX_ANSWER)}${ESC}${NUL}${RLO}${ISOLATE}`)).toBeNull();
+    expect(answerProblem(`${"a".repeat(MAX_ANSWER)}${RLO}b`)).toContain("2,000"); // one real character over is still over
+  });
+
+  it("is not dirty for an answer pasted with a removed character: the server saves it without one", () => {
+    const v = view();
+    v.questions[0].answer = "names";
+    expect(isDirty(v, { ...draftsOf(v), questions: { ...draftsOf(v).questions, 0: `na${ESC}me${RLO}s` } })).toBe(false);
+  });
+
+  it("sends the answer without them, as the server will keep it, and treats a box of only removed characters as blank", () => {
+    const req = answersRequest(view(), { questions: { 0: `${ESC}[31mnames${RLO}`, 1: `${NUL}${ESC}  ${RLO}` }, assumptions: {} });
+    expect(req.questions).toEqual({ "0": "[31mnames" }); // the text stays; a box with nothing left is not sent
+    expect(stopsOf(view(), { questions: { 0: `${NUL}${RLO}`, 1: "x" }, assumptions: { 0: "approve", 1: "approve" } })).toEqual([`Answer: What should the JSON look like?`]);
+  });
+
+  it("removes exactly the characters the server removes, checked one code point at a time up to U+3000 against a second, differently written rule", () => {
+    // The oracle is written as comparisons, not as the page's ranges, so a wrong boundary or a range that is applied too widely cannot agree with itself.
+    const removedByServer = (c: number): boolean => c <= 8 || c === 0x0b || c === 0x0c || (c >= 0x0e && c <= 0x1f) || c === 0x7f || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+    const wrong: string[] = [];
+    for (let code = 0; code < 0x3000; code++) {
+      const ch = String.fromCharCode(code);
+      const sent = answersRequest(view(), { questions: { 0: `a${ch}b` }, assumptions: {} }).questions["0"];
+      const expected = removedByServer(code) ? "ab" : code === 0x0d ? "a\nb" : `a${ch}b`; // a lone carriage return becomes a line feed, as the server does
+      if (sent !== expected) wrong.push(`U+${code.toString(16).padStart(4, "0")}`);
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("keeps a tab, a line feed and the marks the server keeps", () => {
+    const v = view();
+    v.questions[0].answer = "a\tb\nc";
+    expect(isDirty(v, { ...draftsOf(v), questions: { ...draftsOf(v).questions, 0: "a\tb\nc" } })).toBe(false);
+    for (const mark of KEPT_INVISIBLES) {
+      const text = `a${mark}b`;
+      expect(answersRequest(view(), { questions: { 0: text }, assumptions: {} }).questions["0"], `U+${mark.charCodeAt(0).toString(16)}`).toBe(text);
+    }
+  });
+});
+
 describe("draftProblem", () => {
   it("names the question number of the first answer that cannot be kept", () => {
     expect(draftProblem(view(), { questions: { 0: "fine", 1: "???" }, assumptions: {} })).toBe("Question 2: write the answer in words.");

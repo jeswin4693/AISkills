@@ -4,6 +4,7 @@ Markdown of the approved plan. Offline: a plan made with a mock model and no rep
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from test_conductor import reading
@@ -31,6 +32,20 @@ ASSUMPTIONS = [
 @pytest.fixture
 def plan():
     return make_plan(TASK, provider=MockProvider([reading(gaps=GAPS, assumptions=ASSUMPTIONS)]))
+
+
+def test_the_pages_copy_of_the_removed_characters_is_the_servers():
+    # Slice BB task 3: the Task Plan page mirrors what `clean` removes as code-point ranges in frontend/src/lib/planSession.ts, so it counts and compares an answer as the server keeps it. A copy
+    # drifts unless something compares it: this reads the page's ranges and checks every code point up to U+3000 against the server's own `clean`.
+    source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "planSession.ts").read_text(encoding="utf-8")
+    block = re.search(r"const UNSAFE[^=]*=\s*(\[\[.*?\]\]);", source, re.S)
+    assert block is not None, "the page no longer holds its list of removed characters under the name UNSAFE"
+    ranges = [(int(low, 16), int(high, 16)) for low, high in re.findall(r"\[\s*0x([0-9a-fA-F]+)\s*,\s*0x([0-9a-fA-F]+)\s*\]", block.group(1))]
+    assert len(ranges) == 6
+    for code in range(0x3000):
+        removed_by_server = clean(f"a{chr(code)}b") == "ab"  # in the middle, so trimming cannot hide a difference
+        removed_by_page = any(low <= code <= high for low, high in ranges)
+        assert removed_by_server == removed_by_page, f"U+{code:04X}: the server {'removes' if removed_by_server else 'keeps'} it and the page {'removes' if removed_by_page else 'keeps'} it"
 
 
 def test_the_fixture_plan_has_three_questions_blocking_first_and_two_assumptions(plan):

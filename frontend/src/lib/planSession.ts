@@ -25,8 +25,13 @@ export function draftsOf(view: PlanSessionView): Drafts {
   };
 }
 
-/** An answer as the server keeps it: line breaks plain, trimmed. */
-const kept = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
+// What the server drops from an answer (`conductor/approval.py`, `_UNSAFE`), as code-point ranges so no invisible character is ever typed into this file: the controls other than the tab and the
+// line feed (a NUL, a terminal escape, DEL), and the bidirectional overrides, embeddings and isolates. The marks the server keeps (left-to-right, right-to-left, the byte order mark, the C1 controls) stay.
+const UNSAFE: ReadonlyArray<readonly [number, number]> = [[0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x7f], [0x202a, 0x202e], [0x2066, 0x2069]];
+const isUnsafe = (ch: string): boolean => UNSAFE.some(([low, high]) => (ch.codePointAt(0) ?? 0) >= low && (ch.codePointAt(0) ?? 0) <= high);
+
+/** An answer as the server keeps it: line breaks plain, the unsafe characters gone, trimmed (the server's own order). */
+const kept = (text: string): string => [...text.replace(/\r\n?/g, "\n")].filter((ch) => !isUnsafe(ch)).join("").trim();
 
 /** What is wrong with one answer, or null. A blank box is fine: it removes the answer. The server counts characters, not UTF-16 units, and so does this. */
 export function answerProblem(text: string): string | null {

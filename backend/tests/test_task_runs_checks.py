@@ -143,6 +143,18 @@ def test_the_consent_is_asked_before_the_sandbox(make, root):
         lab.go(confirm_test_output_sent=False)
 
 
+def test_the_consent_is_asked_before_the_server_is_found_to_have_no_sandbox_at_all(make, root):
+    # Slice BB task 3 (slice AW review, Minor): the docstring of `_check_plan` says the consent comes first, and it did for a sandbox that is down, but a server with NO sandbox said so before it asked.
+    lab = Lab(make, root, finish())
+    lab.runs.check_runner = None  # a `Builder` always makes a sandbox object, so the sandbox is taken away from its runs: this is the case a `TaskRuns` made without one is in
+    with pytest.raises(BadRequest, match="checks print"):
+        lab.start(checks={**ON, "confirm_test_output_sent": False})
+    with pytest.raises(BadRequest, match="no sandbox"):
+        lab.start(checks=ON)  # with the consent given, the missing sandbox is what is said
+    with pytest.raises(BadRequest, match="not understood"):
+        lab.start(checks="yes")  # and a body that is not a choice is still refused before either
+
+
 def test_a_server_with_no_sandbox_cannot_turn_checks_on_and_a_run_without_checks_still_starts(make, root):
     lab = Loop(make, root, None, finish())
     b = lab.env.builder
@@ -445,6 +457,23 @@ def test_the_checker_turns_a_refused_copy_or_folder_into_words_and_leaves_other_
     plain = make_checker(root, {"folder": "", "install": False, "confirmed": False}, "none", FakeRunner(), ScriptedInstaller(), tmp_path / "work", "r" * 32)
     assert plain(proposals, 2).outcome  # a report, from a copy named by the run and the number
     assert not (tmp_path / "work" / f"{'r' * 32}-2").exists()
+
+
+def test_a_bare_value_error_inside_a_check_is_a_fixed_sentence_never_the_exceptions_own_text(tmp_path, caplog):
+    # Slice BB task 3 (slice AW review, Minor): `CheckNotRun` is "words that are safe to show the model (no path, no exception text)", but a ValueError's text was copied into it. The known
+    # refusals are in words by design; any other ValueError is something that cannot happen with the settings the person was refused for, and says so without its text.
+    from skillforge.conductor.actions import make_proposal
+
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "util.py").write_text("x = 1\n", encoding="utf-8")
+    proposals = [make_proposal(root, "src/util.py", "x = 2\n")]
+    check = make_checker(root, {"folder": "", "install": False, "confirmed": False}, "a-command-from-no-list", FakeRunner(), ScriptedInstaller(), tmp_path / "work", "r" * 32)
+    with caplog.at_level("WARNING"), pytest.raises(CheckNotRun) as caught:
+        check(proposals, 1)
+    assert "a-command-from-no-list" not in str(caught.value) and "could not be made" in str(caught.value)
+    assert "a-command-from-no-list" in caplog.text  # the real reason is kept for whoever runs the server
+    assert not (tmp_path / "work" / f"{'r' * 32}-1").exists()
 
 
 def test_a_checker_made_without_an_install_never_calls_the_installer_even_with_a_test_command(tmp_path):

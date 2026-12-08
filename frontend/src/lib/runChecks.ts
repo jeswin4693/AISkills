@@ -31,11 +31,14 @@ export function startChecksBody(options: TaskRunCheckOptions, choice: string, in
   return { ...picked, confirm_test_output_sent: confirmOutput === true };
 }
 
-/** How many checks a run has made, against the most it may. A check that could not be made is counted by the server against the limit, not here: this only words the number it is given. */
-export function checksCountLine(made: number, max: number): string {
-  if (made <= 0) return `No check made yet (up to ${max}).`;
-  const line = `${plural(made, "check")} made of up to ${max}.`;
-  return made >= max ? `${line} No more can be asked for.` : line;
+/**
+ * How many checks a run has made, against the most it may. `used` is what the server counts toward the limit: an ask that could not be made (no sandbox, no image) counts there and not in `made`,
+ * so 2 made and 3 used leaves nothing to ask for. This only words the numbers it is given; it left out, `used` is `made`.
+ */
+export function checksCountLine(made: number, max: number, used: number = made): string {
+  const spent = Math.max(used, made) >= max ? " No more can be asked for." : "";
+  if (made <= 0) return `No check made yet (up to ${max}).${spent}`;
+  return `${plural(made, "check")} made of up to ${max}.${spent}`;
 }
 
 /** What the model's checks run, in words: the command, where the tests start, and whether the project's packages are installed first. */

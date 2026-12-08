@@ -148,6 +148,22 @@ def stale_files(copy_root: Path, proposals: Sequence[Proposal]) -> list[str]:
     return sorted(stale)
 
 
+def left_out_of_the_copy(root: Path, copy_root: Path, paths: Sequence[str]) -> list[str]:
+    """Of the paths `stale_files` named, the ones that are in the project but not in the copy (slice BB task 3, from slice AU's review): the copy leaves out a file with a second name on disk, one over
+    the size limit and one it could not read, and "changed since the run read it" is false of those. A file that is gone from the project too is not one of them. Sorted."""
+    left: list[str] = []
+    for path in paths:
+        try:
+            clean = plain_relative(path)
+            in_copy = os.path.lexists(check_inside(copy_root, clean))
+            in_project = os.path.lexists(check_inside(root, clean))
+        except Refused:
+            continue
+        if in_project and not in_copy:
+            left.append(path)
+    return sorted(left)
+
+
 def write_proposals(copy_root: Path, proposals: Sequence[Proposal]) -> None:
     """Put every proposal's whole proposed text (already in the file's own line endings and byte-order mark) into the copy, creating folders. Each path is judged again: inside the copy, no link,
     no secret-looking name (`check_inside` judges the path's real name, so a name that `check_name` would refuse is refused here without a second call: a test pins it)."""

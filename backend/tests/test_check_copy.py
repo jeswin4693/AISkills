@@ -14,7 +14,7 @@ from test_runner_actions import link_to
 
 from skillforge.conductor import check_copy
 from skillforge.conductor.actions import Proposal, Refused, _load, make_proposal
-from skillforge.conductor.check_copy import CheckRefused, TestOffer, make_copy, offered_tests, stale_files, survey, write_proposals
+from skillforge.conductor.check_copy import CheckRefused, TestOffer, left_out_of_the_copy, make_copy, offered_tests, stale_files, survey, write_proposals
 
 
 def put(root: Path, rel: str, data: bytes | str = b"x = 1\n") -> Path:
@@ -211,6 +211,20 @@ def test_a_file_that_cannot_be_read_is_stale(tmp_path):
     make_copy(root, dest)
     (dest / "src/a.py").write_bytes(b"\x00\x01binary")
     assert stale_files(dest, [proposal]) == ["src/a.py"]
+
+
+def test_left_out_of_the_copy_names_only_files_the_project_has_and_the_copy_does_not(tmp_path):
+    root, dest = tmp_path / "proj", tmp_path / "copy"
+    put(root, "src/edited.py", "a = 1\n")
+    put(root, "src/gone.py", "b = 1\n")
+    put(root, "src/big.py", "c = 1\n")
+    make_copy(root, dest)
+    (dest / "src/edited.py").write_bytes(b"a = 99\n")  # in the copy, whatever it holds now
+    (root / "src/gone.py").unlink()  # in the copy, gone from the project
+    (dest / "src/big.py").unlink()  # in the project, not in the copy: what a left-out file looks like
+    (dest / "src/gone.py").unlink()
+    asked = ["src/gone.py", "src/edited.py", "src/big.py", "../outside.py", "src/missing-everywhere.py"]
+    assert left_out_of_the_copy(root, dest, asked) == ["src/big.py"]  # not a path that is edited, gone, outside the project, or in neither place
 
 
 def test_write_proposals_round_trips_crlf_and_a_byte_order_mark(tmp_path):

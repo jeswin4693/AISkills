@@ -33,8 +33,8 @@ from ..library.remove import remove_tree
 from ..sandbox import DockerRunner, ImageNotPulled, InstallRun, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable, Watch, probe_sandbox, run_install
 from ..sandbox.docker import SAFE_SEGMENT, bounded_run
 from ..sandbox.images import RUNNERS
-from .actions import Proposal, Refused, patch_text, plain_relative
-from .check_copy import make_copy, stale_files, write_proposals
+from .actions import FILE_MAX_BYTES, Proposal, Refused, patch_text, plain_relative
+from .check_copy import left_out_of_the_copy, make_copy, stale_files, write_proposals
 from .check_parse import SuiteResult, clean_output, parse_pytest, parse_tap, parse_unittest
 from .deps import edits_dependencies
 
@@ -205,7 +205,7 @@ def verdict_of(results: Sequence[CheckResult]) -> str:
 
 
 _SENTENCE = {
-    STALE: "The files changed since the run read them, so the proposed change was not checked.",
+    STALE: "A file the change is made from is not as the run read it, so the proposed change was not checked.",  # edited since, gone, or left out of the copy: the detail says which
     PATCH_FAILS: "The patch does not apply cleanly to a copy of the project.",
     SYNTAX_ERRORS: "A changed file does not compile.",
     TESTS_REGRESSED: "Tests that did not fail before the change fail after it.",
@@ -227,14 +227,26 @@ def _find_git() -> str | None:
     return shutil.which("git")
 
 
-def _same_files(stale: Sequence[str]) -> CheckResult:
+def _listed(paths: Sequence[str]) -> str:
+    return ", ".join(paths[:10]) + (f" and {len(paths) - 10} more" if len(paths) > 10 else "")
+
+
+def _same_files(stale: Sequence[str], left_out: Sequence[str] = ()) -> CheckResult:
+    """`left_out` are the stale paths that are in the project but were not copied: a copy cannot be made from them, which is not the same as the person having changed them."""
     if not stale:
         return CheckResult("same_files", TITLES["same_files"], PASSED, "Every file the proposals were made from is as the run read it.")
-    shown = ", ".join(stale[:10]) + (f" and {len(stale) - 10} more" if len(stale) > 10 else "")
-    return CheckResult(
-        "same_files", TITLES["same_files"], FAILED,
-        f"These files are not as the run read them: {shown}. They changed since, or the run is from before runs kept what they proposed, so the proposed change was not checked.",
-    )
+    changed = [path for path in stale if path not in left_out]
+    parts: list[str] = []
+    if left_out:
+        parts.append(
+            f"These files are not in the copy: {_listed(list(left_out))}. A copy leaves out files with a second name on disk, files over {FILE_MAX_BYTES:,} bytes and files it could not read, "
+            "so a change to them cannot be checked."
+        )
+    if changed:
+        parts.append(
+            f"These files are not as the run read them: {_listed(changed)}. They changed since, or the run is from before runs kept what they proposed, so the proposed change was not checked."
+        )
+    return CheckResult("same_files", TITLES["same_files"], FAILED, " ".join(parts))
 
 
 def _not_tried(why: str) -> list[CheckResult]:
@@ -378,7 +390,19 @@ def _baseline_problem(run: _Ran, suite: SuiteCommand, installed: bool = False) -
         return suite.no_tests
     if run.exit_code != 0 and not run.suite.parsed:
         return f"The output was not the test runner's own (exit code {run.exit_code}), so it could not be read."
+    if _silent_success(run):
+        return _SILENT_SUCCESS
     return ""
+
+
+_SILENT_SUCCESS = "The run exited with code 0 but printed nothing of the test runner's own, so nothing shows that a test ran."
+
+
+def _silent_success(run: _Ran) -> bool:
+    """Exit code 0 with none of the runner's own lines (slice BB task 3, from slice AU's review). The command is ours, so this only happens when the project's code ends the process itself (an
+    `os._exit(0)` at import), and "passed" would be said about no test at all. Not when the output was cut: the sandbox keeps the START, a runner's count comes at the END, and a chatty project
+    that really passed must stay a pass."""
+    return run.exit_code == 0 and not run.suite.parsed and not run.truncated  # a run that timed out has no exit code, so it is never this
 
 
 def _info(suite: SuiteCommand | None, before: _Ran | None = None, after: _Ran | None = None, newly: Sequence[str] = (), by: str = "") -> dict[str, Any]:
@@ -406,6 +430,10 @@ def _tests_check(
         return result(FAILED, f"The tests ran out of time ({TEST_LIMITS.timeout_s} seconds) after the change; before it they finished.")
     if after.suite.no_tests:
         return result(FAILED, f"No tests were found after the change, but {before.suite.ran} ran before it.")
+    if _silent_success(after):
+        # A change after which the tests print nothing of their own is a finding, like "no tests were found" above: it is never counted as a pass.
+        earlier = f"; {before.suite.ran} ran before it" if before.suite.parsed else ""  # a cut-off run before has no count to give
+        return result(FAILED, f"After the change the run exited with code 0 but printed nothing of the test runner's own, so nothing shows that a test ran{earlier}.")
     if after.exit_code == 0:
         return result(PASSED, "The tests pass after the change." + (f" {len(before.suite.failed) or 'Some'} failed before it." if before.exit_code != 0 else ""))
     if after.suite.missing_module:
@@ -551,8 +579,8 @@ def run_checks(
             raise FolderRefused(f"The folder '{clean}' is not in the project, so the tests cannot start there.")
         stale = stale_files(copy_root, ordered)
         if stale:
-            why = "Not tried: the files changed after the run read them."
-            results = [_same_files(stale), *([CheckResult("packages", TITLES["packages"], COULD_NOT_RUN, why)] if install else []), *_not_tried(why)]
+            why = "Not tried: a file the change is made from is not as the run read it."
+            results = [_same_files(stale, left_out_of_the_copy(root, copy_root, stale)), *([CheckResult("packages", TITLES["packages"], COULD_NOT_RUN, why)] if install else []), *_not_tried(why)]
             return _report(results, {**_info(suite), **extra}, copy)
         results = [_same_files(())]
         not_installed = ""

@@ -1,7 +1,7 @@
 """Slice AW, task 2: the loop learns `check_change` (docs/check-loop.md), driven by a scripted model and a scripted checker.
 
 The checker stands in for slice AU's `run_checks` (the real one is tried in the sandbox in later tasks): it returns a `CheckReport` made by hand, or raises. What is tested is what CODE does with the
-model's request: every gate before the check is made, what the model is shown afterwards, what the run keeps, and the one rule that ends it: the same test failing after two different changes.
+model's request: every gate before the check is made, what the model is shown afterwards, what the run keeps, and the one rule that ends it: the same test failing in two of the checks.
 """
 
 from __future__ import annotations
@@ -196,6 +196,26 @@ def test_the_same_test_twice_stops_the_run_and_keeps_the_proposals(project):
     assert "cli.py" in state.proposals and "line 2 changed" in state.proposals["cli.py"]["text"]
     sentence = verdict(ending.outcome, state)
     assert "t.test_a" in sentence and "t.test_b" not in sentence and "did not decide" in sentence and "cli.py" not in sentence and "1 file" in sentence
+
+
+def test_the_same_test_stop_says_two_checks_never_two_different_changes(project):
+    # Slice BB task 3 (slice AW review, Minor): the rule compares the NEWEST check with every earlier one, so a test that fails in check 1 and again in check 3 stops the run although the
+    # change in check 3 is not the same as the one in check 2; "two different changes" was exact only for two checks in a row. "In two of the checks" is exact for both.
+    script = Script(tweak(1), check(), tweak(2), check(), tweak(3), check())
+    ending, state = go(project, script, Checker(failing("t.test_a"), failing("t.test_b"), failing("t.test_a")))
+    assert ending.outcome == "stopped_same_test" and len(state.checks) == 3
+    sentence = verdict(ending.outcome, state)
+    assert "failed in two of the checks (" in sentence and "different changes" not in sentence
+    assert "in two of your checks" in rn.CHECKS_SYSTEM and "different changes" not in rn.CHECKS_SYSTEM  # and the model is told the rule the same way
+
+
+def test_the_same_test_stop_of_a_damaged_saved_state_has_no_empty_brackets(project):
+    # Slice BB task 3 (slice AW review, Minor): a saved state whose records cannot be read names no test; the sentence must not end up with "()" in it.
+    _, state = go(project, Script(tweak(1), check(), finish()), Checker(failing("t.test_a")))
+    state.checks = []  # what a damaged record leaves: nothing the rule can name
+    sentence = verdict("stopped_same_test", state)
+    assert "()" not in sentence and "( )" not in sentence
+    assert sentence.startswith("Stopped: the same test failed in two of the checks. It stopped so a person can look")
 
 
 def test_the_same_test_stop_names_the_test_as_one_quoted_token(project):

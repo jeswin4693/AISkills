@@ -141,6 +141,46 @@ def test_a_stale_file_ends_the_checks_at_once(tmp_path):
     assert [by_id(report)[i].status for i in ("patch_applies", "compiles", "tests")] == [COULD_NOT_RUN] * 3  # all four rows are always there
 
 
+def test_an_edited_file_is_said_to_have_changed_and_the_headline_is_true_for_every_cause(tmp_path):
+    root = project(tmp_path, BASE)
+    proposals = propose(root, EDIT)
+    (root / "src/util.py").write_bytes(b"def add(a, b):\n    return 0\n")
+    report = run_checks(root, proposals, "python-unittest", FakeRunner(), tmp_path / "work")
+    same = by_id(report)["same_files"]
+    assert "They changed since" in same.detail and "not in the copy" not in same.detail
+    assert "not as the run read it" in headline(report.outcome, [])  # a file that is edited, left out of the copy or gone: one sentence that is true of all three
+
+
+def test_a_proposed_file_that_the_copy_left_out_is_not_said_to_have_changed(tmp_path):
+    # Slice BB task 3 (slice AU review, Minor): a file that gained a second name on disk after the run read it is left out of the copy, and "changed since the run read them" was false of it.
+    root = project(tmp_path, BASE)
+    proposals = propose(root, EDIT)
+    try:
+        os.link(root / "src/util.py", root / "src/alias.py")
+    except OSError:
+        pytest.skip("this machine cannot make a hard link")
+    report = run_checks(root, proposals, "python-unittest", FakeRunner(), tmp_path / "work")
+    same = by_id(report)["same_files"]
+    assert report.outcome == "stale" and same.status == FAILED
+    assert "src/util.py" in same.detail and "not in the copy" in same.detail and "second name" in same.detail
+    assert "changed since" not in same.detail and "changed after" not in " ".join(report.did_not_run)
+    assert (root / "src/util.py").read_bytes() == BASE["src/util.py"].encode()  # nothing was written to the person's folder
+
+
+def test_a_file_that_is_gone_and_one_that_the_copy_left_out_are_told_apart(tmp_path):
+    root = project(tmp_path, {**BASE, "src/other.py": "x = 1\n"})
+    proposals = propose(root, {**EDIT, "src/other.py": "x = 2\n"})
+    (root / "src/other.py").unlink()  # deleted since the run read it
+    try:
+        os.link(root / "src/util.py", root / "src/alias.py")
+    except OSError:
+        pytest.skip("this machine cannot make a hard link")
+    same = by_id(run_checks(root, proposals, "python-unittest", FakeRunner(), tmp_path / "work"))["same_files"]
+    left, gone = same.detail.split("These files are not as the run read them")
+    assert "src/util.py" in left and "src/other.py" not in left  # the one the copy left out
+    assert "src/other.py" in gone and "src/util.py" not in gone  # the one that is gone from the project
+
+
 def test_the_persons_folder_is_never_changed(tmp_path):
     root = project(tmp_path, BASE)
     before = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()}
@@ -306,9 +346,48 @@ def test_a_before_run_that_is_not_the_test_runners_own_output_is_could_not_run_a
     assert report.tests["after"] is None
 
 
+def test_a_test_run_after_the_change_that_exits_zero_and_printed_nothing_of_the_runners_own_is_never_a_pass(tmp_path):
+    # Slice BB task 3 (slice AU review, Minor): the test command is ours, so this only happens when the project's own code ends the process (an `os._exit(0)` at import): nothing shows that a
+    # test ran, and "The tests pass after the change" would be said about no test at all.
+    root = project(tmp_path, BASE)
+    results = iter([UT_OK, RunResult(0, "", "", False, False)])
+    report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and report.outcome == "tests_regressed"
+    assert "printed nothing of the test runner's own" in t.detail and "3 ran before it" in t.detail
+    assert "tests pass" not in t.detail  # the sentence a pass would have used
+
+
+def test_a_before_run_that_exits_zero_and_printed_nothing_of_the_runners_own_is_could_not_run_and_the_after_run_is_skipped(tmp_path):
+    root = project(tmp_path, BASE)
+    runner = FakeRunner(lambda i, f, argv, l: RunResult(0, "", "", False, False) if "unittest" in argv else OK)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", runner, tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == COULD_NOT_RUN and "printed nothing of the test runner's own" in t.detail
+    assert len(runner.test_calls()) == 1  # nothing could be compared, so the changed copy was never run
+    assert report.tests["after"] is None
+
+
+def test_a_run_whose_output_was_cut_and_exits_zero_is_still_a_pass_by_its_exit_code(tmp_path):
+    # The sandbox keeps the START of a long output, and a runner prints its `Ran N tests` line at the END: a chatty project that passes must not be turned into a failure by the cut.
+    root = project(tmp_path, BASE)
+    cut = RunResult(0, "noise\n" * 100, "", False, True)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: cut if "unittest" in argv else OK), tmp_path / "work")
+    assert by_id(report)["tests"].status == PASSED
+
+
+def test_a_silent_run_after_a_cut_off_run_before_it_does_not_claim_a_count_for_the_run_before(tmp_path):
+    root = project(tmp_path, BASE)
+    results = iter([RunResult(0, "noise\n" * 100, "", False, True), RunResult(0, "", "", False, False)])
+    report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and "printed nothing of the test runner's own" in t.detail
+    assert "ran before it" not in t.detail  # the run before was cut, so there is no count to give (it would have said "0")
+
+
 def test_unparsed_failure_compares_by_exit_code_and_says_so(tmp_path):
     root = project(tmp_path, BASE)
-    results = iter([RunResult(0, "fine\n", "", False, False), RunResult(1, "boom\n", "", False, False)])
+    results = iter([UT_OK, RunResult(1, "boom\n", "", False, False)])
     report = run_checks(root, propose(root, EDIT), "python-unittest", FakeRunner(lambda i, f, argv, l: next(results) if "unittest" in argv else OK), tmp_path / "work")
     assert report.outcome == "tests_regressed"
     assert report.tests["compared_by"] == "exit_code"

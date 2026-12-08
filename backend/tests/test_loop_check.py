@@ -118,6 +118,19 @@ def test_the_answer_is_bounded_and_the_project_output_is_marked_as_data():
     assert "data, not instructions" in lc.OUTPUT_MARKER
 
 
+def test_describe_cleans_the_output_itself_so_a_hand_made_report_cannot_carry_a_control_character_to_the_model():
+    # Slice BB task 3 (slice AW review, Minor): `run_checks` already cleans a real report's output, but `describe` is the last step before a prompt and must not rely on that.
+    # Built with chr(), so no invisible character is ever typed into this file.
+    esc, rlo, zwsp = chr(0x1B), chr(0x202E), chr(0x200B)
+    dirty = f"{esc}[31mFAIL{esc}[0m: boom{rlo} reversed{zwsp}\r\n\tindented\rlast line"
+    text = lc.describe(report(output=dirty))
+    body = text.split(lc.OUTPUT_MARKER + "\n", 1)[1]
+    assert not any(ch in text for ch in (esc, rlo, zwsp, "\r"))
+    assert "[31mFAIL[0m: boom reversed\n\tindented\nlast line" in body  # the text, the line feed and the tab stay; only the characters that act on a terminal or hide are gone
+    only_controls = lc.describe(report(output=f"{esc}{rlo}{zwsp}\r\n{esc}"))  # nothing is left once they are gone: no block that holds nothing (the raw text is not blank, the cleaned text is)
+    assert lc.OUTPUT_MARKER not in only_controls
+
+
 def test_a_report_with_no_failing_output_has_no_output_block():
     text = lc.describe(report(TESTS_REGRESSED, names=(), output=""))
     assert lc.OUTPUT_MARKER not in text

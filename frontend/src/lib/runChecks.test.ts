@@ -167,6 +167,15 @@ describe("the words about a check", () => {
     expect(checksCountLine(3, 3)).toBe("3 checks made of up to 3. No more can be asked for.");
   });
 
+  it("says no more can be asked for when asks that could not be made used up the limit (slice BB task 3)", () => {
+    // `made` is what really ran; `used` is what counts toward the limit, and a refused-at-the-sandbox ask counts. 2 made and 3 used leaves nothing to ask: the server refuses a fourth.
+    expect(checksCountLine(2, 3, 3)).toBe("2 checks made of up to 3. No more can be asked for.");
+    expect(checksCountLine(0, 3, 3)).toBe("No check made yet (up to 3). No more can be asked for.");
+    expect(checksCountLine(2, 3, 2)).toBe("2 checks made of up to 3.");
+    expect(checksCountLine(0, 3, 2)).toBe("No check made yet (up to 3).");
+    expect(checksCountLine(3, 3)).toBe("3 checks made of up to 3. No more can be asked for."); // `used` left out: as before
+  });
+
   it("says what the model's checks run", () => {
     expect(checkPlanLine({ tests: "none", label: "Do not run tests", folder: "", install: false })).toMatch(/no tests/i);
     expect(checkPlanLine({ tests: "python-pytest", label: "Python pytest", folder: "backend", install: true })).toBe("Python pytest in backend, with the project's packages installed");

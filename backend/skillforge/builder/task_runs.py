@@ -216,10 +216,10 @@ class TaskRuns:
             return None
         if not isinstance(checks, dict):
             raise BadRequest("The choice about checks was not understood.")
-        if self.check_runner is None or self.installer is None or self.work_root is None:
-            raise BadRequest("This server has no sandbox to check a change in, so checks cannot be turned on.")
         if checks.get("confirm_test_output_sent") is not True:
             raise BadRequest(CONFIRM_OUTPUT)
+        if self.check_runner is None or self.installer is None or self.work_root is None:  # after the consent, as the docstring says (slice BB task 3): the same order as a sandbox that is down
+            raise BadRequest("This server has no sandbox to check a change in, so checks cannot be turned on.")
         tests, folder, install, confirm = checks.get("tests", "none"), checks.get("folder", ""), checks.get("install", False), checks.get("confirm_packages_sent", False)
         if not isinstance(tests, str) or tests not in TEST_CHOICES:
             raise BadRequest(f"That is not one of the test commands the check knows: {', '.join(TEST_CHOICES)}.")

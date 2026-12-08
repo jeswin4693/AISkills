@@ -14,6 +14,7 @@ Nothing here asks a model, and nothing changes the person's folder: a check read
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,8 @@ from ..conductor.install import PackageInstaller
 from ..conductor.loop_check import ANSWER_MAX, OUTPUT_TO_MODEL, CheckNotRun, Checker
 from .check_request import Bound
 from .errors import BuilderError
+
+log = logging.getLogger(__name__)
 
 SENDS_OUTPUT = (
     "What the project's checks print leaves this computer. When the model asks for a check, the names of the tests that newly fail and the end of the failing output (up to "
@@ -72,7 +75,10 @@ def make_checker(root: Path, request: dict[str, Any], tests: str, runner: CheckR
     def check(proposals: Sequence[Proposal], n: int) -> CheckReport:
         try:
             return run_checks(root, list(proposals), tests, runner, Path(work_root) / f"{run_id}-{n}", folder=request["folder"], installer=bound)
-        except (CheckRefused, FolderRefused, BuilderError, ValueError) as exc:  # all said in words about the project: too large to copy, a folder that is no longer in it
+        except (CheckRefused, FolderRefused, BuilderError) as exc:  # all said in words about the project: too large to copy, a folder that is no longer in it (`FolderRefused` is a ValueError, so it is named first)
             raise CheckNotRun(str(exc)) from exc
+        except ValueError as exc:  # slice BB task 3: anything else a ValueError says is not in words made for the model (it can hold a name or a path): a fixed sentence, the reason kept in the log
+            log.warning("a check of run %s could not be made: %s", run_id, exc)
+            raise CheckNotRun("The check could not be made with the settings this run has.") from exc
 
     return check

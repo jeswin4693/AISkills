@@ -143,7 +143,7 @@ export function RunChecksList({ run }: { run: Pick<TaskRun, "check_plan" | "chec
       <h4 className="font-medium">
         Checks the model asked for ({checks.used} of {checks.max})
       </h4>
-      <p className="mt-1 text-muted">{checksCountLine(checks.made, checks.max)}</p>
+      <p className="mt-1 text-muted">{checksCountLine(checks.made, checks.max, checks.used)}</p>
       {plan && <p className="mt-1 break-words">The model&apos;s checks run: {checkPlanLine(plan)}.</p>}
       {checks.items.length === 0 ? (
         <p className="mt-1 text-muted">The model has not asked for a check yet.</p>

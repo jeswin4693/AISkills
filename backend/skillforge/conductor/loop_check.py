@@ -2,7 +2,7 @@
 
 A run may ask for `check_change`: code makes a throwaway copy, runs slice AU's four checks on it (`checks.run_checks`) and shows the model what they found. Nothing here runs anything. A
 `CheckReport` goes in; what comes out is the answer the model is shown (`describe`), the small record the run keeps (`record_of`) and the one rule that decides a stop: the same test failing
-after two different changes (`repeated`). The model decides nothing: not whether a check may run (the loop's gates), not what a name is worth, not when the run stops.
+in two of the run's checks (`repeated`). The model decides nothing: not whether a check may run (the loop's gates), not what a name is worth, not when the run stops.
 
 Everything a project printed is data. The report already holds it cleaned to plain text and clipped (`check_parse.clean_output`); here it is bounded again, put under a marker that says it is data,
 and the runner removes anything that looks like one of its own tags before it reaches a prompt.
@@ -17,6 +17,7 @@ from typing import Any
 
 from .actions import Proposal
 from .check_copy import is_test_path
+from .check_parse import clean_output
 from .checks import FAILED, CheckReport, headline
 
 MAX_CHECKS = 3  # a hard limit, not a pause at 80%: each check is a model call plus up to ten minutes of sandbox, and three is try, fix, and one more
@@ -95,7 +96,8 @@ def describe(report: CheckReport) -> str:
     if report.did_not_run:
         sections.append(_cut("Did not run: " + "; ".join(report.did_not_run) + ".", LINE_MAX * 3 // 2))
     fixed = "\n\n".join(sections)
-    failed = [(c.title, c.output) for c in report.checks if c.status == FAILED and c.output.strip()]
+    # Cleaned here too (slice BB task 3): a real report's output was cleaned by `run_checks`, but this is the last step before a prompt and does not rely on that.
+    failed = [(c.title, out) for c in report.checks if c.status == FAILED for out in [clean_output(c.output)] if out.strip()]
     if not failed:
         return fixed
     room = min(OUTPUT_TO_MODEL, ANSWER_MAX - len(fixed) - len(OUTPUT_MARKER) - 4)  # what is left of the answer's bound: the fixed part is bounded above, so this is never small

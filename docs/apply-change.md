@@ -19,7 +19,7 @@ Design: [the design](superpowers/specs/2026-12-03-apply-design.md). Plan: [the p
 
 - **Nothing leaves the computer.** No network, no model, no git.
 - **No program is started.** Neither module (`conductor/apply.py`, `builder/task_applies.py`) imports `subprocess` or calls anything that starts a program, and two tests make `subprocess.Popen` and `os.system` fail while a real apply and a real undo run (they patch those two names only; the code has no other way to start one, which is why the reading, not the test, is the proof). A project's hooks, filters and settings are never asked anything, so **nothing the model wrote can run** during Apply.
-- **Nothing is committed and no branch is made.** The files change on whatever branch your folder is on; `git diff` shows them. (Making a branch from a record like this is a later, separate step.)
+- **Nothing is committed and no branch is made.** The files change on whatever branch your folder is on; `git diff` shows them. (Putting the applied change on a new branch is a separate step with its own confirmation, [branch-commit.md](branch-commit.md). **Apply itself still starts no program**: only that later step starts one, `git`, and Undo and Keep never do.)
 - Apply writes in two places only: your folder (the proposed files) and this server's data folder (`applies/<apply id>/`, a copy of each original, named by a counter, never by a file's name).
 
 ## The guards (all checked before anything is written; any failure writes nothing)
@@ -106,7 +106,7 @@ In all four, **the programs started during Apply, Undo and Keep were counted by 
 - **A crash in the middle of a write can leave a hidden `.skillforge-apply-<id>-<n>.tmp` file in your folder** (it holds the proposed text). **Restore the originals** (Undo) removes the ones of its own apply and never one with another name; **Keep this change** does not, so delete one by hand if you chose Keep after a crash.
 - No `fsync` is made: after a power cut a backup could be empty while the target was replaced. The slice promises nothing across a power loss.
 - Folder runs only; a run on a GitHub link, and the hosted version, have no Apply.
-- Apply **runs no test and makes no commit**. A passing check before Apply is evidence about a copy, not proof about your folder.
+- Apply **runs no test and makes no commit**. A passing check before Apply is evidence about a copy, not proof about your folder. A commit on a new branch is made only by the step in [branch-commit.md](branch-commit.md), after a second confirmation.
 - Slice AW's model never applies anything: there is no action for it. Only a confirmed request from you does.
 
 ## Left open on purpose (Minor findings of the one independent review)

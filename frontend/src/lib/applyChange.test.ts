@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, applyBody, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply, statusLabel,
-  undoButton, verdictShown,
+  ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, applyBody, applyFormShown, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply,
+  statusLabel, undoButton, verdictShown,
 } from "./applyChange";
 import type { TaskApply, TaskApplyCheck, TaskApplyPreview, TaskApplyStatus } from "./types";
 
@@ -174,6 +174,27 @@ describe("what is said about the run's own verdict", () => {
     expect(verdictShown(preview({ apply: applied({ status: "undone", live: false }) }))).toBe(true);
     expect(verdictShown(preview({ apply: applied({ status: "failed", live: false }) }))).toBe(true);
     for (const status of ["applying", "applied", "interrupted", "restore_failed", "kept"] as const) expect(verdictShown(preview({ apply: applied({ status }) })), status).toBe(false);
+  });
+});
+
+describe("when the Apply form is drawn (slice BB task 3)", () => {
+  it("is drawn when nothing holds the folder, and not while a change can still be taken back", () => {
+    expect(applyFormShown(preview())).toBe(true);
+    expect(applyFormShown(preview({ apply: applied({ status: "undone", live: false }) }))).toBe(true);
+    expect(applyFormShown(preview({ apply: applied({ status: "failed", live: false }) }))).toBe(true);
+    for (const status of ["applying", "applied", "interrupted", "restore_failed"] as const) expect(applyFormShown(preview({ apply: applied({ status }) })), status).toBe(false);
+  });
+
+  it("is drawn with nothing held even when the server says no: the form is where its reasons are listed", () => {
+    expect(applyFormShown(preview({ allowed: false }))).toBe(true);
+    expect(applyFormShown(preview({ apply: applied({ status: "undone", live: false }), allowed: false }))).toBe(true);
+    expect(applyFormShown(preview({ apply: applied({ status: "failed", live: false }), allowed: false }))).toBe(true);
+  });
+
+  it("is hidden after a Keep, unless the server says another apply is possible (an interrupted apply that wrote nothing can be kept)", () => {
+    const kept = applied({ status: "kept", live: false });
+    expect(applyFormShown(preview({ apply: kept, allowed: false }))).toBe(false); // the usual case: the files are the applied ones, so the server lists reasons and refuses
+    expect(applyFormShown(preview({ apply: kept, allowed: true }))).toBe(true); // the edge: nothing was written, nothing stops a new apply, so the form must not be hidden for good
   });
 });
 

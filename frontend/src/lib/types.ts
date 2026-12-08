@@ -1864,7 +1864,7 @@ export interface TaskApply {
   created_at: string;
   updated_at: string;
   files: TaskApplyFile[];
-  /** Fixed words from the server (never a path or a project's text). Empty when nothing went wrong. */
+  /** Words the server wrote (never the computer's own path, never a file's text). A sentence may name a file of the project by its relative path, so draw it as plain text. Empty when nothing went wrong. */
   error: string;
   can_undo: boolean;
   can_keep: boolean;
@@ -1909,7 +1909,7 @@ export interface TaskApplyBody {
 
 /**
  * How the commit of an apply stands. `committing` is only true while it is being made; `interrupted` means it is not known whether the branch exists (the server stopped, or git did not answer);
- * `""` with an `error` means git said no and no branch was made. Fixed words from the server: never a path, and never what git printed.
+ * `""` with an `error` means git said no and no branch was made. Words the server wrote: never the computer's own path and never what git printed (a sentence may name a file of the project by its relative path).
  */
 export interface TaskApplyCommit {
   state: "" | "committing" | "committed" | "interrupted";

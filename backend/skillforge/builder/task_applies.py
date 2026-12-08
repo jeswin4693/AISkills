@@ -140,7 +140,10 @@ class TaskApplies:
         with self.db.session() as s:
             row = self.runs._row(s, rid, user)
             manual = list(s.execute(select(TaskCheck).where(TaskCheck.run_id == row.id).order_by(TaskCheck.created_at.desc(), TaskCheck.id.desc())).scalars().all())
-            latest = s.execute(select(TaskApply).where(TaskApply.run_id == row.id).order_by(TaskApply.created_at.desc(), TaskApply.id.desc()).limit(1)).scalars().first()
+            # The live apply if there is one (a unique rule allows one), else the newest by time: a clock that stepped back can sort a history row above the live one (slice BB task 3).
+            latest = s.execute(select(TaskApply).where(TaskApply.run_id == row.id, TaskApply.status.in_(LIVE)).limit(1)).scalars().first()
+            if latest is None:
+                latest = s.execute(select(TaskApply).where(TaskApply.run_id == row.id).order_by(TaskApply.created_at.desc(), TaskApply.id.desc()).limit(1)).scalars().first()
             applied = apply_view(latest) if latest is not None else None
             live_status = latest.status if latest is not None and latest.status in LIVE else ""
         reasons: list[str] = []
@@ -179,6 +182,15 @@ class TaskApplies:
                         reasons.append(read_failure(exc))
         return look
 
+    @staticmethod
+    def _verdict_now(look: _Look) -> str:
+        """The run's own sentence ("Nothing was applied to your folder ...") was true when the run ended. While an apply is live or was kept the folder holds the change, so another reader of this
+        answer would be told something untrue: the sentence says so (slice BB task 3). An undone apply put every file back and a failed one wrote nothing: the sentence is true again."""
+        said = verdict(look.row.outcome, look.state)
+        if look.applied is not None and look.applied["status"] in (*LIVE, "kept"):
+            return f"{said} That was so when the run ended: the change has since been applied to your folder (see the apply record)."
+        return said
+
     def preview(self, rid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
         """What applying this run's change would do, as of now: every reason it cannot be applied (empty when it can), the files, the fingerprint of exactly this change (the confirmation names
         it), what the checks found about these proposals, which test files the change touches, and the latest apply. Reads the folder each time; asks no model; no path in the answer."""
@@ -186,7 +198,7 @@ class TaskApplies:
         return {
             "run_id": look.row.id, "allowed": not look.reasons, "reasons": look.reasons,
             "files": [{"path": p.path, "new": p.new, "added": p.added, "removed": p.removed} for p in sorted(look.proposals, key=lambda p: p.path)],
-            "run_status": look.row.status, "verdict": verdict(look.row.outcome, look.state), "digest": look.digest, "check": look.check,
+            "run_status": look.row.status, "verdict": self._verdict_now(look), "digest": look.digest, "check": look.check,
             "changed_tests": changed_tests(look.proposals), "apply": look.applied, "local": look.local,
         }
 

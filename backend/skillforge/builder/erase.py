@@ -84,7 +84,7 @@ def erase_person(builder: "Builder", user_id: str) -> EraseReport:
         suggestions = s.execute(delete(SuggestRun).where(SuggestRun.user_id == user_id)).rowcount
         labs = s.execute(delete(EvalRun).where(EvalRun.user_id == user_id)).rowcount
         scans = s.execute(delete(ScanRun).where(ScanRun.user_id == user_id)).rowcount
-        s.execute(delete(TaskApply).where(TaskApply.user_id == user_id))  # (same: the database cascades from the run, and an apply is off in the hosted version too, so a person has none; their backup folders, if any, are removed by the sweep at the next start)
+        s.execute(delete(TaskApply).where(TaskApply.user_id == user_id))  # (same: the database cascades from the run, and an apply is off in the hosted version too, so a person is not expected to have one; a row that exists is theirs and goes with them, and their backup folders, if any, are removed by the sweep at the next start)
         s.execute(delete(TaskCheck).where(TaskCheck.user_id == user_id))  # (said out loud although the database cascades from the run: a check row of theirs must go even if its run row is somehow another's)
         s.execute(delete(TaskRun).where(TaskRun.user_id == user_id))  # (a task run is off in the hosted version, so a person has none; a row that exists is theirs and goes with them)
         key = s.execute(delete(UserModelRow).where(UserModelRow.user_id == user_id)).rowcount == 1

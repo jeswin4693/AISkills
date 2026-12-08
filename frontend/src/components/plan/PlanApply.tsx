@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import {
-  ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply, statusLabel,
+  ACK_LABEL, APPLY_WARNING, CONFIRM_LABEL, KEEP_CONFIRM, UNDO_CONFIRM, appliedLine, applyFormShown, canApplyNow, canKeepNow, canUndoNow, changedTestsSentence, checkTitle, keepNote, showApply, statusLabel,
   undoButton, verdictShown,
 } from "@/lib/applyChange";
 import { undoBranchNote } from "@/lib/commitBranch";
@@ -205,7 +205,7 @@ export function PlanApply({ run, refresh = 0, onChanged }: { run: TaskRun; refre
           </fieldset>
         )}
 
-        {!holding && !kept && (
+        {applyFormShown(preview) && (
           <div className="space-y-3">
             {preview.reasons.length > 0 && (
               <Alert tone="warn" title="This change cannot be applied now">

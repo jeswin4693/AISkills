@@ -316,6 +316,32 @@ def test_the_latest_apply_is_the_one_shown(make, root):
     assert shown["id"] == newer.id and shown["status"] == "kept" and shown["live"] is False
 
 
+def test_a_live_apply_is_shown_even_when_a_history_row_sorts_after_it(make, root):
+    # Slice BB task 3 (slice AX review, Minor 3): if the computer's clock stepped back, a history row could sort above the live one by time, and the page would offer no Undo until it was read again.
+    lab = checking(make, root)
+    history = raw_apply(lab.rid, status="undone", created_at="2026-12-03T10:00:00.000+00:00", updated_at="2026-12-03T10:00:00.000+00:00")
+    live = raw_apply(lab.rid, status="applied", created_at="2026-12-03T09:00:00.000+00:00", updated_at="2026-12-03T09:00:00.000+00:00")
+    with lab.env.db.session() as s:
+        s.add_all([history, live])
+    shown = applies(lab).preview(lab.rid)["apply"]
+    assert shown["id"] == live.id and shown["live"] is True and shown["can_undo"] is True
+
+
+@pytest.mark.parametrize("status,qualified", [("applied", True), ("interrupted", True), ("restore_failed", True), ("kept", True), ("undone", False), ("failed", False)])
+def test_the_runs_nothing_was_applied_sentence_is_qualified_once_the_folder_holds_its_change(make, root, status, qualified):
+    # Slice BB task 3 (slice AX review, Minor 9): the preview repeated "Nothing was applied to your folder" while an apply was live. It was true when the run ended and is not true now.
+    lab = checking(make, root)
+    plain = applies(lab).preview(lab.rid)["verdict"]
+    assert "Nothing was applied" in plain and "since been applied" not in plain  # no apply: the run's own sentence, unchanged
+    with lab.env.db.session() as s:
+        s.add(raw_apply(lab.rid, status=status))
+    said = applies(lab).preview(lab.rid)["verdict"]
+    if qualified:
+        assert said.startswith(plain) and "since been applied to your folder" in said and "when the run ended" in said
+    else:
+        assert said == plain  # an undone apply put every file back, and a failed one wrote nothing: the sentence is true again
+
+
 def test_an_apply_is_shown_without_a_hash_or_a_path(make, root):
     lab = checking(make, root)
     live_apply(lab, "applied", error="")

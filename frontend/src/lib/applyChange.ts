@@ -80,6 +80,17 @@ export function verdictShown(p: Pick<TaskApplyPreview, "apply">): boolean {
   return p.apply === null || p.apply.status === "undone" || p.apply.status === "failed";
 }
 
+/**
+ * Whether the Apply form is drawn (slice BB task 3, from slice AX's review). Not while a change can still be taken back. After a Keep it is hidden too, unless the server says another apply is
+ * possible: an interrupted apply that had written nothing can be kept, and then nothing stops the change being applied, so hiding the form for good would hide a way the server allows.
+ */
+export function applyFormShown(p: Pick<TaskApplyPreview, "apply" | "allowed">): boolean {
+  const a = p.apply;
+  if (a === null) return true;
+  if (a.live) return false;
+  return a.status !== "kept" || p.allowed;
+}
+
 /** A title for what the last check of THIS change found: the check page's own words for a code it knows, a plain sentence for a check the model asked for that could not be made, else the code as it came. */
 export function checkTitle(c: TaskApplyCheck): string {
   if (c.outcome === "not_made") return "The model's check could not be made";

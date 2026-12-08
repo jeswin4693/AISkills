@@ -12,10 +12,28 @@ import os
 import shutil
 import stat
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 
+import pytest
+
 HAS_GIT = shutil.which("git") is not None
+
+# What a test says when it skips itself because there is no git: the one sign that it starts a real git (slice BA, task 9). Two wordings exist in the suite today; a new test that uses either is marked
+# `real_git` by `mark_real_git` below, with no change to the file it is in.
+GIT_SKIP_REASONS = ("git is not on this machine", "git is not installed")
+
+
+def mark_real_git(items: Iterable) -> int:
+    """Add the `real_git` marker to every collected test that skips itself with one of `GIT_SKIP_REASONS` (through a decorator on the test, a `pytestmark` on its module or class, or `needs_git`), and
+    return how many it marked. `-m "not real_git"` then leaves them out of a quick run, and a plain run is unchanged. It reads the marker's reason, not whether git is here, so it marks the same tests on a
+    machine with no git."""
+    marked = 0
+    for item in items:
+        if any(m.kwargs.get("reason") in GIT_SKIP_REASONS for m in item.iter_markers("skipif")):
+            item.add_marker(pytest.mark.real_git)
+            marked += 1
+    return marked
 
 HOME_CONFIG = "[user]\n\tname = Pat\n\temail = pat@example.com\n[core]\n\tautocrlf = false\n"
 

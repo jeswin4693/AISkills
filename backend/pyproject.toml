@@ -2,3 +2,6 @@
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "real_git: the test starts a real git (it skips itself when there is none); `python -m pytest -m \"not real_git\"` leaves these out for a quicker loop, and a plain run still runs everything. Set by tests/conftest.py.",
+]

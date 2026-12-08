@@ -6,7 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from gitkit import mark_real_git
 from skillforge.graph.build import build_graph
+
+
+def pytest_collection_modifyitems(items):
+    """Mark every test that starts a real git `real_git` (tests/gitkit.py), so `-m "not real_git"` is a quicker loop. The default run still runs everything."""
+    mark_real_git(items)
 
 
 @pytest.fixture(autouse=True)

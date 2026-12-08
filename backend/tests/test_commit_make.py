@@ -106,6 +106,50 @@ def test_an_object_failure_with_a_hint_puts_it_between_the_action_and_the_ending
     assert str(refused.value) == "git could not store 'a.py' (a hint), so no branch was made."
 
 
+# ---- a project folder that begins with a space, and the top of the repository read exactly (slice BA, task 8; review item M8 of slice AZ; docs/superpowers/specs/2026-12-08-spaced-folder-design.md) ----
+
+
+@needs_git
+def test_a_commit_from_a_project_whose_folder_begins_with_a_space_holds_the_files_in_that_folder(env):
+    # Windows allows a leading space in a folder name. The look used to cut it off, so a new file was looked at as if it were in `sub` and then committed THERE.
+    repo = repo_with(env, {" sub/a.py": b"a = 1\n", "top.txt": b"t\n"})
+    project = repo / " sub"
+    staged = [edit(project, "a.py", b"a = 2\n"), added(project, "new.py", b"n = 1\n")]
+    sha = commit(project, staged, env)
+    names = sorted(n for n in git(repo, "ls-tree", "-r", "--name-only", "-z", sha).split("\0") if n)
+    assert names == [" sub/a.py", " sub/new.py", "top.txt"], names
+    assert git(repo, "show", f"{sha}: sub/new.py") == "n = 1" and git(repo, "show", f"{sha}: sub/a.py") == "a = 2"
+
+
+@needs_git
+def test_the_top_of_the_repository_is_read_exactly_when_the_commit_is_made(env, monkeypatch):
+    repo = repo_with(env)
+    head, tree = git(repo, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD^{tree}")
+    blob = git(repo, "hash-object", "--stdin", input=b"x\n")
+    clean = RepoLook([], head, "", ("Pat", "pat@example.com"), {"README.md": blob}, {"README.md": "100644"})
+    real = Git.run
+
+    class Stop(Exception):
+        pass
+
+    seen: list[Path] = []
+
+    def fake(self, sub, *args, **kw):
+        if sub == "rev-parse" and "--show-toplevel" in args and "HEAD^{commit}" in args:
+            return GitResult(0, f"/some/top \n{head}\n{tree}\n".encode(), "")
+        return real(self, sub, *args, **kw)
+
+    def at(self, folder):
+        seen.append(folder)
+        raise Stop
+
+    monkeypatch.setattr(Git, "run", fake)
+    monkeypatch.setattr(Git, "at", at)
+    with pytest.raises(Stop):
+        make_commit(Git(repo, env / "scratch"), [Staged("README.md", False, b"x\n", b"hi\n", 1, 1)], clean, message="m", branch=BRANCH)
+    assert len(seen) == 1 and str(seen[0]).endswith("top "), seen
+
+
 # ---- a repository that asks for a split index (slice BA, task 3; review item M2 of slice AZ; docs/superpowers/specs/2026-12-08-split-index-design.md) ---------------
 # With `core.splitIndex = true`, git writes a shared index file `.git/sharedindex.<id>` every time it writes an index, even a scratch one named by GIT_INDEX_FILE: it is kept in the git
 # folder, not next to the index. The commit step builds its commit in a scratch index, so it must not leave one behind in the person's `.git`.

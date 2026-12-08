@@ -137,6 +137,10 @@ _FILE_MODES = ("100644", "100755")  # an ordinary file and an executable one: th
 _KINDS = {"120000": "a link", "160000": "a submodule", "040000": "a folder"}
 NOT_A_REPOSITORY = "This folder is not inside a git repository (or the repository is bare, with no working folder), so there is nothing to commit to."
 NO_COMMIT = "This repository has no commit yet, so there is nothing to put a branch on."
+PLACE_NOT_UNDERSTOOD = (
+    "git's answer about where this folder sits inside the repository could not be understood (an unusual character in a folder name can cause this), so no commit can be made from here. "
+    "Commit with git itself."
+)
 DIFFERENT_REPOSITORIES = (
     "This folder and the top of its working tree belong to different git repositories (a `core.worktree` setting or a `.git` file points from one to the other), "
     "so this step cannot tell which one a commit belongs in, and nothing was changed. Commit with git itself."
@@ -238,11 +242,16 @@ def look_at_repository(git: Git, staged: Sequence[Staged], branch: str) -> RepoL
         lines = where.out.decode("utf-8", "replace").split("\n")
         if where.code != 0 or len(lines) < 3 or lines[0].strip() != "false" or lines[1].strip() != "true":
             return RepoLook([NOT_A_REPOSITORY], "", "", None, {}, {})
-        prefix = lines[2].strip()
+        # The prefix is a NAME (the folders the project sits in), so it is read exactly: a space at the start of a folder name is part of it (Windows allows one; a trim cut it off and the project was looked at
+        # as if it sat in another folder, slice BA task 8). git always prints exactly these three lines and a final line break, and a prefix is empty or ends with a slash; anything else (a line break inside a
+        # folder name, an answer cut short) is not understood, and a name that cannot be read exactly is refused, never guessed.
+        if len(lines) != 4 or lines[3] != "" or (lines[2] != "" and not lines[2].endswith("/")):
+            return RepoLook([PLACE_NOT_UNDERSTOOD], "", "", None, {}, {})
+        prefix = lines[2]
         top_done = git.run("rev-parse", "--show-toplevel")
         if top_done.code != 0:
             return RepoLook([NOT_A_REPOSITORY], "", "", None, {}, {})
-        top = git.at(Path(top_done.out.decode("utf-8", "replace").strip()))
+        top = git.at(Path(top_done.out.decode("utf-8", "replace").rstrip("\n")))  # only the line break: a repository folder may end in a space on Linux
         if not same_repository(git, top):
             return RepoLook([DIFFERENT_REPOSITORIES], "", prefix, None, {}, {})
         tip = top.run("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
@@ -442,7 +451,7 @@ def _build(git: Git, staged: Sequence[Staged], look: RepoLook, message: bytes, b
     lines = where.out.decode("utf-8", "replace").split("\n")
     if where.code != 0 or len(lines) < 3:
         raise CommitFailed("git could not read the repository, so no branch was made.")
-    top_path, head, head_tree = lines[0].strip(), lines[1].strip(), lines[2].strip()
+    top_path, head, head_tree = lines[0], lines[1].strip(), lines[2].strip()  # the top is a NAME, read exactly (no trim of a space); the other two are object ids
     if head != look.head:
         raise CommitFailed("The repository's last commit changed after it was checked (HEAD moved), so nothing was written. Look again, then try once more.")
     top = git.at(Path(top_path))

@@ -782,3 +782,74 @@ def test_the_rule_that_names_a_path_the_way_the_project_does():
     assert name("a", "a/b/") == "'a' (counted from the top of the repository)"
     assert name("subway/x.md", "sub/") == "'subway/x.md' (counted from the top of the repository)", "a folder that only starts with the same letters is not the project"
     assert name("Sub/x.md", "sub/") == "'Sub/x.md' (counted from the top of the repository)", "the prefix is matched exactly, case included"
+
+
+# ---- a project folder with a space in its name, and git's answers read exactly (slice BA, task 8; review item M8 of slice AZ; docs/superpowers/specs/2026-12-08-spaced-folder-design.md) ----
+# git prints where the project sits (`--show-prefix`) and where the top of the repository is (`--show-toplevel`) one name after another, spaces and all. The look used to `.strip()` both answers. The review said
+# a name that begins or ends with a space "is not possible on Windows"; that is true of a trailing space only. A leading space IS allowed (reproduced here), and it was cut off: a project in ` sub` was looked at
+# as if it were in `sub`, so the look came back CLEAN for a new file that the commit would then have put in the wrong folder.
+
+
+@needs_git
+@pytest.mark.parametrize("name", [" sub", " a/b", "a/ b"], ids=["leading space", "leading space, two levels", "space inside (control)"])
+def test_a_project_folder_with_a_space_in_its_name_keeps_the_prefix_exactly(env, name):
+    repo = repo_with(env, {f"{name}/a.py": b"a = 1\n", "top.txt": b"t\n"})
+    project = repo / name
+    found = look(project, [edit(project, "a.py", b"a = 2\n"), added(project, "new.py", b"n = 1\n")], env)
+    assert found.problems == [], found.problems
+    assert found.prefix == name + "/"
+    assert found.blobs == {"a.py": git(repo, "hash-object", "--stdin", input=b"a = 2\n"), "new.py": git(repo, "hash-object", "--stdin", input=b"n = 1\n")}
+
+
+def fake_prefix_answer(monkeypatch, answer: bytes) -> None:
+    """Make `rev-parse --show-prefix` (asked together with two other things) print `answer`, whatever the folder is."""
+    real = Git.run
+
+    def fake(self, sub, *args, **kw):
+        if sub == "rev-parse" and "--show-prefix" in args:
+            return GitResult(0, answer, "")
+        return real(self, sub, *args, **kw)
+
+    monkeypatch.setattr(Git, "run", fake)
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "answer",
+    [b"false\ntrue\nx/\ny/\n", b"false\ntrue\nsub\n", b"false\ntrue\nsub/\nextra\n", b"false\ntrue\nsub/", b"false\ntrue\nsub/\nextra", b"false\ntrue\nx/\n\nz/\n"],
+    ids=["a line break inside a folder name", "no slash at the end", "an extra line", "no final line break", "an extra line with no final line break", "a folder name that starts with a line break"],
+)
+def test_an_answer_about_where_the_folder_sits_that_is_not_understood_is_refused_in_words(env, monkeypatch, answer):
+    repo = repo_with(env)
+    fake_prefix_answer(monkeypatch, answer)
+    found = look(repo, [edit(repo, "README.md", b"hello\n")], env)
+    assert found.problems == [commit_module.PLACE_NOT_UNDERSTOOD], found.problems
+    assert "could not be understood" in found.problems[0] and "Commit with git itself" in found.problems[0] and str(env) not in found.problems[0]
+    assert found.blobs == {} and found.head == "" and found.prefix == "", "nothing is passed on when the place is not understood"
+
+
+@needs_git
+def test_the_top_of_the_repository_is_read_exactly_as_git_printed_it(env, monkeypatch):
+    # A repository folder that ENDS in a space exists on Linux: trimming the answer would name a folder that is not there (or a different one).
+    repo = repo_with(env)
+    real = Git.run
+
+    class Stop(Exception):
+        pass
+
+    seen: list[Path] = []
+
+    def fake(self, sub, *args, **kw):
+        if sub == "rev-parse" and args == ("--show-toplevel",):
+            return GitResult(0, b"/some/top \n", "")
+        return real(self, sub, *args, **kw)
+
+    def at(self, folder):
+        seen.append(folder)
+        raise Stop
+
+    monkeypatch.setattr(Git, "run", fake)
+    monkeypatch.setattr(Git, "at", at)
+    with pytest.raises(Stop):
+        look(repo, [], env)
+    assert len(seen) == 1 and str(seen[0]).endswith("top "), seen

@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-from .anthropic_native import AnthropicProvider
 from .base import GeneratingProvider, ProviderError
 from .openai_compat import GEMINI_BASE_URL, OpenAICompatibleProvider
 
@@ -46,6 +45,8 @@ def build_provider(
         api_key = env.get("ANTHROPIC_API_KEY", "").strip()
         if not api_key:
             raise ProviderError("ANTHROPIC_API_KEY is empty. Add it to .env (never commit that file).")
+        from .anthropic_native import AnthropicProvider  # here and not at the top: its SDK is slow to load and most people never use it
+
         return AnthropicProvider(name=name, model=model, api_key=api_key, key_env="ANTHROPIC_API_KEY", **extra)
     key_env, base_url = SUPPORTED[name]
     if name == "custom":

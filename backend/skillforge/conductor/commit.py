@@ -278,12 +278,18 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
     if attrs.code != 0:
         problems.append("git could not read the repository's attributes, so the files cannot be checked.")
         return
-    tokens = _nul_list(attrs.out)
-    value_of = {tokens[i]: tokens[i + 2] for i in range(0, len(tokens) - 2, 3)}
+    # The answer is `<path> NUL filter NUL <value> NUL` once for every file asked about, in the order asked, and a value can be EMPTY (`filter=`): an empty field is a real field, so the answer is
+    # read by position and must match the question exactly. Anything else means git's answer is not understood, and no file is passed (a file with no answer is never "unspecified").
+    fields = attrs.out.split(b"\0")
+    if fields.pop() != b"" or len(fields) != 3 * len(live) or any(
+        fields[3 * i] != live[i][1].encode("utf-8") or fields[3 * i + 1] != b"filter" for i in range(len(live))
+    ):
+        problems.append("git's answer about the repository's attributes could not be understood, so the files cannot be checked.")
+        return
     still: list[tuple[Staged, str, tuple[str, str] | None]] = []
-    for s, rel, entry in live:
-        if value_of.get(rel, "unspecified") != "unspecified":
-            problems.append(f"'{s.path}' is handled by a git filter (for example git LFS), and this step does not run filters, so it cannot be committed here. Commit it with git itself.")
+    for i, (s, rel, entry) in enumerate(live):
+        if fields[3 * i + 2] != b"unspecified":
+            problems.append(f"'{s.path}' has a git filter setting (for example git LFS), and this step does not run filters, so it cannot be committed here. Commit it with git itself.")
         else:
             still.append((s, rel, entry))
     live = still
@@ -304,8 +310,11 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
             still.append((s, rel, entry))
     live = still
 
-    def blob_of(data: bytes, rel: str) -> str | None:
-        done = top.run("hash-object", "--stdin", f"--path={rel}", stdin=data)  # no `-w`: this look stores nothing
+    def blob_of(data: bytes, rel: str, *, as_is: bool = False) -> str | None:
+        # no `-w`: this look stores nothing. `as_is` hashes the bytes with no conversion at all (not even line endings), which is how a commit made with other settings may hold them. git refuses
+        # `--no-filters` together with `--path` (the path only exists to pick the attribute rules), so an as-is hash is asked for without it.
+        args = ("--no-filters", "--stdin") if as_is else ("--stdin", f"--path={rel}")
+        done = top.run("hash-object", *args, stdin=data)
         return done.out.decode("ascii", "replace").strip() if done.code == 0 else None
 
     equal = 0
@@ -320,10 +329,17 @@ def _files(top: Git, staged: Sequence[Staged], prefix: str, problems: list[str],
             else:
                 original = blob_of(s.original, rel) if s.original is not None else None
                 if original != entry[1]:
-                    problems.append(
-                        f"'{s.path}' had changes of your own that are not committed (it was edited before this change was applied), so a commit of it would carry your edit as well. "
-                        "Commit your own edit with git first, or undo this apply."
-                    )
+                    if s.original is not None and blob_of(s.original, rel, as_is=True) == entry[1]:
+                        # Not an edit of the person's: the last commit holds this file's bytes exactly as they are on disk, but their settings would store them converted.
+                        problems.append(
+                            f"'{s.path}' is held by the repository's last commit with its line endings exactly as they are on disk, but your git settings (core.autocrlf or core.eol) would store "
+                            "them converted, so a commit made here would change every line ending of the file as well. Commit it with git itself, or change the setting."
+                        )
+                    else:
+                        problems.append(
+                            f"'{s.path}' had changes of your own that are not committed (it was edited before this change was applied), so a commit of it would carry your edit as well. "
+                            "Commit your own edit with git first, or undo this apply."
+                        )
                     continue
         blobs[s.path] = new_id
         modes[s.path] = entry[0] if entry is not None else "100644"
@@ -403,7 +419,10 @@ def _build(git: Git, staged: Sequence[Staged], look: RepoLook, message: bytes, b
         if blob != look.blobs[s.path]:
             raise CommitFailed(f"'{s.path}' was stored differently from how it was checked, so no branch was made.")
         _ok(scratch.run("update-index", "--add", "--cacheinfo", f"{look.modes[s.path]},{blob},{rel}"), f"stage '{s.path}'")
-    tree = _object(scratch.run("write-tree"), "write the files' tree")
+    # `--missing-ok`: in a partial clone the last commit's tree names files this computer never downloaded, and plain `write-tree` would look for each one (and, with lazy fetching on, ask the other
+    # side for it through a program the repository's own settings name). Nothing new is trusted: every object it names came from the checked commit (a file it does not hold here is on the
+    # other side) or was just stored by this call. The environment's GIT_NO_LAZY_FETCH (git 2.45 and newer) is what stops the fetch in every other call.
+    tree = _object(scratch.run("write-tree", "--missing-ok"), "write the files' tree")
     if tree == head_tree:
         raise CommitFailed("This change makes no difference to the repository's last commit, so there is nothing to commit.")
     commit = _object(top.run("commit-tree", tree, "-p", head, stdin=message, author=look.author), "make the commit")

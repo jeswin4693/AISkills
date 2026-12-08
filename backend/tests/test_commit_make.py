@@ -12,7 +12,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, snapshot
+from gitkit import HAS_GIT, HOME_CONFIG, git, install_markers, isolate_git, make_repo, snapshot
 from test_commit_look import BRANCH, SETUP, added, edit, repo_with
 
 from skillforge.conductor import apply as ap
@@ -444,3 +444,45 @@ def test_the_branchs_own_history_says_where_it_came_from(env):
     repo = repo_with(env)
     commit(repo, [edit(repo, "src/util.py", b"a = 2\n")], env)
     assert git(repo, "reflog", "show", "--format=%gs", BRANCH) == "SkillForge: branch made from an apply"
+
+
+# ---- a partial clone: a missing file must never make git fetch (a program named by the repository's own settings) ----------------------------
+
+
+def _git_version() -> tuple[int, ...]:
+    out = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout
+    digits = [p for p in out.split() if p[:1].isdigit()]
+    return tuple(int(x) for x in digits[0].split(".")[:2]) if digits else (0, 0)
+
+
+needs_lazy_fetch_switch = pytest.mark.skipif(not HAS_GIT or _git_version() < (2, 45), reason="GIT_NO_LAZY_FETCH needs git 2.45 or newer")
+
+
+def _partial_clone(env: Path) -> tuple[Path, Path]:
+    """A real partial clone (`--filter=blob:none`: file contents are left on the other side and fetched only when asked for) of a repository with a folder outside the sparse cone, and a marker that its own settings' fetch program writes to."""
+    origin = env / "origin"
+    make_repo(origin, {"keep/a.txt": b"a\n", "other/deep/b.txt": b"bbbb\n", "other/c.txt": b"cccc\n", "top.txt": b"t\n"})
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    clone = env / "clone"
+    subprocess.run(["git", "-c", "protocol.file.allow=always", "clone", "-q", "--filter=blob:none", "--sparse", origin.as_uri(), str(clone)], check=True, capture_output=True)
+    git(clone, "sparse-checkout", "set", "keep")
+    marker = env / "fetch-marker.txt"
+    marker.write_text("")
+    script = env / "uploadpack.sh"
+    script.write_text(f'#!/bin/sh\necho uploadpack-started >> "{marker.as_posix()}"\nexec git-upload-pack "$@"\n', encoding="utf-8", newline="\n")
+    script.chmod(script.stat().st_mode | 0o111)
+    git(clone, "config", "remote.origin.uploadpack", f"sh '{script.as_posix()}'")
+    git(clone, "config", "protocol.file.allow", "always")
+    return clone, marker
+
+
+@needs_git
+@needs_lazy_fetch_switch
+def test_a_partial_clone_never_makes_git_fetch_a_missing_file(env):
+    clone, marker = _partial_clone(env)
+    staged = [edit(clone, "keep/a.txt", b"a2\n")]
+    commit(clone, staged, env)  # look, then make: the folder outside the sparse cone has files this computer never downloaded
+    assert marker.read_text() == "", "git started the fetch program of the repository's own settings"
+    assert git(clone, "rev-parse", f"refs/heads/{BRANCH}")  # and the work really was done
+    assert git(clone, "show", f"{BRANCH}:keep/a.txt") == "a2"

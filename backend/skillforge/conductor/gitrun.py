@@ -51,7 +51,7 @@ def git_environment(scratch: Path, *, read_config: bool = False) -> dict[str, st
     not to take optional locks and to speak English (the one refusal this module recognises is read from git's message). Unless `read_config`, the system and global settings files are not read
     and "home" is the scratch folder, so a program named in the person's own git settings is never started; a read of those settings (`read_config=True`) looks where they really are."""
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
-    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C", LANGUAGE="C")
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C", LANGUAGE="C")
     if not read_config:
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=str(scratch), USERPROFILE=str(scratch), XDG_CONFIG_HOME=str(scratch))
     return env

@@ -52,11 +52,12 @@ def test_the_environment_is_cleaned(tmp_path, monkeypatch):
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_TERMINAL_PROMPT"] == "0"
     assert env["GIT_OPTIONAL_LOCKS"] == "0"
+    assert env["GIT_NO_LAZY_FETCH"] == "1"  # a partial clone must never fetch a missing object from a program its own settings name
     assert env["HOME"] == str(tmp_path) and env["USERPROFILE"] == str(tmp_path) and env["XDG_CONFIG_HOME"] == str(tmp_path)
     reading = git_environment(tmp_path, read_config=True)
     for var in dirty + ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
         assert var not in reading
-    assert reading["GIT_TERMINAL_PROMPT"] == "0" and reading["GIT_OPTIONAL_LOCKS"] == "0"
+    assert reading["GIT_TERMINAL_PROMPT"] == "0" and reading["GIT_OPTIONAL_LOCKS"] == "0" and reading["GIT_NO_LAZY_FETCH"] == "1"
     assert reading.get("HOME") == os.environ.get("HOME")  # a read of the person's own settings looks where they are
 
 

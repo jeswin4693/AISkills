@@ -343,3 +343,87 @@ def test_an_answer_that_says_not_inside_a_work_tree_is_refused_even_if_git_can_n
 
     monkeypatch.setattr(Git, "run", odd)
     assert look(repo, staged, env).problems == [NOT_A_REPOSITORY]
+
+
+# ---- reading git's answer about attributes by position (an empty value is a real, empty field) -------------------------------------------------
+
+
+@needs_git
+def test_an_empty_filter_setting_does_not_hide_the_next_files_filter(env):
+    # `a.txt filter=` makes git print an EMPTY value for it. Reading the answer by dropping empty fields shifted every later file by one place, so b.txt looked "unspecified", passed the
+    # check, and its own filter program was then started by the look. The look must read the answer by position, refuse b.txt by name and never start the program.
+    repo = repo_with(env, {".gitattributes": b"a.txt filter=\nb.txt filter=mark\n", "a.txt": b"a\n", "b.txt": b"b\n"})
+    marker = env / "clean-marker.txt"
+    marker.write_text("")
+    script = env / "clean.sh"
+    script.write_text(f'#!/bin/sh\necho clean >> "{marker.as_posix()}"\ncat\n', encoding="utf-8", newline="\n")
+    git(repo, "config", "filter.mark.clean", f"sh '{script.as_posix()}'")
+    found = look(repo, [edit(repo, "a.txt", b"a2\n"), edit(repo, "b.txt", b"b2\n")], env)
+    assert marker.read_text() == "", "the repository's own filter program was started by the look"
+    assert named(found) == ["a.txt", "b.txt"]  # both by name: a filter setting of ANY value (even an empty one) is refused, the doc says so
+    assert found.blobs == {}
+
+
+def _two_files_with_an_answer(env, monkeypatch, answer: bytes) -> RepoLook:
+    repo = repo_with(env, {"a.txt": b"a\n", "b.txt": b"b\n"})
+    staged = [edit(repo, "a.txt", b"a2\n"), edit(repo, "b.txt", b"b2\n")]
+    real = Git.run
+
+    def odd(self, sub, *args, **kw):
+        if sub == "check-attr":
+            return GitResult(0, answer, "")
+        return real(self, sub, *args, **kw)
+
+    monkeypatch.setattr(Git, "run", odd)
+    return look(repo, staged, env)
+
+
+@needs_git
+def test_an_attribute_answer_that_matches_the_question_is_accepted(env, monkeypatch):
+    found = _two_files_with_an_answer(env, monkeypatch, b"a.txt\0filter\0unspecified\0b.txt\0filter\0unspecified\0")
+    assert found.problems == []  # the control for the refusals below: a faked answer of the right shape changes nothing
+    assert set(found.blobs) == {"a.txt", "b.txt"}
+
+
+@needs_git
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"a.txt\0filter\0unspecified\0",  # one of the two files has no answer
+        b"a.txt\0filter\0unspecified\0b.txt\0filter\0",  # the last field is missing
+        b"a.txt\0filter\0unspecified\0b.txt\0filter\0unspecified\0c.txt\0filter\0unspecified\0",  # an answer about a file nobody asked about
+        b"b.txt\0filter\0unspecified\0a.txt\0filter\0unspecified\0",  # the right files in another order
+        b"a.txt\0diff\0unspecified\0b.txt\0diff\0unspecified\0",  # another attribute than the one asked for
+        b"a.txt\0filter\0unspecified\0b.txt\0filter\0unspecified",  # no final separator: the answer was cut off
+        b"a.txt\0filter\0unspecified\0b.txt\0filter\0unspecified\0junk",  # something after the last separator
+        b"",  # no answer at all
+    ],
+)
+def test_an_attribute_answer_that_does_not_match_the_question_is_refused_for_every_file(env, monkeypatch, answer):
+    found = _two_files_with_an_answer(env, monkeypatch, answer)
+    only(found, "attributes", "could not be understood")
+    assert found.blobs == {}
+
+
+# ---- the true reason when the repository stores a file's line endings as they are but git would now convert them -------------------------------
+
+
+@needs_git
+def test_a_file_stored_with_crlf_while_git_would_now_convert_it_is_refused_for_the_true_reason(env):
+    # Committed with `autocrlf = false`, so the last commit holds the CRLF bytes as they are. The person's setting is now `autocrlf = true`: `git add` would store LF, a different blob, so a commit
+    # made here would rewrite every line ending. That was reported as "changes of your own that are not committed", which is not what happened: the person made no edit before the change.
+    repo = repo_with(env, {"a.txt": b"one\r\ntwo\r\n"})
+    (env / "home" / ".gitconfig").write_text(HOME_CONFIG.replace("autocrlf = false", "autocrlf = true"), encoding="utf-8")
+    found = look(repo, [edit(repo, "a.txt", b"one\r\ntwo\r\nthree\r\n")], env)
+    only(found, "'a.txt'", "line endings", "core.autocrlf")
+    assert "changes of your own" not in found.problems[0]
+    assert found.blobs == {}
+
+
+@needs_git
+def test_the_persons_own_edit_is_still_named_as_such_when_line_endings_are_also_converted(env):
+    # The same repository and settings, but the file ALSO held an edit that was never committed before the change was applied: that is the person's own edit, and it is what gets named.
+    repo = repo_with(env, {"a.txt": b"one\r\ntwo\r\n"})
+    (env / "home" / ".gitconfig").write_text(HOME_CONFIG.replace("autocrlf = false", "autocrlf = true"), encoding="utf-8")
+    found = look(repo, [edit(repo, "a.txt", b"one\r\ntwo\r\nthree\r\n", original=b"one\r\nmine\r\n")], env)
+    only(found, "'a.txt'", "changes of your own")

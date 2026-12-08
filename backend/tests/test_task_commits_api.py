@@ -11,6 +11,7 @@ import typing
 
 import pytest
 from gitkit import HAS_GIT, git
+from sqlalchemy.exc import OperationalError
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_hosted import TOKEN
 from test_plan_api import root  # noqa: F401  (a pytest fixture: a small repository)
@@ -19,6 +20,7 @@ from test_task_checks_api import hosted_client
 from test_task_commits import applied_lab, branches, row
 
 from skillforge.api.task_runs import CommitBody
+from skillforge.builder import task_commits as service
 from skillforge.conductor.apply import ACK_CODES
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
@@ -120,6 +122,32 @@ def test_a_refusal_after_the_claim_is_a_409_carrying_every_reason(make, root, tm
     detail = refused.json()["detail"]
     assert refused.status_code == 409 and "'src/util.py'" in detail and "already exists" in detail, detail  # both reasons, in one answer
     assert (row(lab).commit_state, row(lab).commit_error) == ("", "")  # and the record is as it was
+
+
+@needs_git
+def test_a_database_that_refuses_the_ending_write_is_a_500_with_true_words_and_a_reload_heals_it(make, root, tmp_path, monkeypatch):
+    """Slice BA, task 5 (docs/superpowers/specs/2026-12-08-unsaved-record-design.md): git finished, the database refused to record it. A bare database error would tell the person nothing."""
+    lab = applied_lab(make, root, tmp_path, monkeypatch)
+    c = lab.env.client
+    shown = c.get(url(lab)).json()
+    monkeypatch.setattr(service, "SAVE_PAUSES", (0.0, 0.0))
+    real, calls = service.TaskCommits._set, {"n": 0}
+
+    def broken(self, aid, **values):
+        calls["n"] += 1
+        if calls["n"] <= 3:  # all three tries of the one ending write, and the database is fine afterwards
+            raise OperationalError("UPDATE task_applies", {}, Exception("disk I/O error at /private/place/secret.db"))
+        return real(self, aid, **values)
+
+    monkeypatch.setattr(service.TaskCommits, "_set", broken)
+    refused = c.post(url(lab), json=body(shown))
+    detail = refused.json()["detail"]
+    assert refused.status_code == 500 and shown["branch"] in detail and "was made" in detail and "Reload the page" in detail, detail
+    assert "disk I/O" not in detail and "secret.db" not in detail and str(root.parent) not in detail
+    assert branches(root) == [shown["branch"]], "the branch really was made"
+    reloaded = c.get(url(lab)).json()  # the page reloads: the kept ending is written
+    assert reloaded["commit"]["state"] == "committed" and reloaded["commit"]["branch"] == shown["branch"] and reloaded["allowed"] is False
+    assert c.get(f"/api/task-runs/{lab.rid}/apply").json()["apply"]["commit"]["state"] == "committed"
 
 
 @needs_git

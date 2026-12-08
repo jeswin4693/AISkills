@@ -1,6 +1,6 @@
 """The skill builder as a database-backed conversation with background jobs."""
 
-from .errors import ApprovalBlocked, UpstreamError
+from .errors import ApprovalBlocked, RecordNotSaved, UpstreamError
 from .jobs import JobRunner
 from .limits import LimitReached, PersonLimits, PersonSpace
 from .model_access import ModelAccess, ModelAccessError, ModelOptions
@@ -9,6 +9,6 @@ from .service import BadRequest, Builder, BuilderError, SessionNotFound, WrongSt
 
 __all__ = [
     "ApprovalBlocked", "BadRequest", "Builder", "BuilderError", "JobRunner", "LimitReached", "ModelAccess", "ModelAccessError", "ModelOptions", "PersonLimits", "PersonSpace",
-    "SessionNotFound", "WrongState",
+    "RecordNotSaved", "SessionNotFound", "WrongState",
     "env_provider", "UpstreamError", "provider_status",
 ]

@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from .. import __version__
-from ..builder import ApprovalBlocked, Builder, BuilderError, LimitReached, SessionNotFound, UpstreamError, WrongState
+from ..builder import ApprovalBlocked, Builder, BuilderError, LimitReached, RecordNotSaved, SessionNotFound, UpstreamError, WrongState
 from ..builder.repository import check_repo
 from ..evidence import EvidenceError, read_evidence
 from ..graph import languages
@@ -180,6 +180,10 @@ def create_app(
     @app.exception_handler(UpstreamError)  # GitHub could not be reached or refused: the request was fine
     async def upstream_error(_: Request, exc: UpstreamError) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=502)
+
+    @app.exception_handler(RecordNotSaved)  # the work was done and this server's own database refused to record it (slice BA, task 5): a server error, and the words say what is true
+    async def record_not_saved(_: Request, exc: RecordNotSaved) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=500)
 
     @app.exception_handler(BuilderError)  # BadRequest and anything else the person can fix
     async def builder_error(_: Request, exc: BuilderError) -> JSONResponse:

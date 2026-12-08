@@ -49,7 +49,7 @@ from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
 from .task_applies import TaskApplies
 from .task_checks import TaskChecks
-from .task_commits import TaskCommits
+from .task_commits import TaskCommits, UnsavedEndings
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
 from .usage import usage_summary
@@ -99,6 +99,8 @@ class Builder:
         self.access = ModelAccess(self.db, lambda: self.provider_factory(), model_options, housekeeping=self.retention.run_if_due)
         # What each person uses and may use (slice AJ): disk, kept builds, runs working at once. The owner is never limited.
         self.space = PersonSpace(self.db, limits, self._person_folders)
+        # Commit endings the database refused (slice BA, task 5): `task_commits` is made again for every request, so what one request could not write must live here, where the next one finds it.
+        self.unsaved_commits = UnsavedEndings()
 
     @classmethod
     def default(
@@ -205,7 +207,7 @@ class Builder:
         """Putting an applied change on a new git branch (slice AZ): one commit of exactly the applied files, made with git's plumbing so the person's branch, index and files are not touched. No model
         is asked and nothing is pushed; git's private working places are kept in a folder of this server's data folder. It is off in the hosted version (the routes say so)."""
         applies = self.task_applies
-        return TaskCommits(self.db, applies.runs, applies, self.builds_root.parent / "commits")
+        return TaskCommits(self.db, applies.runs, applies, self.builds_root.parent / "commits", self.unsaved_commits)
 
     @property
     def evals(self) -> EvalRuns:

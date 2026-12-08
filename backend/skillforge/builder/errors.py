@@ -29,3 +29,8 @@ class ApprovalBlocked(WrongState):
 
 class UpstreamError(BuilderError):
     """A service the request depends on (GitHub) could not be reached or refused. The request was fine: trying again later can help."""
+
+
+class RecordNotSaved(BuilderError):
+    """The work was done, but this server's own database refused to record how it ended (slice BA, task 5). The words say what is true and what to do and never carry the database's own error (it can
+    hold a path). It is not the person's mistake, so the API answers it as a server error, not as a bad request."""

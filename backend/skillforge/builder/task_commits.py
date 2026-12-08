@@ -9,6 +9,9 @@ applies may be committed, what the last check of THIS change said, the record of
   Apply, Undo, Keep and a check's start share, and the git work runs OUTSIDE it: git can take seconds, and nothing else may wait on it. While it runs the apply is `committing`, so it cannot be undone or kept.
 * A refusal found after the claim puts the record back as it was. A failure that is certain no branch was made allows a retry. A failure after which the branch MAY exist (git did not answer, or any
   unexpected error) is called what it is: `interrupted`, with words that name the branch and say how to look at it and how to remove it.
+* The write that ends a claimed commit happens AFTER git has finished, so if the database refuses it the apply would stay `committing` (nothing can undo, keep or check it) with the person told
+  nothing (slice BA, task 5). It is tried three times; if it still fails, `RecordNotSaved` says in words what is true (the branch, the commit, "reload the page"), the ending is kept in memory,
+  and the next read of the commit (the page reloading) writes it, only into the row it was made for. A restart's recovery stays the last resort.
 
 A commit belongs to one person through its run (another person's run is "no such run"). It is off in the hosted version (the routes say so): it works in a folder on the server's own disk.
 """
@@ -16,6 +19,8 @@ A commit belongs to one person through its run (another person's run is "no such
 from __future__ import annotations
 
 import logging
+import threading
+import time
 import uuid
 from collections.abc import Generator, Sequence
 from contextlib import contextmanager
@@ -34,7 +39,7 @@ from ..conductor.runner import RunState
 from ..db import LOCAL_USER_ID, Database, TaskApply, TaskCheck, TaskRun
 from ..library.remove import remove_tree
 from . import github
-from .errors import BadRequest, BuilderError, WrongState
+from .errors import BadRequest, BuilderError, RecordNotSaved, WrongState
 from .repository import read_failure
 from .task_applies import COMMIT_BUSY, REASONS_SHOWN, TaskApplies, apply_view, commit_view
 from .task_runs import CLAIM, TaskRuns, _stamp
@@ -58,6 +63,7 @@ _STATUS_WORDS = {  # why an apply in this status cannot be committed (an apply i
     "failed": "The apply of this change failed and wrote nothing, so there is nothing to put on a branch.",
 }
 _NO_LOOK = RepoLook([], "", "", None, {}, {})
+SAVE_PAUSES = (0.3, 1.0)  # seconds waited before the second and the third try of the write that ends a commit (on top of the database's own 5 s wait for a lock, on each try): three tries in all
 
 
 def reasons_text(reasons: Sequence[str]) -> str:
@@ -74,6 +80,40 @@ def interrupted_words(branch: str) -> str:
     )
 
 
+def unsaved_words(branch: str, how: str, commit_id: str = "") -> str:
+    """What a person reads when git has finished but the database refused to record how. `how` is what happened to the branch: `made` (it exists, and this is its commit), `interrupted` (it may exist) or
+    `none` (no branch was made). The branch name is one this server made from two ids and the commit id is hexadecimal, so nothing a person or a model wrote, and nothing the database said, is in it."""
+    if how == "made":
+        head = f"The branch '{branch}' was made (commit {commit_id[:12]}), but this server could not save the record of it."
+    elif how == "interrupted":
+        head = f"The branch '{branch}' may exist (git did not finish), and this server could not save that either."
+    else:
+        head = "No branch was made and your repository was not touched, but this server could not save that."
+    return head + " Your change is still applied. Reload the page: the server tries again to save the record then."
+
+
+class UnsavedEndings:
+    """The endings of commits that the database refused to record, kept in memory until it accepts them (slice BA, task 5). There is ONE per `Builder`, handed to every `TaskCommits`: the builder makes a
+    new `TaskCommits` for every request, so what one request could not write must be reachable by the next. Memory only on purpose: after a restart the recovery in `Database.recover_interrupted`
+    takes over, and its words claim nothing it does not know. Thread-safe: requests run in threads."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, tuple[str, dict[str, str]]] = {}  # apply id -> (its branch, the ending that was refused)
+        self._lock = threading.Lock()
+
+    def keep(self, aid: str, branch: str, values: dict[str, str]) -> None:
+        with self._lock:
+            self._items[aid] = (branch, dict(values))
+
+    def waiting(self) -> list[tuple[str, str, dict[str, str]]]:
+        with self._lock:
+            return [(aid, branch, dict(values)) for aid, (branch, values) in self._items.items()]
+
+    def drop(self, aid: str) -> None:
+        with self._lock:
+            self._items.pop(aid, None)
+
+
 @dataclass
 class _Seen:
     """Everything one look at a run found in the database, so `preview` and `commit` decide from the same facts. Nothing here reads the folder."""
@@ -87,15 +127,17 @@ class _Seen:
 
 
 class TaskCommits:
-    def __init__(self, db: Database, runs: TaskRuns, applies: TaskApplies, work_root: Path) -> None:
+    def __init__(self, db: Database, runs: TaskRuns, applies: TaskApplies, work_root: Path, unsaved: UnsavedEndings | None = None) -> None:
         self.db = db
         self.runs = runs
         self.applies = applies
         self.work_root = Path(work_root)  # git's private working places, one folder per call named by a fresh random id (never by the project or by an apply), removed when the call ends
+        self.unsaved = unsaved if unsaved is not None else UnsavedEndings()  # the builder hands in its own, because this object is made again for every request
 
     # ---- what would happen ------------------------------------------------------------------------------------------
 
     def _see(self, rid: str, user: str) -> _Seen:
+        self._settle()  # an ending the database refused earlier is written now if it can be, so everything below (and Undo, Keep and a check) sees the true state
         with self.db.session() as s:
             run = self.runs._row(s, rid, user)
             manual = list(s.execute(select(TaskCheck).where(TaskCheck.run_id == run.id).order_by(TaskCheck.created_at.desc(), TaskCheck.id.desc())).scalars().all())
@@ -219,16 +261,16 @@ class TaskCommits:
         try:
             made = self._make(seen, live, branch, text)
         except CommitRefused as exc:  # found after the claim, by the one step that reads the folder: the record goes back to exactly what it was
-            self._set(live.id, commit_state=earlier[0], commit_branch=earlier[1], commit_error=earlier[2])
+            self._finish(live.id, branch, "none", commit_state=earlier[0], commit_branch=earlier[1], commit_error=earlier[2])
             raise WrongState(reasons_text(exc.problems)) from exc
         except CommitFailed as exc:
             if exc.started_ref:
-                return self._set(live.id, commit_state="interrupted", commit_branch=branch, commit_error=interrupted_words(branch))
-            return self._set(live.id, commit_state="", commit_branch="", commit_error=str(exc))  # git said no, and no branch was made: the words are on the apply, and a retry is allowed
+                return self._finish(live.id, branch, "interrupted", commit_state="interrupted", commit_branch=branch, commit_error=interrupted_words(branch))
+            return self._finish(live.id, branch, "none", commit_state="", commit_branch="", commit_error=str(exc))  # git said no, and no branch was made: the words are on the apply, and a retry is allowed
         except Exception:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("commit of apply %s failed", live.id)
-            return self._set(live.id, commit_state="interrupted", commit_branch=branch, commit_error=interrupted_words(branch))
-        return self._set(live.id, commit_state="committed", commit_branch=branch, commit_id=made, committed_at=_stamp(), commit_error="")
+            return self._finish(live.id, branch, "interrupted", commit_state="interrupted", commit_branch=branch, commit_error=interrupted_words(branch))
+        return self._finish(live.id, branch, "made", commit_state="committed", commit_branch=branch, commit_id=made, committed_at=_stamp(), commit_error="")
 
     def _claim(self, seen: _Seen, rid: str, user: str, branch: str, digest: str) -> tuple[TaskApply, tuple[str, str, str]]:
         """Make the apply `committing` under the lock the other writers share: it must still be the same apply, still `applied`, with the same fingerprint and no check working, and a conditional
@@ -275,6 +317,42 @@ class TaskCommits:
         with self.db.session() as s:
             s.execute(update(TaskApply).where(TaskApply.id == aid).values(updated_at=_stamp(), **values))
             return apply_view(s.get(TaskApply, aid))
+
+    def _finish(self, aid: str, branch: str, how: str, **values: str) -> dict[str, Any]:
+        """`_set` for the write that ENDS a claimed commit. Git has finished by now, so a database that refuses the write would leave the apply `committing` (and the person told nothing). It is tried
+        three times (`SAVE_PAUSES` between them, never inside the shared lock: this runs after the claim has been given back). If every try fails the ending is kept in memory for `_settle`, the
+        failure is logged for whoever runs the server (the branch and the commit are named there), and `RecordNotSaved` carries words that are true: what happened to the branch, and to reload the page.
+        `how` is what happened to the branch: `made`, `interrupted` or `none`."""
+        failure: Exception | None = None
+        for pause in (0.0, *SAVE_PAUSES):
+            if pause:
+                time.sleep(pause)
+            try:
+                return self._set(aid, **values)
+            except Exception as exc:  # noqa: BLE001 - whatever the database said, the person is told what is true instead of its words
+                failure = exc
+        self.unsaved.keep(aid, branch, values)
+        log.error("the record of apply %s could not be saved after git finished (branch %s, how it ended: %s, commit %s)", aid, branch, how, values.get("commit_id", ""), exc_info=failure)
+        raise RecordNotSaved(unsaved_words(branch, how, values.get("commit_id", ""))) from failure
+
+    def _settle(self) -> None:
+        """Write the endings the database refused earlier, if it accepts them now. Called at the start of every read of a commit (a page reloading, a click). A write that fails again changes nothing:
+        the ending stays kept, and the read goes on."""
+        for aid, branch, values in self.unsaved.waiting():
+            try:
+                self._write_pending(aid, branch, values)
+            except Exception:  # noqa: BLE001 - the database still refuses: the ending stays kept and the next read tries again
+                log.warning("the kept record of apply %s could not be saved yet", aid, exc_info=True)
+                continue
+            self.unsaved.drop(aid)
+
+    def _write_pending(self, aid: str, branch: str, values: dict[str, str]) -> None:
+        """Write one kept ending ONLY into the row it was made for: still `committing`, still this branch. A restart's recovery, or anything else, may have moved the row on since, and then the kept words
+        are no longer true. A row that no longer matches (or is gone) is simply left alone, and the ending is forgotten by the caller."""
+        with self.db.session() as s:
+            s.execute(
+                update(TaskApply).where(TaskApply.id == aid, TaskApply.commit_state == "committing", TaskApply.commit_branch == branch).values(updated_at=_stamp(), **values)
+            )
 
     def sweep(self) -> int:
         """Remove everything in the working folder. Called once at start, when no commit can be running: whatever is there was left by a call that died, and is nobody's. A link is never followed or

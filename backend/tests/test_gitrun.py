@@ -282,3 +282,67 @@ def test_a_call_from_the_top_reads_paths_from_the_top(tmp_path, monkeypatch):
     top = Git(repo / "sub", tmp_path / "scratch").at(repo)
     done = top.run("check-attr", "-z", "--stdin", "text", stdin=b"sub/a.txt\0")
     assert done.out.split(b"\0")[:3] == [b"sub/a.txt", b"text", b"unset"]
+
+
+# ---- a git that is a script wrapper (slice BA, task 1; review item M7 of slice AZ; docs/superpowers/specs/2026-12-08-git-wrapper-design.md) --------------------
+# Windows starts `cmd.exe` to run a `.cmd` or `.bat` file, and `cmd.exe` reads the arguments as shell text, so a project file named `a&calc.py` would be a command and not a name.
+# `shutil.which` follows PATHEXT, so it can return such a file ahead of the real `git.exe`. The wrapper is refused before a process exists. The rule is about the NAME, so one test proves it on
+# every system; a bare `git` is NOT refused (Windows resolves it by adding `.exe` only, so it cannot be a wrapper, and the tests above pass it).
+
+WRAPPERS = ("git.cmd", "git.bat", "git.CMD", "Git.BAT", "git.Cmd", "C:/Program Files/Git/cmd/git.cmd", r"C:\tools\wrappers\git.bat", "./git.cmd", "/opt/secretplace/git.bat")
+REAL_NAMES = ("git", "git.exe", "GIT.EXE", "/usr/bin/git", r"C:\Program Files\Git\cmd\git.exe", "git.cmd.exe", "git.bat.exe", "gitbat", "git.command", "git.cmdx")
+
+
+def no_process(monkeypatch):
+    def started(*a, **k):
+        raise AssertionError("a process was started")
+
+    monkeypatch.setattr(subprocess, "run", started)
+    monkeypatch.setattr(subprocess, "Popen", started)
+
+
+@pytest.mark.parametrize("exe", WRAPPERS)
+def test_a_cmd_or_bat_git_is_refused_before_any_process_exists(tmp_path, monkeypatch, exe):
+    no_process(monkeypatch)
+    g = Git(tmp_path, tmp_path / "scratch", exe=exe)
+    asks = (
+        lambda: g.run("rev-parse", "--show-toplevel"),
+        lambda: g.config_value("user.name"),
+        lambda: g.at(tmp_path / "top").run("rev-parse", "--show-toplevel"),
+        lambda: g.with_index(tmp_path / "index").run("write-tree"),
+    )
+    for ask in asks:
+        with pytest.raises(GitRefused, match=r"\.cmd or \.bat") as seen:
+            ask()
+        words = str(seen.value)
+        assert "secretplace" not in words and "wrappers" not in words and "Program Files" not in words, "the refusal names no path"
+        assert "git.exe" in words and "PATH" in words, "and it says what to do"
+    assert not (tmp_path / "scratch").exists(), "refused before anything was prepared"
+
+
+@pytest.mark.parametrize("exe", REAL_NAMES)
+def test_a_real_git_name_is_not_refused(tmp_path, monkeypatch, exe):
+    seen = spy_on_run(monkeypatch)
+    Git(tmp_path, tmp_path / "scratch", exe=exe).run("rev-parse", "--show-toplevel")
+    assert seen and all(argv[0] == exe for argv, _ in seen), "the call was made, with exactly the program asked for"
+
+
+def test_a_wrapper_found_on_the_path_is_refused_and_a_real_git_found_there_is_used(tmp_path, monkeypatch):
+    no_process(monkeypatch)
+    # A real git.exe IS on the PATH, later than the wrapper. The wrapper is what `which("git")` finds, and it is refused: the product never quietly runs a different program than the one the PATH names.
+    monkeypatch.setattr(gitrun.shutil, "which", lambda name: r"C:\later\on\the\path\git.exe" if name == "git.exe" else r"C:\early\on\the\path\git.CMD")
+    with pytest.raises(GitRefused, match=r"\.cmd or \.bat"):
+        Git(tmp_path, tmp_path / "scratch").run("rev-parse", "--show-toplevel")
+    seen = spy_on_run(monkeypatch)
+    monkeypatch.setattr(gitrun.shutil, "which", lambda name: r"C:\later\on\the\path\git.exe")
+    Git(tmp_path, tmp_path / "scratch").run("rev-parse", "--show-toplevel")
+    assert seen and seen[0][0][0] == r"C:\later\on\the\path\git.exe"
+
+
+def test_the_commit_look_shows_the_wrapper_refusal_as_a_problem_in_words(tmp_path, monkeypatch):
+    from skillforge.conductor.commit import look_at_repository
+
+    no_process(monkeypatch)
+    look = look_at_repository(Git(tmp_path, tmp_path / "scratch", exe="git.cmd"), [], "skillforge/abc")
+    assert len(look.problems) == 1 and ".cmd or .bat" in look.problems[0] and "PATH" in look.problems[0]
+    assert look.head == ""

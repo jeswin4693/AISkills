@@ -4,6 +4,7 @@ Applying a run's change (slice AX) starts no program at all. Putting that change
 command, a signing program, an editor. This module is the only code that starts git for that step, and it is deliberately narrow:
 
 * **Only a short list of sub-commands** (`ALLOWED`) can be asked for. Anything else is refused before a process exists. `config` is reachable only through `Git.config_value`, which reads.
+* **Only a real program**: a `git` whose name ends in `.cmd` or `.bat` is refused before a process exists (slice BA), because Windows would start `cmd.exe` and every file name would be shell text.
 * **Every call carries the same overrides** (`-c core.hooksPath=<an empty folder>`, `-c core.fsmonitor=false`, `-c commit.gpgsign=false`, `-c safe.bareRepository=explicit`) and a **cleaned
   environment**: this process's own `GIT_*` variables are removed, and the system and global settings files are not read, so a program named there is never started either. A real test with a
   marker script for each way a repository can start something proves it, next to a control that shows plain git DOES start three of them (`tests/test_gitrun.py`).
@@ -31,6 +32,7 @@ ALLOWED: tuple[str, ...] = (
 TIMEOUT_S = 30  # one git call; a repository on a slow or remote disk that does not answer in this time is refused, not waited for
 OUTPUT_CAP = 1_000_000  # bytes of output kept from one call
 STORED_TEXT_SETTINGS = ("core.autocrlf", "core.eol", "core.safecrlf", "core.excludesFile", "core.longpaths")
+WRAPPER_SUFFIXES = (".cmd", ".bat")  # Windows runs these through `cmd.exe`, which reads every argument as shell text, so a file named `a&calc.py` would be a command: such a git is refused (`_need_exe`)
 
 
 class GitRefused(Exception):
@@ -86,6 +88,8 @@ class Git:
     def _need_exe(self) -> str:
         if self._exe is None:
             raise GitRefused("git was not found on this computer.")
+        if str(self._exe).lower().endswith(WRAPPER_SUFFIXES):
+            raise GitRefused("The git found on this computer is a .cmd or .bat script, which this step does not start. Put git.exe first on your PATH, then try again.")
         return self._exe
 
     def _overrides(self) -> list[str]:

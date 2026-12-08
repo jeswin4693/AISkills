@@ -13,6 +13,7 @@ from typing import Any
 from ..conductor import PlanError, make_plan, process, render_markdown
 from ..conductor.plan import check_task
 from ..providers import LLMProvider, ProviderError
+from . import github
 from .errors import BadRequest, UpstreamError
 from .provider import env_provider
 from .repository import display_name, read_failure, resolve_repo, source_of, source_view
@@ -20,6 +21,10 @@ from .repository import display_name, read_failure, resolve_repo, source_of, sou
 # A copy of a GitHub repository holds source files and README and doc files only, so the plan must say its rule files were not read (the command says
 # the same: `plan --repo LINK`).
 GITHUB_COPY_NOTE = "CLAUDE.md and AGENTS.md are not downloaded, so the rules they hold are not read."
+
+
+def _other_repository(expected: str, given: str) -> str:
+    return f'This plan was made for "{expected}", not "{given}". Give the same repository, or make a new plan.'
 
 
 def plan_task(
@@ -37,13 +42,17 @@ def plan_task(
     except PlanError as exc:
         raise BadRequest(str(exc)) from exc
     text = repo.strip() if isinstance(repo, str) else ""
+    if expect_repo and text:
+        named = github.parse_link(text)  # reads the words only (a bad link is a BadRequest): nothing is downloaded for a repository that is about to be refused
+        if named is not None and named.name != expect_repo:
+            raise BadRequest(_other_repository(expect_repo, named.name))
     found = resolve_repo(text) if text else None  # a bad path is a BadRequest; a link is downloaded here, before any model is asked
     if expect_repo:
         given = display_name(source_of(found)) if found is not None else ""
         if not given:
             raise BadRequest(f'This plan was measured against "{expect_repo}". Give its folder or link, so the plan made again is measured against it too, or make a new plan.')
         if given != expect_repo:
-            raise BadRequest(f'This plan was made for "{expect_repo}", not "{given}". Give the same repository, or make a new plan.')
+            raise BadRequest(_other_repository(expect_repo, given))  # a folder: its name is known only after it is found
     provider = None
     if not no_ai:
         try:

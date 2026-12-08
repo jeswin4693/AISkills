@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_conductor import SMALL
-from test_github_link import served  # noqa: F401  (a pytest fixture)
+from test_github_link import LINK, served  # noqa: F401  (`served` is a pytest fixture)
 from test_hosted import TOKEN, hosted
 from test_plan_api import TASK, leaks
 from test_plan_sessions import ASSUMPTIONS, COMPLETE_A, COMPLETE_Q, GAPS, answers_for, approve, by_schema, keep, ready, save
@@ -174,6 +174,33 @@ def test_another_repository_is_refused_before_the_model_is_asked(make, root, rep
     r = replan(env, first["id"], repo=str(other))
     assert r.status_code == 400 and root.name in r.json()["detail"] and other.name in r.json()["detail"]
     assert str(root.parent) not in r.json()["detail"] and len(env.mock.calls) == calls
+
+
+def test_a_link_to_another_repository_is_refused_before_it_is_downloaded(make, served):
+    env = make(by_schema)
+    first = ready_with(env, repo=LINK)
+    assert served["calls"] == 1  # the first plan downloaded its own repository
+    calls = len(env.mock.calls)
+    r = replan(env, first["id"], repo="https://github.com/other/thing")
+    assert r.status_code == 400 and r.json()["detail"] == 'This plan was made for "acme/shop-api", not "other/thing". Give the same repository, or make a new plan.'
+    assert served["calls"] == 1 and len(env.mock.calls) == calls  # nothing was downloaded for the wrong repository, and no model was asked
+    for wrong in ("github.com/other/thing/tree/main", "https://github.com/ACME/shop-api2"):  # a bare address, another ref, a name that only starts the same
+        assert replan(env, first["id"], repo=wrong).status_code == 400
+    assert served["calls"] == 1
+
+
+def test_a_link_to_the_same_repository_is_still_accepted_whatever_the_branch(make, served):
+    env = make(by_schema)
+    first = ready_with(env, repo=LINK)
+    r = replan(env, first["id"], repo=LINK + "/tree/main")
+    assert r.status_code == 201 and r.json()["plan"]["repo"] == "acme/shop-api", r.text
+
+
+def test_a_bad_link_is_still_a_bad_request_when_a_plan_is_planned_again(make, served):
+    env = make(by_schema)
+    first = ready_with(env, repo=LINK)
+    r = replan(env, first["id"], repo="https://example.com/acme/shop-api")
+    assert r.status_code == 400 and served["calls"] == 1
 
 
 def test_no_repository_at_all_is_refused_for_a_plan_that_was_measured_against_one(make, root):

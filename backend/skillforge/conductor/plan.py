@@ -184,7 +184,9 @@ def render_markdown(p: TaskPlan) -> str:
     out += [f"**Request:** {p.prompt}", "", f"**Read by:** {p.model if p.mode == 'model' else 'no model (facts only)'}" + (f" · repository `{p.repo}`" if p.repo else ""), ""]
 
     named = [m for m in p.mentions if not m.ambiguous]
-    named_lines = ["**Code your request names (matched in the repository):**", *_bullets(named, lambda m: f"- `{m.text}` → {m.file}" + (f":{m.line}" if m.line else "")), ""]
+    # The names are looked up in the request AND in the answers a plan made again was given (`heard` in make_plan): the heading must not say the request alone named them.
+    named_title = "Code your request and answers name" if p.earlier else "Code your request names"
+    named_lines = [f"**{named_title} (matched in the repository):**", *_bullets(named, lambda m: f"- `{m.text}` → {m.file}" + (f":{m.line}" if m.line else "")), ""]
     blocking = [g for g in r.gaps if g.blocking]
     question_lines = _bullets(r.gaps, lambda g: f"- {'**[BLOCKING]** ' if g.blocking else ''}{g.question} _{g.why}_ ({'found by the code graph' if g.source == 'code' else 'asked by the model'})")
     if p.mode == "model":

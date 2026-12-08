@@ -13,7 +13,7 @@ from skillforge.conductor import make_plan, render_markdown
 from skillforge.conductor.approval import (
     MAX_ANSWER, Answers, ApprovalError, answers_markdown, blocked_message, clean, fingerprint, missing, read_answers, render_approved, unanswered,
 )
-from skillforge.conductor.models import AssumptionMade, GapAsked
+from skillforge.conductor.models import AssumptionMade, EarlierAnswer, GapAsked
 from skillforge.providers import MockProvider
 
 TASK = "Add a --json option to the library list command. Do not change any other command."
@@ -262,6 +262,14 @@ def test_a_single_line_answer_is_quoted_and_a_multi_line_one_sits_in_a_fence_lon
 def test_an_answer_with_a_backtick_in_one_line_is_fenced_too_so_it_cannot_break_out(plan):
     text = "\n".join(answers_markdown(plan, Answers({0: "use `build` here"}, {}), None))
     assert "use `build` here" in text and "```" in text
+
+
+def test_the_heading_over_the_names_says_answers_too_for_a_plan_made_from_answers(plan):
+    # Slice BB task 3: the names are looked up in the request AND the answers (`heard` in make_plan), so a plan made again must not say the request alone named them.
+    again = plan.model_copy(update={"earlier": [EarlierAnswer(question="Which file holds the command?", answer="It is in `cli.py`.")]})
+    plain, made_again = render_markdown(plan), render_markdown(again)
+    assert "**Code your request names (matched in the repository):**" in plain and "answers name" not in plain
+    assert "**Code your request and answers name (matched in the repository):**" in made_again and "Code your request names" not in made_again
 
 
 def test_the_approved_plan_is_the_plans_own_text_followed_by_the_section(plan):

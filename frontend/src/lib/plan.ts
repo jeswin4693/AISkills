@@ -114,6 +114,11 @@ export function namedCode(plan: TaskPlan): string[] {
   return plan.mentions.filter((m) => !m.ambiguous).map((m) => `${m.text} → ${m.file}${m.line ? `:${m.line}` : ""}`);
 }
 
+/** The heading over those names: the server looks them up in the request and, for a plan made again, in the answers too, so it says so (the same words as the Markdown's). */
+export function namedHeading(plan: TaskPlan): string {
+  return `${plan.earlier.length ? "Code your request and answers name" : "Code your request names"} (matched in the repository)`;
+}
+
 /** The questions that block the work first, each group in the order given. */
 export function gapGroups(gaps: PlanGap[]): { blocking: PlanGap[]; other: PlanGap[] } {
   return { blocking: gaps.filter((g) => g.blocking), other: gaps.filter((g) => !g.blocking) };

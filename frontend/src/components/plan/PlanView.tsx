@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode } from "react";
 import { plural } from "@/lib/format";
-import { budgetSentence, gapGroups, gapSource, modelLine, namedCode, notReadText, readLine, signalLine, tierSentence } from "@/lib/plan";
+import { budgetSentence, gapGroups, gapSource, modelLine, namedCode, namedHeading, notReadText, readLine, signalLine, tierSentence } from "@/lib/plan";
 import { originSentence } from "@/lib/planSession";
 import type { PlanGap, PlanItem, PlanOrigin, TaskPlan } from "@/lib/types";
 import { Badge, Button, Card } from "../ui";
@@ -179,7 +179,7 @@ export function PlanView({
             <p>{notReadText(plan)}</p>
           )}
           <div>
-            <h4 className="font-medium">Code your request names (matched in the repository)</h4>
+            <h4 className="font-medium">{namedHeading(plan)}</h4>
             {named.length === 0 ? (
               <p className="text-muted">None.</p>
             ) : (

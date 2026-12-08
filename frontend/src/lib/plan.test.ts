@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  budgetProblem, budgetSentence, buildPlanRequest, EMPTY_FORM, formProblem, gapGroups, gapSource, modelLine, namedCode, notReadText, readLine, sensitiveList,
+  budgetProblem, budgetSentence, buildPlanRequest, EMPTY_FORM, formProblem, gapGroups, gapSource, modelLine, namedCode, namedHeading, notReadText, readLine, sensitiveList,
   sensitiveProblem, sentSummary, signalLine, taskProblem, tierSentence, type PlanForm,
 } from "./plan";
 import type { PlanGap, PlanReadItem, PlanTokens, TaskPlan } from "./types";
@@ -172,6 +172,11 @@ describe("the plan's own wording", () => {
   it("lists the code the request names with its place, and leaves out a name that matched several places", () => {
     const m = (text: string, over = {}) => ({ kind: "symbol" as const, text, target: `f.py::${text}`, file: "f.py", line: 4, candidates: 1, ambiguous: false, source: "prompt" as const, options: [], ...over });
     expect(namedCode(plan({ mentions: [m("parse_config"), m("main", { line: null }), m("build", { ambiguous: true, candidates: 3 })] }))).toEqual(["parse_config → f.py:4", "main → f.py"]);
+  });
+
+  it("says answers too in the heading over the names when the plan was made from answers (the server looks the names up in both), and the same words as the Markdown", () => {
+    expect(namedHeading(plan())).toBe("Code your request names (matched in the repository)");
+    expect(namedHeading(plan({ earlier: [{ question: "Which file?", answer: "It is in `cli.py`." }] }))).toBe("Code your request and answers name (matched in the repository)");
   });
 
   it("says when a model read the request and how many calls it took, and when none did", () => {

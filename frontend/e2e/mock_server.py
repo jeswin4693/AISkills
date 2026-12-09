@@ -281,6 +281,7 @@ def respond(schema, prompt, system):
 
 
 REGRESS = Path(os.environ.get("E2E_CHECK_REGRESS_FLAG", "no-such-flag"))  # while this file exists, a project that holds the run's change fails one test
+CUT = Path(os.environ.get("E2E_CHECK_CUT_FLAG", "no-such-flag"))  # while this file exists too, that failing run is one the sandbox cut (it printed more than it keeps): `truncated` is true (slice BD)
 UNITTEST_OK = RunResult(0, "", "...\n----------------------------------------------------------------------\nRan 3 tests in 0.1s\n\nOK\n", False, False)
 UNITTEST_FAIL = RunResult(
     1, "",
@@ -289,6 +290,7 @@ UNITTEST_FAIL = RunResult(
     "----------------------------------------------------------------------\nRan 3 tests in 0.1s\n\nFAILED (failures=1)\n",
     False, False,
 )
+UNITTEST_FAIL_CUT = RunResult(UNITTEST_FAIL.exit_code, UNITTEST_FAIL.stdout, UNITTEST_FAIL.stderr, False, True)  # the same failure, from a run the sandbox says it cut
 
 
 INSTALL_LOG = Path(os.environ.get("E2E_INSTALL_LOG", "no-such-log"))  # one line is added for every install container a check starts (so the test can count them)
@@ -314,7 +316,9 @@ class ScriptedChecks:
     def __call__(self, image, folder, argv, limits, *, mounts=(), env=None, workdir=""):
         if "unittest" in argv:
             changed = "bold" in (Path(folder) / "api" / "routes.py").read_text(encoding="utf-8")
-            return UNITTEST_FAIL if changed and REGRESS.exists() else UNITTEST_OK
+            if changed and REGRESS.exists():
+                return UNITTEST_FAIL_CUT if CUT.exists() else UNITTEST_FAIL
+            return UNITTEST_OK
         if "pytest" in argv:
             given = any(m.target == "/deps" and not m.writable and (Path(m.host) / "pytest").is_dir() for m in mounts) and (env or {}).get("PYTHONPATH") == "/deps"
             return PYTEST_OK if given and workdir == "/skill/backend" else NO_PYTEST

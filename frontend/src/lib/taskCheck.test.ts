@@ -371,3 +371,49 @@ describe("outputCutNote", () => {
     expect(outputCutNote("..." + "x".repeat(LIMIT), 0)).toBeNull();
   });
 });
+
+// Slice BD (finishes the half-fixed note of slice BB task 5). The sandbox itself keeps only the START of what a command printed, and the server then keeps the END of THAT: so the box can be
+// missing the real end of the output, which "the last 4,000 characters" would hide. The server says so on the item (`output_cut`); a report saved before this slice has no such key.
+describe("outputCutNote when the sandbox cut the run", () => {
+  const LIMIT = 4000;
+  const SANDBOX = "The sandbox keeps only the first part of what a tool prints, and this tool printed more, so the last part of its output is missing here.";
+  const CLIPPED = "..." + "x".repeat(LIMIT);
+
+  it("says the end is missing, even when what is left is short", () => {
+    expect(outputCutNote("a short complaint", LIMIT, true)).toBe(SANDBOX);
+  });
+
+  it("says both things, in the order they happened, when the kept part was also clipped for the page", () => {
+    expect(outputCutNote(CLIPPED, LIMIT, true)).toBe(`${SANDBOX} Of the part that was kept, only the last 4,000 characters are shown.`);
+  });
+
+  it("never says the old sentence as well: 'the last 4,000 characters' would call the end of the kept part the end of the output", () => {
+    expect(outputCutNote(CLIPPED, LIMIT, true)).not.toContain("whatever the tool printed before that was cut off");
+  });
+
+  it("keeps the earlier sentence for a clipped output that the sandbox did not cut", () => {
+    const old = "Only the last 4,000 characters are shown: whatever the tool printed before that was cut off.";
+    expect(outputCutNote(CLIPPED, LIMIT, false)).toBe(old);
+    expect(outputCutNote(CLIPPED, LIMIT, undefined)).toBe(old); // a report made before this slice: unknown, so nothing new is claimed
+    expect(outputCutNote(CLIPPED, LIMIT)).toBe(old);
+  });
+
+  it("says nothing for output the sandbox did not cut and that is whole", () => {
+    expect(outputCutNote("short", LIMIT, false)).toBeNull();
+    expect(outputCutNote("short", LIMIT, undefined)).toBeNull();
+  });
+
+  it("does not need the page's limit to say what the sandbox did, and does not guess the clip without it", () => {
+    expect(outputCutNote("short", undefined, true)).toBe(SANDBOX);
+    expect(outputCutNote(CLIPPED, undefined, true)).toBe(SANDBOX);
+  });
+
+  it("does not take a project's own leading dots for the clip when the sandbox cut the run", () => {
+    expect(outputCutNote("...and then it failed", LIMIT, true)).toBe(SANDBOX);
+  });
+
+  it("believes only a real true: a value that merely looks true is not a cut", () => {
+    expect(outputCutNote("short", LIMIT, 1 as unknown as boolean)).toBeNull();
+    expect(outputCutNote("short", LIMIT, "true" as unknown as boolean)).toBeNull();
+  });
+});

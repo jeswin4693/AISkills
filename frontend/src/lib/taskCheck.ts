@@ -41,14 +41,22 @@ export const checkStatusLabel = (status: TaskCheckItemStatus): string => (status
 /** "Could not run" is neither a pass nor a failure: it is grey, so a check that never ran is never mistaken for one that passed. */
 export const statusTone = (status: TaskCheckItemStatus): "ok" | "bad" | "muted" => (status === "passed" ? "ok" : status === "failed" ? "bad" : "muted");
 
+const SANDBOX_CUT = "The sandbox keeps only the first part of what a tool prints, and this tool printed more, so the last part of its output is missing here.";
+
 /**
- * Whether what a tool printed was cut, in words (slice BB task 5). The server keeps only the END of a long output and puts "..." in front of it (`check_parse.clean_output`: "..." and exactly
- * `limit` characters, the limit the preview states). Only that exact shape is called cut: a project's own leading dots, or a length that is right without them, are not, and an unknown limit
- * says nothing, so the page never claims a cut it cannot show.
+ * Whether what a tool printed was cut, in words. There are two cuts, in this order (slice BB task 5 and slice BD):
+ *
+ * 1. **The sandbox's** keeps only the START of what a command printed. The server says so on the item (`sandboxCut`, from `output_cut`); the page believes only a real `true`, so a report saved before
+ *    the flag existed (no key) and any value that merely looks true say nothing of it.
+ * 2. **The page's** keeps only the END of what is left, with "..." in front (`check_parse.clean_output`: "..." and exactly `limit` characters, the limit the preview states). Only that exact shape is
+ *    called cut: a project's own leading dots, or a length that is right without them, are not, and an unknown limit says nothing, so the page never claims a cut it cannot show.
+ *
+ * When both happened, "the last 4,000 characters" would pass the end of the KEPT part off as the end of the output, so the two are said together, in the order they happened.
  */
-export function outputCutNote(output: string, limit: number | undefined): string | null {
-  if (!limit || !output.startsWith("...") || output.length !== limit + 3) return null;
-  return `Only the last ${limit.toLocaleString("en-US")} characters are shown: whatever the tool printed before that was cut off.`;
+export function outputCutNote(output: string, limit: number | undefined, sandboxCut?: boolean): string | null {
+  const shown = limit && output.startsWith("...") && output.length === limit + 3 ? limit.toLocaleString("en-US") : null;
+  if (sandboxCut === true) return shown ? `${SANDBOX_CUT} Of the part that was kept, only the last ${shown} characters are shown.` : SANDBOX_CUT;
+  return shown ? `Only the last ${shown} characters are shown: whatever the tool printed before that was cut off.` : null;
 }
 
 /** Why a check cannot be made yet, or null. The server checks all of this again: this says why before anyone clicks. */

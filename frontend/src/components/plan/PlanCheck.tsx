@@ -10,9 +10,9 @@ import type { TaskCheck, TaskCheckOffer, TaskCheckPreview, TaskRun } from "@/lib
 import { useTaskCheck } from "@/lib/useTaskCheck";
 import { Alert, Badge, Button, Spinner } from "../ui";
 
-/** The sentence that says the start of a tool's output was cut off, or nothing at all (a project's own text is never taken for a cut: see `outputCutNote`). */
-function CutNote({ output, limit }: { output: string; limit: number | undefined }) {
-  const note = outputCutNote(output, limit);
+/** The sentence that says a tool's output was cut, by the sandbox (the server marks it) or for the page, or nothing at all (a project's own text is never taken for a cut: see `outputCutNote`). */
+function CutNote({ output, limit, sandboxCut }: { output: string; limit: number | undefined; sandboxCut: boolean | undefined }) {
+  const note = outputCutNote(output, limit, sandboxCut);
   return note ? <p className="mt-1 text-xs text-muted">{note}</p> : null;
 }
 
@@ -352,7 +352,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
                     {item.output && (
                       <details>
                         <summary className="cursor-pointer text-muted">What the tool printed</summary>
-                        <CutNote output={item.output} limit={preview?.limits.output_chars} />
+                        <CutNote output={item.output} limit={preview?.limits.output_chars} sandboxCut={item.output_cut} />
                         <pre className="mt-1 max-h-72 overflow-auto rounded-md bg-surface-2 p-2 text-xs break-words whitespace-pre-wrap">{item.output}</pre>
                       </details>
                     )}

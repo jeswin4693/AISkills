@@ -1804,6 +1804,8 @@ export interface TaskCheckItem {
   detail: string;
   /** The project's own text (a tool's complaint, a test's failure), cleaned and clipped. Shown as plain text only. */
   output: string;
+  /** True when the sandbox itself kept only the START of what the tool printed, so the end of it (where a runner lists its failures) is missing from `output` (slice BD). Absent in a report saved before that slice: unknown, so nothing is claimed. */
+  output_cut?: boolean;
 }
 
 export interface TaskCheckSuiteRun {

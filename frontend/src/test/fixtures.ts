@@ -1,4 +1,4 @@
-import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview } from "@/lib/types";
+import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckItem, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview } from "@/lib/types";
 
 // Sample data for the component tests (slice BB task 5). The shapes are the ones the logic tests already build for themselves (`plan.test.ts`, `taskRun.test.ts`, `applyChange.test.ts`);
 // they are copied here so a component test can ask for "a plan" and change only the one thing it is about. Each function takes the fields to change.
@@ -34,13 +34,13 @@ export function sampleCheckPreview(over: Partial<TaskCheckPreview> = {}): TaskCh
   };
 }
 
-/** A check that has ended, with one check in its list whose printed output is `output`. */
-export function sampleCheck(output = "", over: Partial<TaskCheck> = {}): TaskCheck {
+/** A check that has ended, with one check in its list whose printed output is `output`. `item` changes fields of that one check (for example `output_cut`, which a report saved before slice BD lacks). */
+export function sampleCheck(output = "", over: Partial<TaskCheck> = {}, item: Partial<TaskCheckItem> = {}): TaskCheck {
   return {
     id: "c".repeat(32), run_id: "r", status: "done", outcome: "syntax_errors", headline: "A file does not compile.", tests_choice: "none", request: { folder: "", install: false },
     created_at: "2026-12-02T10:00:00", updated_at: "2026-12-02T10:00:05", error: "",
     result: {
-      outcome: "syntax_errors", checks: [{ id: "compile", title: "Each changed file compiles", status: "failed", detail: "src/util.py does not compile.", output }],
+      outcome: "syntax_errors", checks: [{ id: "compile", title: "Each changed file compiles", status: "failed", detail: "src/util.py does not compile.", output, ...item }],
       tests: { command: null, before: null, after: null, newly_failing: [], compared_by: "" }, copy: { files: 12, bytes: 2048, skipped: {} }, did_not_run: [],
     },
     ...over,

@@ -31,6 +31,7 @@ const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "skillforge-e2e-"));
 const installRoot = path.join(scratch, "project", ".claude", "skills");
 const modelFlag = path.join(scratch, "model-ready"); // the fake model counts as "not set up" until this file exists
 const regressFlag = path.join(scratch, "check-regress"); // while this file exists, the scripted sandbox fails one test of a project that holds a run's change (mock_server.py, ScriptedChecks)
+const cutFlag = path.join(scratch, "check-cut"); // while this file exists too, the scripted sandbox says it CUT that failing run: it printed more than the sandbox keeps (slice BD)
 const installLog = path.join(scratch, "install-log"); // the scripted sandbox adds a line here for every INSTALL container a check starts, so the test can count them (slice AV)
 const installOfflineFlag = path.join(scratch, "install-offline"); // while this file exists, the scripted install container cannot reach the package registry
 const loopModeFile = path.join(scratch, "loop-mode"); // "fix" or "thrash": what a run that may check its own change does (mock_server.py, check_loop_action; slice AW)
@@ -135,7 +136,7 @@ try {
   api = start(python, [path.join(here, "mock_server.py")], {
     cwd: backend,
     env: {
-      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag, E2E_LOOP_MODE_FILE: loopModeFile,
+      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_CHECK_CUT_FLAG: cutFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag, E2E_LOOP_MODE_FILE: loopModeFile,
       E2E_API_PORT: API_PORT, SKILLFORGE_UI_ORIGINS: UI, // the API only accepts changes from origins it was told about
     },
   });
@@ -1748,6 +1749,36 @@ try {
     await shot(page, "35l-plan-check-refused-phone");
     await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  });
+  // Slice BD (finishes the half-fixed output note of slice BB task 5): the sandbox itself keeps only the START of what a command printed. The scripted sandbox says it cut the failing run (the server
+  // code that turns that into the item's `output_cut` and the page's sentence are the real ones), and the page must say the END of the output is missing, not that "the last 4,000 characters" are shown.
+  await step("a run the sandbox cut says so next to the tool's output: the end is missing, the project's markup is still only characters, and a run it did not cut says nothing of it", async () => {
+    await checkBox().getByRole("radio", { name: /^Python unittest/ }).check(); // the project itself, where the scripted run fails after the change
+    try {
+      fs.writeFileSync(regressFlag, "on");
+      fs.writeFileSync(cutFlag, "on");
+      await checkButton().click();
+      await checkBox().getByText(/The output was longer than the 200,000 bytes kept, so its end, where failures are listed, was cut\./).waitFor({ timeout: 30000 });
+      await checkBox().getByText("What the tool printed").click();
+      const sandboxWords = "The sandbox keeps only the first part of what a tool prints, and this tool printed more, so the last part of its output is missing here.";
+      await checkBox().getByText(sandboxWords, { exact: true }).waitFor();
+      assert.equal(await checkBox().getByText(/^Only the last [\d,]+ characters are shown/).count(), 0, "the earlier sentence is not said for a run the sandbox cut: it would call the end of the kept part the end");
+      const printed = checkBox().locator("pre");
+      assert.ok((await printed.innerText()).includes("AssertionError: <img src=x onerror=window.__pwned=1>"), "the output is still shown, as characters");
+      assert.equal(await printed.locator("img").count(), 0, "and never as markup");
+      await shot(page, "35g2-plan-check-sandbox-cut");
+      fs.rmSync(cutFlag); // the same failure again, this time from a run the sandbox did not cut
+      await checkButton().click();
+      await checkBox().getByText(/^1 test fail after the change that did not fail before it: /).waitFor({ timeout: 30000 }); // its failure is named now: the output was whole, so the names could be trusted
+      assert.equal(await checkBox().getByText(/The output was longer than the 200,000 bytes kept/).count(), 0, "and the check of a run that was not cut does not say it was");
+      assert.equal(await checkBox().getByText(sandboxWords, { exact: true }).count(), 0, "a run the sandbox did not cut says nothing of a cut");
+      fs.rmSync(regressFlag);
+      assert.equal(await page.evaluate(() => window.__pwned), undefined, "a script in a project's own output must never run");
+      assert.deepEqual(copiesLeft(), [], "the throwaway copy is gone");
+    } finally {
+      fs.rmSync(cutFlag, { force: true }); // the flags go whatever happened above: a failing step must not leave a cut, failing sandbox to the steps after it
+      fs.rmSync(regressFlag, { force: true });
+    }
   });
   await step("the check section follows the run: one that proposed nothing has none, one that proposed an edit offers it", async () => {
     const runs = runBox().getByRole("list", { name: "Runs of this plan" });

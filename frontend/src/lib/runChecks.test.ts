@@ -6,7 +6,7 @@ import { startBody, stepLine } from "./taskRun";
 import type { TaskCheckInstall, TaskCheckOffer, TaskRunCheckOptions, TaskRunCheckRecord, TaskRunStep } from "./types";
 
 const install = (over: Partial<TaskCheckInstall> = {}): TaskCheckInstall => ({
-  kind: "python", files: ["requirements.txt"], packages: 3, install_scripts: 0, floating: false, refused: [], cached: null, needs_network: true, ...over,
+  kind: "python", files: ["requirements.txt"], packages: 3, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, ...over,
 });
 const offer = (over: Partial<TaskCheckOffer> = {}): TaskCheckOffer => ({ id: "python-unittest", folder: "", label: "Python unittest", install: install(), ...over });
 

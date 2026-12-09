@@ -153,7 +153,10 @@ export function installSentence(install: TaskCheckInstall): string {
     ? ` A saved copy from ${savedDay(install.cached.installed_at)} is used, so nothing is sent.`
     : " Nothing is saved yet, so installing takes a few minutes and uses the network.";
   const floating = install.floating ? " The list does not fix every version, so a saved copy is replaced after 7 days." : "";
-  return `${listed}, ${how}.${scripts}${where}${floating}`;
+  // A pyproject.toml lists the project's packages, but the project itself (its own code, which a src/ layout needs on the path) is never installed: that would run its build code.
+  const itself = install.files.some((file) => /(^|\/)pyproject\.toml$/.test(file)) ? " The project itself is not installed, only the packages it lists." : "";
+  const leftOut = install.not_read.length > 0 ? ` Left out of the install: ${install.not_read.join(", ")}.` : "";
+  return `${listed}, ${how}.${scripts}${where}${floating}${itself}${leftOut}`;
 }
 
 /** What the page says while a check works: an install comes first and can take minutes, which a plain check never does. */

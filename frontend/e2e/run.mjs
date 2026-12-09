@@ -1158,7 +1158,7 @@ try {
     await checkBox().getByText("What a check does not do").click();
     await checkBox().getByRole("list", { name: "What a check does not do" }).getByText(/^Packages that need compiling or another setup step/).waitFor();
     await pkgBox().getByText(/^The project's packages cannot be installed \(the reasons are below\)/).waitFor(); // the project root has no requirements list
-    await pkgBox().getByRole("list", { name: "Why these packages cannot be installed" }).getByText("There is no requirements*.txt file in the chosen folder.").waitFor();
+    await pkgBox().getByRole("list", { name: "Why these packages cannot be installed" }).getByText("There is no requirements*.txt file or pyproject.toml in the chosen folder.").waitFor();
     assert.ok(await installTick().isDisabled(), "a list that cannot be installed cannot be asked for");
     assert.ok(!(await installTick().isChecked()), "and the box is cleared");
     assert.ok(!(await page.locator("main").innerText()).includes(scratch), "a check must not show the folder's path");

@@ -8,7 +8,7 @@ import type { TaskCheck, TaskCheckInstall, TaskCheckOffer, TaskCheckOutcome, Tas
 const OUTCOMES: TaskCheckOutcome[] = ["stale", "patch_fails", "syntax_errors", "tests_regressed", "nothing_found", "not_run"];
 
 function install(over: Partial<TaskCheckInstall> = {}): TaskCheckInstall {
-  return { kind: "python", files: ["requirements.txt"], packages: 12, install_scripts: 0, floating: false, refused: [], cached: null, needs_network: true, ...over };
+  return { kind: "python", files: ["requirements.txt"], packages: 12, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, ...over };
 }
 
 function offer(over: Partial<TaskCheckOffer> = {}): TaskCheckOffer {
@@ -212,6 +212,20 @@ describe("what an install would do, in words", () => {
     expect(installSentence(install({ floating: false }))).not.toMatch(/7 days/);
   });
 
+  it("says what a pyproject.toml lists that is left out of the install, and says nothing of it when nothing is (slice BC)", () => {
+    expect(installSentence(install({ files: ["pyproject.toml"], not_read: ["docs", "lint", "and 2 more"] }))).toContain(" Left out of the install: docs, lint, and 2 more.");
+    expect(installSentence(install({ files: ["pyproject.toml"], not_read: ["[tool.poetry]"] }))).toContain(" Left out of the install: [tool.poetry].");
+    expect(installSentence(install({ files: ["pyproject.toml"], not_read: [] }))).not.toMatch(/left out/i);
+    expect(installSentence(install({ refused: ["x"], packages: 0, not_read: ["docs"] }))).not.toMatch(/left out/i); // a refused list says it is refused and nothing else
+  });
+
+  it("says the project itself is not installed when the packages came from a pyproject.toml, and not otherwise", () => {
+    expect(installSentence(install({ files: ["pyproject.toml"] }))).toContain(" The project itself is not installed, only the packages it lists.");
+    expect(installSentence(install({ files: ["backend/pyproject.toml", "backend/requirements-dev.txt"] }))).toMatch(/project itself is not installed/i);
+    expect(installSentence(install({ files: ["requirements.txt"] }))).not.toMatch(/project itself/i);
+    expect(installSentence(install({ kind: "node", files: ["package.json", "package-lock.json"], packages: 3 }))).not.toMatch(/project itself/i);
+  });
+
   it("says a refused list cannot be installed, and leaves the reasons to be shown one by one as plain text", () => {
     const s = installSentence(install({ refused: ["requirements.txt line 3: x"], packages: 0 }));
     expect(s).toMatch(/cannot be installed/i);
@@ -219,7 +233,10 @@ describe("what an install would do, in words", () => {
   });
 
   it("never calls an install safe, trusted or verified", () => {
-    const all = [install(), install({ kind: "node", install_scripts: 2 }), install({ floating: true }), install({ refused: ["a"] }), install({ cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } })];
+    const all = [
+      install(), install({ kind: "node", install_scripts: 2 }), install({ floating: true }), install({ refused: ["a"] }), install({ cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }),
+      install({ files: ["pyproject.toml"], not_read: ["docs", "and 3 more"] }),
+    ];
     for (const i of all) expect(installSentence(i)).not.toMatch(/\b(safe|secure|trusted|verified|harmless)\b/i);
   });
 });

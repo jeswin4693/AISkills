@@ -1748,6 +1748,8 @@ export interface TaskCheckInstall {
   floating: boolean;
   /** Why the list cannot be installed (fixed words, line numbers and strict names only), or empty. Shown as plain text. */
   refused: string[];
+  /** What a pyproject.toml lists that is NOT installed (slice BC): group names the reader checked as plain names, at most ten and then "and N more", or a fixed label of ours. Empty for a list that was refused. */
+  not_read: string[];
   /** The saved copy that already holds this list, or null. Where it is kept is never said. */
   cached: { installed_at: string; floating: boolean } | null;
   /** True when starting would send the packages' names and versions to the public registry: no refusal and no saved copy. */
@@ -1820,7 +1822,7 @@ export interface TaskCheckResult {
     /** The folder the tests started in, when it was not the project itself or packages were installed (absent in a report made before slice AV). */
     folder?: string;
     /** What was installed for the tests, when an install was asked for and ran (absent otherwise). */
-    packages?: { kind: "python" | "node"; packages: number; floating: boolean; install_scripts: number; files: string[]; from_cache: boolean };
+    packages?: { kind: "python" | "node"; packages: number; floating: boolean; install_scripts: number; files: string[]; from_cache: boolean; not_read?: string[] };
   };
   copy: { files: number; bytes: number; skipped: Record<string, number> };
   did_not_run: string[];

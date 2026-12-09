@@ -7,12 +7,14 @@ import { api } from "@/lib/api";
 import { buildPlanRequest, EMPTY_FORM, formProblem, KINDS, MAX_BUDGET, sentSummary, taskProblem, type PlanForm } from "@/lib/plan";
 import { replanRequest } from "@/lib/planSession";
 import { loadRemembered } from "@/lib/repository";
+import { hasChain } from "@/lib/taskTrace";
 import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { KeptPlans } from "./KeptPlans";
 import { PlanAnswers } from "./PlanAnswers";
 import { PlanRun } from "./PlanRun";
 import { PlanSuite } from "./PlanSuite";
+import { PlanTrace } from "./PlanTrace";
 import { PlanView } from "./PlanView";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
@@ -316,6 +318,9 @@ export function PlanPage() {
                 <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} modelMissing={provider.data?.configured === false} />
                 {view.status === "approved" && view.approval && <PlanSuite key={`${view.id}:${view.approval.fingerprint}`} planId={view.id} />}
                 {view.status === "approved" && view.approval && <PlanRun key={`run:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} />}
+                {view.status === "approved" && view.approval && (
+                  <PlanTrace key={`trace:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} chain={hasChain(view.plan.phases)} />
+                )}
               </Card>
             </>
           )}

@@ -977,6 +977,88 @@ try {
     assert.ok(overflow <= 1, `the suite with the hook makes the page scroll sideways by ${overflow}px`);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+  // Slice BF: the four files an agent writes for this plan (requirements, design, tasks, test results) are checked by the SAME checker as the command `skillforge trace`, through the real route. No model is
+  // involved. The plan is tier 2, so its suite has a requirements phase. The files and the test they name are written into the project folder here and taken away again in `finally`, so the steps that
+  // follow read the folder as it was.
+  const traceBox = () => page.getByRole("region", { name: "The task files" });
+  const traceHeadline = () => traceBox().getByTestId("trace-headline");
+  const traceFolderBox = () => traceBox().getByLabel("Project folder that holds the task files");
+  const traceCheck = () => traceBox().getByRole("button", { name: "Check the task files" });
+  const traceRows = () => traceBox().getByRole("list", { name: "Requirements" }).locator(":scope > li");
+  const taskName = (await suiteBox().getByText(/^task-[0-9a-f]{8}\./).innerText()).slice(0, 13); // the task folder is named after the plan's fingerprint, as the suite is
+  const taskFolder = path.join(mapDir, ".skillforge", "tasks", taskName);
+  const traceTests = path.join(mapDir, "tests", "test_trace_check.py");
+  const hadTestsFolder = fs.existsSync(path.join(mapDir, "tests"));
+  const CHAIN = {
+    "01-requirements.md": "# Requirements\n\n## R1: Routes answer\nR1.1: The routes file answers every route.\n\n## R2: Nothing else changes\nR2.1: No other file changes.\n",
+    "02-design.md": "# Design\n\n## Approach\nThe smallest change.\n\n## Changes per requirement\n### R1\n- `api/routes.py`: answer the route.\n### R2\n- `api/routes.py`: nothing else changes.\n\n## Rejected options\n- A new module: more code than the change needs.\n\n## Risks\n- None found.\n",
+    "03-tasks.md": "# Tasks\n\n## T1: answer the route\nRequirement: R1\nFile: api/routes.py\nTest: tests/test_trace_check.py::test_route_answers\n\n## T2: nothing else changes\nRequirement: R2\nFile: api/routes.py\nTest: tests/test_trace_check.py::test_nothing_else_changes\n",
+    "test-results.md": "# Test results\n\n## Command\npytest tests/test_trace_check.py\n\n## Result\ntests/test_trace_check.py::test_route_answers: passed\ntests/test_trace_check.py::test_nothing_else_changes: passed\n\n## Not run\nnone\n",
+  };
+  const putChain = (files = CHAIN) => {
+    fs.mkdirSync(taskFolder, { recursive: true });
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(taskFolder, name), text);
+  };
+  try {
+    fs.mkdirSync(path.dirname(traceTests), { recursive: true });
+    fs.writeFileSync(traceTests, "def test_route_answers():\n    pass\n\n\ndef test_nothing_else_changes():\n    pass\n");
+    await step("the task-file check: it says what it reads and that no model is asked, and before an agent has written anything there is nothing to trace and nothing is created", async () => {
+      await traceBox().getByRole("heading", { name: "12. Do the task files line up?" }).waitFor();
+      assert.equal(await traceFolderBox().inputValue(), mapDir, "the folder the plan was made from is offered");
+      await traceBox().getByText("Reads only: no model is asked, nothing is sent anywhere, and nothing is written, run or changed.").waitFor();
+      await traceCheck().click();
+      await traceHeadline().waitFor();
+      assert.equal(await traceHeadline().innerText(), "There is nothing to trace yet: the task files have not been written.");
+      assert.equal(await traceRows().count(), 0, "no task files means no requirements to list");
+      await traceBox().getByText(/^Not checked: that a design meets its requirement/).waitFor(); // the checker's own sentence is always there
+      assert.equal(fs.existsSync(path.join(mapDir, ".skillforge")), false, "looking must never create the task folder");
+    });
+    await step("with the four files written as the guides teach them the chain is complete: each requirement is listed, the headline claims only that references line up, and no path is shown", async () => {
+      putChain();
+      await traceCheck().click();
+      await traceHeadline().filter({ hasText: /^The chain is complete/ }).waitFor();
+      assert.equal(await traceRows().count(), 2);
+      await traceBox().getByText("Tests reported: passed 2, failed 0, not run 0, no result 0.").waitFor();
+      assert.ok(!/\b(safe|correct|right|works?|tested|verified|done|proven)\b/i.test(await traceHeadline().innerText()), "the headline never claims the work is right");
+      const text = await traceBox().innerText();
+      assert.ok(text.includes(`.skillforge/tasks/${taskName}/`) && text.includes(path.basename(mapDir)), "it says where it read and which project, by name");
+      assert.ok(!text.includes(scratch), "the page must not show the folder's path");
+      await shot(page, "34za-plan-trace-complete");
+    });
+    await step("a task with no test is a gap: its requirement is put first and the headline counts it", async () => {
+      putChain({ "03-tasks.md": CHAIN["03-tasks.md"].replace("Test: tests/test_trace_check.py::test_nothing_else_changes\n", "") });
+      await traceCheck().click();
+      await traceHeadline().filter({ hasText: "The chain has gaps: 1 of 2 requirements has a gap." }).waitFor();
+      const first = await traceRows().first().innerText();
+      assert.ok(first.includes("R2") && first.includes("Gap"), "the requirement with a gap comes first");
+      assert.ok((await traceRows().nth(1).innerText()).includes("Traced"));
+      await shot(page, "34zb-plan-trace-gap");
+    });
+    await step("a folder typed after a check is said to differ from the one checked, and a folder the server refuses is explained in its own words with no result left from before", async () => {
+      await traceFolderBox().fill(path.join(scratch, "elsewhere"));
+      await traceBox().getByText("The result below is for the folder you checked before. Check again to see this one.").waitFor();
+      await traceFolderBox().fill("relative/folder");
+      await traceCheck().click();
+      const alert = traceBox().getByRole("alert");
+      await alert.getByText("The task files could not be checked").waitFor();
+      await alert.getByText(/absolute path/).waitFor();
+      assert.equal(await traceHeadline().count(), 0, "a refusal shows no result from before");
+      await traceFolderBox().fill(mapDir);
+    });
+    await step("the task-file check never makes the page scroll sideways at phone width", async () => {
+      await traceCheck().click();
+      await traceHeadline().waitFor();
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, `the task-file check makes the page scroll sideways by ${overflow}px`);
+      await page.setViewportSize({ width: 1280, height: 900 });
+    });
+  } finally {
+    fs.rmSync(path.join(mapDir, ".skillforge"), { recursive: true, force: true });
+    fs.rmSync(traceTests, { force: true });
+    if (!hadTestsFolder) fs.rmSync(path.join(mapDir, "tests"), { recursive: true, force: true });
+  }
   // Slice AS (Task Conductor step C5, first part): the approved plan can be RUN, read-only. The fake model (mock_server.py, conduct_action) reads api/routes.py, proposes an edit to it whose text
   // holds markup, asks one question, tries a file the plan does not allow, and finishes. The folder must be exactly as it was at the end.
   const runBox = () => page.getByRole("region", { name: "Run the plan" });

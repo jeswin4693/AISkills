@@ -1051,6 +1051,51 @@ export interface SuiteView {
   guard: { title: string; summary: string } | null;
 }
 
+// ---- the requirement-to-test chain of an approved plan's task files (slice BF; the checker is slice AR's `trace_chain.py`, unchanged) ----
+
+/** `complete`: every reference lines up; `partial`: no gap in the checks that ran, but a check did not run (never shown as complete); `gaps`; `not_started`: no task files yet; `unreadable`: a file could not be read. */
+export type TraceOutcome = "complete" | "partial" | "gaps" | "not_started" | "unreadable";
+
+/** One test a task names: `found` is true when its file is inside the project and the name appears in it, false when not, null when it was not looked up. `status` is what a result line said, or "". */
+export interface TraceTest {
+  ref: string;
+  found: boolean | null;
+  status: string;
+}
+
+/** One requirement and what it points at. `problems` are the checker's own strict sentences. */
+export interface TraceRow {
+  id: string;
+  criteria: number;
+  design_files: string[];
+  tasks: string[];
+  traced: boolean;
+  problems: string[];
+  tests: TraceTest[];
+}
+
+export interface TaskTraceView {
+  /** The task folder's name (`task-` and eight hex digits) or the words "(task folder)": never a path. */
+  task: string;
+  outcome: TraceOutcome;
+  rows: TraceRow[];
+  /** Problems of the chain as a whole (a file missing, a result line that names no task). */
+  problems: string[];
+  counts: { passed: number; failed: number; "not run": number; unreported: number };
+  /** What did not run, in the checker's words. A check is passed only if it ran. */
+  notes: string[];
+  /** The checker's own sentence on what it never checks. Always shown. */
+  not_checked: string;
+  /** Tests a result line reported failed, not run or skipped. */
+  attention: { ref: string; status: string }[];
+  /** The suite the plan makes, whose name is the task folder's name. */
+  suite: string;
+  /** The project folder's NAME only, never its path. */
+  project: string;
+  /** Whether the plan's allowed-files list and the project as the repository were given to the checker. */
+  checked: { allowed_files: boolean; repository: boolean };
+}
+
 // ---- the guide: how a project works, read from its README and docs (every quote checked by code) ----
 
 /**

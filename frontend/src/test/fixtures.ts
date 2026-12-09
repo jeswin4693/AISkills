@@ -1,4 +1,4 @@
-import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckItem, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview } from "@/lib/types";
+import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckItem, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview, TaskTraceView, TraceRow } from "@/lib/types";
 
 // Sample data for the component tests (slice BB task 5). The shapes are the ones the logic tests already build for themselves (`plan.test.ts`, `taskRun.test.ts`, `applyChange.test.ts`);
 // they are copied here so a component test can ask for "a plan" and change only the one thing it is about. Each function takes the fields to change.
@@ -23,6 +23,19 @@ export function sampleRun(over: Partial<TaskRun> = {}): TaskRun {
     meters: { reading: { used: 10, budget: 100, percent: 10 }, model: { used: 500, cap: 1000, percent: 50, basis: "reported" }, change: { used: 12, cap: 150, percent: 8 } },
     pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, stopping: false, steps: [], proposals: [], answers: [], refusals: 0, not_run: [],
     limits: { max_steps: 30, max_refusals: 3, max_proposals: 20, warn_percent: 80 }, check_plan: null, checks: { made: 0, used: 0, max: 3, items: [] }, ...over,
+  };
+}
+
+/** One requirement of a chain check: traced, one design file, one task and one passing test, unless told otherwise. */
+export function sampleTraceRow(id = "R1", over: Partial<TraceRow> = {}): TraceRow {
+  return { id, criteria: 1, design_files: ["src/util.py"], tasks: ["T1"], traced: true, problems: [], tests: [{ ref: "tests/test_util.py::test_one", found: true, status: "passed" }], ...over };
+}
+
+/** A complete chain of two requirements, as the checker answers when every reference lines up. */
+export function sampleTrace(over: Partial<TaskTraceView> = {}): TaskTraceView {
+  return {
+    task: "task-0123abcd", outcome: "complete", rows: [sampleTraceRow("R1"), sampleTraceRow("R2")], problems: [], counts: { passed: 2, failed: 0, "not run": 0, unreported: 0 }, notes: [],
+    not_checked: "Not checked: that a design meets its requirement.", attention: [], suite: "task-0123abcd", project: "shop", checked: { allowed_files: true, repository: true }, ...over,
   };
 }
 

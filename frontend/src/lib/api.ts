@@ -1,6 +1,6 @@
 import type {
   AdminPeople, AuthStatus, BuildSession, BuildSummary, CallGraph, CasesView, FunctionSearch, DeleteReport, EraseReport, ScanPreview, ScanRun, ScanRunSummary, ScanStart, QualityReport, DiffResult, EvalPreview, EvalRun, EvalRunSummary, EvidenceDoc, FileText, Guide, Health, HookInfo, ImportResult, InstallRequest, InstallResult, KindInfo, PluginPreview, PluginRequest, PluginSaveResult, ProviderStatus,
-  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, SuiteView, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
+  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, SuiteView, TaskTraceView, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
@@ -194,6 +194,8 @@ export const api = {
     if (!res.ok) await json(res); // throws the server's own words
     return res.blob();
   },
+  /** Do the task files an agent wrote in the project line up (slice BF)? Reads only: no model, nothing sent, nothing written. A POST because a folder is not part of a URL. 400 is a refusal in words. */
+  traceTask: (id: string, folder: string) => post<TaskTraceView>(`/api/plans/${encodeURIComponent(id)}/trace`, { folder }),
   /** Make the plan again from the same request and the answers saved so far, as a NEW kept plan (the earlier one is not touched). Same options as making a plan, never a task. */
   replanPlan: (id: string, body: ReplanRequest) => post<PlanSessionView>(`/api/plans/${encodeURIComponent(id)}/replan`, body),
   deletePlan: async (id: string) => json<{ deleted: boolean }>(await send(`/api/plans/${encodeURIComponent(id)}`, { method: "DELETE" })),

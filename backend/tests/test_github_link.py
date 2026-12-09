@@ -37,10 +37,14 @@ TOP = "acme-shop-api-0123abc"
 
 
 def zip_of(files: dict[str, str | bytes], top: str = TOP) -> bytes:
+    """The same files always make the same bytes. `writestr` given only a name stamps each entry with the wall clock (2 seconds apart at best), so two downloads of "the same bytes" made
+    either side of a 2-second tick differed, and so did the folder named for their hash: a test that expects one folder failed once in a busy full run. The stamp is fixed here instead."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, body in files.items():
-            z.writestr(f"{top}/{name}", body)
+            info = zipfile.ZipInfo(f"{top}/{name}", date_time=(2020, 1, 1, 0, 0, 0))
+            info.external_attr = 0o600 << 16  # what `writestr` gives an entry it is only handed a name for
+            z.writestr(info, body, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 

@@ -58,9 +58,10 @@ def sandbox_state(runner: CheckRunner | None) -> dict[str, Any]:
 
 def install_view(plan: InstallPlan) -> dict[str, Any]:
     """What an install of this list would do, as the page reads it: what was read, how many packages, the reasons a list is refused (fixed words, line numbers and strict tokens only), the
-    date of the saved copy (never where it is kept) and whether starting would use the network."""
+    date of the saved copy (never where it is kept), whether starting would use the network and what a pyproject.toml lists that is not installed (`not_read`: names the reader checked, or fixed labels)."""
     return {
         "kind": plan.kind, "files": list(plan.files), "packages": plan.packages, "install_scripts": plan.install_scripts, "floating": plan.floating, "refused": list(plan.refused),
+        "not_read": list(plan.not_read),
         "cached": {"installed_at": plan.cached.installed_at, "floating": plan.cached.floating} if plan.cached is not None else None,
         "needs_network": not plan.refused and plan.cached is None,
     }

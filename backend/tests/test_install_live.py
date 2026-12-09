@@ -319,6 +319,26 @@ def test_a_pinned_pytest_project_whose_change_breaks_one_test_is_tests_regressed
 
 
 @network
+def test_a_project_with_only_a_pyproject_installs_its_packages_and_test_group_and_never_builds_itself(tmp_path, runner):
+    # Slice BC. The build backend named here does not exist: `pip install .` would fail on it, and a build would run its code. The check reads the lists and installs only those.
+    pyproject = (
+        '[build-system]\nrequires = ["setuptools"]\nbuild-backend = "no_such_backend.build"\n'
+        '[project]\nname = "demo"\nversion = "1.0"\ndependencies = ["six==1.17.0"]\n'
+        '[project.optional-dependencies]\ntest = ["pytest==8.3.4"]\ndocs = ["sphinx==7.0.0"]\n'
+    )
+    test = "import six\n\n\ndef test_six():\n    assert six.__version__ == '1.17.0'\n"
+    root = project(tmp_path, {"pyproject.toml": pyproject, "app.py": "x = 1\n", "test_app.py": test})
+    installer = PackageInstaller(InstallCache(tmp_path / "installs"), runner)
+    report = run_checks(root, propose(root, {"app.py": "x = 2\n"}), "python-pytest", runner, tmp_path / "work" / "copy", installer=installer)
+    packages = by_id(report)["packages"]
+    if packages.status != "passed" and "is not on this machine yet" in packages.detail:
+        pytest.skip(packages.detail)
+    assert packages.status == "passed" and packages.detail.startswith("Installed 2 packages from pyproject.toml"), packages
+    assert packages.detail.endswith("Left out of the install: docs."), packages  # sphinx was never asked for
+    assert by_id(report)["tests"].status == "passed" and report.outcome == "nothing_found", report.as_dict()
+
+
+@network
 def test_a_real_lockfile_goes_through_npm_ci_and_node_test(tmp_path, runner):
     package_json = '{"name": "fixture", "version": "1.0.0", "dependencies": {"is-number": "7.0.0"}}\n'
     inputs, out = tmp_path / "lock-in", tmp_path / "lock-out"

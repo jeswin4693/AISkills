@@ -432,6 +432,74 @@ def test_plan_reports_refusals_and_node_install_scripts(tmp_path: Path):
     node = installer.plan("node", node_project(tmp_path / "n", scripts=3), "")
     assert node.refused == () and node.install_scripts == 3 and node.floating is False and node.files == ("package.json", "package-lock.json") and node.packages == 3
     assert runner.calls == []
+    assert refused.not_read == () and node.not_read == ()  # a refused list and a Node list have no groups to say were left out
+
+
+# ---- slice BC: a project that lists its packages in pyproject.toml -----------------------------------------------------------------------------
+
+PYPROJECT = (
+    '[project]\nname = "demo"\nversion = "1"\ndependencies = ["flask==3.0.0"]\n'
+    '[project.optional-dependencies]\ntest = ["pytest==9.2.0"]\ndocs = ["sphinx==7.0.0"]\n'
+    '[build-system]\nrequires = ["setuptools", "evil-build-backend"]\nbuild-backend = "evil.backend"\n'  # the build code a `pip install .` would run: never read, never run
+)
+
+
+def pyproject_project(tmp_path: Path, text: str = PYPROJECT, folder: str = "") -> Path:
+    root = tmp_path / "proj"
+    target = root / folder if folder else root
+    target.mkdir(parents=True, exist_ok=True)
+    (target / "pyproject.toml").write_text(text, encoding="utf-8")
+    return root
+
+
+def test_plan_of_a_pyproject_project_says_what_was_read_and_what_was_not(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path)
+    plan = installer.plan("python", pyproject_project(tmp_path), "")
+    assert (plan.files, plan.packages, plan.has_pytest, plan.not_read, plan.refused, plan.floating) == (("pyproject.toml",), 2, True, ("docs",), (), False)
+    assert runner.calls == []  # a plan uses no container
+
+
+def test_installing_from_a_pyproject_stages_only_the_list_written_again(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path)
+    result = installer.install("python", pyproject_project(tmp_path), "")
+    assert result.status == "passed", result.detail
+    call = runner.calls[0]
+    assert call.argv == ("sh", "-c", PY_INSTALL_SCRIPT)  # the same fixed command as for a requirements file: nothing of the project is in it
+    assert call.inputs == {"requirements.txt": b"flask==3.0.0\npytest==9.2.0\n"}  # not one byte of pyproject.toml: no build backend, no sphinx, no table
+    assert result.info["files"] == ["pyproject.toml"] and result.info["not_read"] == ["docs"] and result.info["packages"] == 2
+
+
+def test_the_result_says_what_was_left_out_both_when_it_installed_and_when_it_used_a_saved_copy(tmp_path: Path):
+    installer, _, _ = maker(tmp_path)
+    first = installer.install("python", pyproject_project(tmp_path), "")
+    assert first.detail == "Installed 2 packages from pyproject.toml, wheels only, so no setup code ran. Left out of the install: docs."
+    saved = installer.install("python", pyproject_project(tmp_path), "")
+    assert saved.info["from_cache"] is True and saved.detail.endswith(" Left out of the install: docs.")
+    plain = installer.install("python", python_project(tmp_path / "c", "flask==3.0.0\n"), "")
+    assert "Left out" not in plain.detail  # nothing was left out, so nothing is said
+
+
+def test_a_pyproject_and_a_requirements_file_with_the_same_packages_share_one_saved_copy(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path)
+    installer.install("python", python_project(tmp_path), "")  # requirements.txt: flask==3.0.0 and pytest==9.2.0
+    again = installer.install("python", pyproject_project(tmp_path / "b"), "")
+    assert again.status == "passed" and again.info["from_cache"] is True and len(runner.calls) == 1  # the key is made from the list, not from the file it was read from
+
+
+def test_a_pyproject_the_reader_refuses_is_could_not_run_and_the_container_is_not_started(tmp_path: Path):
+    installer, runner, cache = maker(tmp_path)
+    root = pyproject_project(tmp_path, '[project]\nname = "x"\nversion = "1"\ndependencies = ["x @ https://evil.example/x.whl"]\n')
+    result = installer.install("python", root, "")
+    assert result.status == "could_not_run" and "These packages cannot be installed: pyproject.toml [project] dependencies entry 1" in result.detail
+    assert runner.calls == [] and nothing_left(tmp_path, cache) and "evil.example" not in result.detail
+    plan = installer.plan("python", root, "")
+    assert plan.refused and plan.files == () and plan.not_read == ()
+
+
+def test_a_pyproject_in_a_sub_folder_is_found_there(tmp_path: Path):
+    installer, _, _ = maker(tmp_path)
+    plan = installer.plan("python", pyproject_project(tmp_path, folder="backend"), "backend")
+    assert plan.files == ("backend/pyproject.toml",) and plan.packages == 2
 
 
 # ---- leftovers --------------------------------------------------------------------------------------------------------------------------------

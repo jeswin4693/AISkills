@@ -603,8 +603,8 @@ FOLDERS = {
 SAVED = Entry("k" * 32, Path("/never/shown/entry"), "2026-12-01T10:00:00+00:00", False, 1)
 
 
-def to_install(kind: str = "python", packages: int = 1, *, cached: Entry | None = None, pytest: bool = False, refused: tuple[str, ...] = ()) -> InstallPlan:
-    return InstallPlan(kind, () if refused else ("requirements.txt",), 0 if refused else packages, 0, False, refused, cached, has_pytest=pytest)
+def to_install(kind: str = "python", packages: int = 1, *, cached: Entry | None = None, pytest: bool = False, refused: tuple[str, ...] = (), not_read: tuple[str, ...] = ()) -> InstallPlan:
+    return InstallPlan(kind, () if refused else ("requirements.txt",), 0 if refused else packages, 0, False, refused, cached, has_pytest=pytest, not_read=not_read)
 
 
 class ScriptedInstaller:
@@ -619,7 +619,7 @@ class ScriptedInstaller:
 
     def plan(self, kind, root, folder):
         self.planned.append((kind, folder))
-        return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file in the chosen folder.",))
+        return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file or pyproject.toml in the chosen folder.",))
 
     def install(self, kind, root, folder="", *, allow_network=True):
         self.calls.append({"kind": kind, "folder": folder, "allow_network": allow_network, "root_is_the_persons_folder": Path(root).is_dir()})
@@ -649,15 +649,23 @@ def test_the_preview_offers_every_folder_and_says_what_an_install_would_do_witho
     assert [(t["folder"], t["id"]) for t in view["tests"]] == [("", "python-unittest"), ("backend", "python-pytest"), ("backend", "python-unittest"), ("svc", "python-unittest")]
     by = {(t["folder"], t["id"]): t for t in view["tests"]}
     assert by[("backend", "python-unittest")]["install"] == {
-        "kind": "python", "files": ["requirements.txt"], "packages": 1, "install_scripts": 0, "floating": False, "refused": [], "cached": None, "needs_network": True,
+        "kind": "python", "files": ["requirements.txt"], "packages": 1, "install_scripts": 0, "floating": False, "refused": [], "cached": None, "needs_network": True, "not_read": [],
     }
     assert by[("svc", "python-unittest")]["install"]["cached"] == {"installed_at": "2026-12-01T10:00:00+00:00", "floating": False}  # a saved entry: its date, never its place on disk
     assert by[("svc", "python-unittest")]["install"]["needs_network"] is False
     refused = by[("", "python-unittest")]["install"]
-    assert refused["refused"] == ["There is no requirements*.txt file in the chosen folder."] and refused["needs_network"] is False and refused["packages"] == 0
+    assert refused["refused"] == ["There is no requirements*.txt file or pyproject.toml in the chosen folder."] and refused["needs_network"] is False and refused["packages"] == 0
     assert by[("backend", "python-pytest")]["label"] == "Python pytest (python -m pytest)" and by[("backend", "python-unittest")]["label"].startswith("Python unittest")
     assert len(lab.brain.prompts) == asked and lab.runner.calls == [] and lab.installer.calls == []  # no model, no sandbox, no install: it only read
     assert not leaks(lab.root, view) and "never/shown" not in json.dumps(view) and str(lab.root) not in json.dumps(view)
+
+
+def test_the_preview_carries_what_a_pyproject_did_not_read(make, repo):
+    lab = packages_lab(make, repo, plans={("python", "backend"): to_install(not_read=("docs", "and 2 more"))})  # slice BC
+    view = lab.checks.preview(lab.rid)
+    by = {(t["folder"], t["id"]): t for t in view["tests"]}
+    assert by[("backend", "python-unittest")]["install"]["not_read"] == ["docs", "and 2 more"]
+    assert by[("", "python-unittest")]["install"]["not_read"] == []  # a list that was refused read nothing, so it has nothing to say it left out
 
 
 def test_pytest_is_offered_only_where_it_is_among_the_packages_and_the_others_say_why(make, repo):

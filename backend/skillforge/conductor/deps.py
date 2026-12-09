@@ -9,7 +9,8 @@ from the parsed JSON (so a duplicate key or an odd spelling that two parsers rea
 Refusals name a file and a line and use fixed words; the only project text they ever show is a token that already matched a strict pattern (a package name, an option's name), never a line, so a
 hostile file cannot put terminal escapes or a lookalike sentence on the page.
 
-Python: `read_python` reads every top-level `requirements*.txt` in the chosen folder (and the files they include with `-r`, inside the folder, at most three levels deep).
+Python: `read_python` reads every top-level `requirements*.txt` in the chosen folder (and the files they include with `-r`, inside the folder, at most three levels deep) and the standard
+`[project]` table of its `pyproject.toml` (slice BC: `dependencies` and the test-like groups, every string through the SAME requirement parser; nothing of the project is ever built or run).
 Node: `read_node` reads `package.json` and `package-lock.json` (lockfile version 2 or 3) and checks that every package is a registry package with an integrity hash.
 `edits_dependencies` names the files of a proposed change that would change what is installed.
 """
@@ -21,8 +22,8 @@ import math
 import os
 import re
 import stat
+import tomllib
 from dataclasses import dataclass
-from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 from urllib.parse import unquote
@@ -39,6 +40,13 @@ MAX_INCLUDE_DEPTH = 3  # `-r` inside `-r` inside `-r` inside a top-level file
 MAX_PACKAGES = 20_000  # packages in a lockfile
 MAX_JSON_DEPTH = 64  # nesting of containers in package.json or package-lock.json (real files stay under about 10)
 MAX_REASONS = 10  # reasons kept in a refusal; the rest are counted
+PYPROJECT = "pyproject.toml"  # the exact name; pip reads no other spelling
+WANTED_GROUPS = frozenset({"test", "tests", "testing", "dev"})  # the groups of a pyproject.toml that are installed besides `dependencies`, compared after the standard name normalisation
+MAX_NOT_READ = 10  # group names shown as "not read"; the rest are counted
+NOT_READ_TOOLS = ("hatch", "pdm", "poetry", "uv")  # tools whose own tables can hold lists of packages; said as `[tool.<name>]` when present, never read
+OWN_NAME = "the project itself (listed by its own name)"
+LEFT_OUT_UNREADABLE = f"{PYPROJECT} (could not be read)"  # said when a pyproject beside readable requirements files cannot be understood
+LEFT_OUT_NOT_MERGED = f"{PYPROJECT} (not merged with the requirements files)"  # ...or would make their list worse
 
 # ---- the refusal ------------------------------------------------------------------------------------------------------------------------------
 
@@ -113,13 +121,16 @@ _OPTION = re.compile(r"-{1,2}[A-Za-z][A-Za-z0-9-]{0,30}")
 @dataclass(frozen=True)
 class PythonDeps:
     """What the requirements files ask for, in one spelling: `text` is one requirement per line, sorted, names in their canonical form and no comments; `packages` counts the lines;
-    `floating` is true when any line is not fixed by an exact version or hashes (so what it installs changes over time); `has_pytest` when pytest is among the names; `files` the files read."""
+    `floating` is true when any line is not fixed by an exact version or hashes (so what it installs changes over time); `has_pytest` when pytest is among the names; `files` the files read;
+    `not_read` what a `pyproject.toml` lists that was NOT installed (the names of the groups it did not read, at most ten and then "and N more", and fixed labels for Poetry's tables and for groups
+    that build code makes), so the page cannot claim more than was done."""
 
     text: str
     packages: int
     floating: bool
     has_pytest: bool
     files: tuple[str, ...]
+    not_read: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -263,34 +274,206 @@ class _PythonReader:
         self.load(target, depth + 1, stack + (target,), f"{rel} line {number}")
 
 
+def _pyproject_entry(entry: Any, *, includes: bool) -> _Req:
+    """One string of a `pyproject.toml` list as a requirement, or a refusal in fixed words. It is a PEP 508 string, so unlike a line of a requirements file it has no options at all, and
+    unlike a line it is never cut at a `#`: what the person wrote is what is judged, and it must be ONE line (a string with a line break could otherwise become a second requirement or an option)."""
+    if includes and isinstance(entry, dict) and "include-group" in entry:
+        raise _Bad("a group that includes another group is not followed (list the packages in this group)")
+    if not isinstance(entry, str):
+        raise _Bad("this entry is not a string")
+    if len(entry) > MAX_LINE:
+        raise _Bad(f"the entry is longer than {MAX_LINE} characters")
+    if any(not (char.isprintable() or char == "\t") for char in entry):
+        raise _Bad("the entry holds a control or invisible character")
+    text = " ".join(entry.split())
+    if text.startswith("-") or " --" in text:
+        raise _Bad("an option is not allowed here (a requirement string has none)")
+    return _parse_requirement(text)
+
+
+class _PyprojectReader:
+    """One `pyproject.toml`: the requirements its `[project]` table and its wanted groups list, what it leaves out, and, if it cannot be used, why. It only REPORTS; `read_python` decides what to do
+    with the result, because a pyproject that cannot be used is an error only when it is the only package file. Nothing in the file is ever built or run: `[build-system]` and every tool table
+    are not looked at, and every string goes through the same parser as a line of a requirements file."""
+
+    def __init__(self, root: Path, rel: str) -> None:
+        self.root = root
+        self.rel = rel
+        self.entries: dict[str, _Req] = {}
+        self.problems: list[str] = []  # why the file cannot be used, in fixed words
+        self.not_read: set[str] = set()  # what it lists that is not installed: plain group names, or fixed labels of ours
+        self.unnamed = 0  # groups left out whose name is not a plain name: counted, never shown
+        self.no_list = ""  # why the file holds no list of packages at all (only tool settings); said only when it is the only package file
+        self.own = ""  # the project's own name in its canonical form ("" when it has none we can use)
+
+    def read(self) -> _PyprojectReader:
+        rel = self.rel
+        try:
+            data = _read(self.root, rel, REQ_FILE_MAX)
+        except Refused as exc:
+            self.problems.append(str(exc))
+            return self
+        try:
+            document = tomllib.loads(data.decode("utf-8"))  # not `utf-8-sig`: pip's own reader does not skip a byte-order mark, so neither do we
+        except UnicodeDecodeError:
+            self.problems.append(f"{rel} is not UTF-8 text.")
+        except tomllib.TOMLDecodeError as exc:
+            found = re.search(r"\(at line (\d+)", str(exc))  # the only part of the parser's message used: digits it counted itself
+            self.problems.append(f"{rel}: this is not valid TOML" + (f" (line {found.group(1)})" if found else "") + ".")
+        except RecursionError:  # a value nested thousands deep; the parser gives up and so do we
+            self.problems.append(f"{rel}: this is nested too deeply to be read.")
+        except ValueError:  # last: the two above are ValueErrors too. Python's own limit on converting a huge integer is raised as a plain one, not as a TOML error
+            self.problems.append(f"{rel}: this holds a number too large to read.")
+        else:
+            self._document(document)
+        return self
+
+    def _document(self, document: dict[str, Any]) -> None:
+        rel = self.rel
+        tool = document.get("tool")
+        if isinstance(tool, dict):
+            for name in NOT_READ_TOOLS:
+                if isinstance(tool.get(name), dict):
+                    self.not_read.add(f"[tool.{name}]")  # their own dependency tables are other formats: said, never read
+        project = document.get("project")
+        groups = document.get("dependency-groups")
+        if not isinstance(project, dict):
+            project = None
+        if project is None and groups is None:
+            self.no_list = (
+                f"{rel}: Poetry's own dependency tables ([tool.poetry]) are not read, only the standard [project] and [dependency-groups] tables."
+                if "[tool.poetry]" in self.not_read
+                else f"{rel}: it has no [project] table and no [dependency-groups] table, so there is no list of packages to read."
+            )
+            return
+        if project is not None:
+            dynamic = project.get("dynamic", [])
+            if not isinstance(dynamic, list) or not all(isinstance(item, str) for item in dynamic):
+                self.problems.append(f'{rel}: the "dynamic" entry is not a list of names.')
+                return
+            made_by_code = {_canonical_name(item) for item in dynamic}
+            if "dependencies" in made_by_code:
+                self.problems.append(f'{rel}: its dependencies are worked out by the project\'s build code ("dynamic"), which is never run here.')
+                return
+            name = project.get("name")
+            self.own = _canonical_name(name) if isinstance(name, str) else ""
+            self._list(f"{rel} [project] dependencies", project.get("dependencies", []), includes=False)
+            if "optional-dependencies" in made_by_code:
+                self.not_read.add("optional-dependencies (made by build code)")
+            else:
+                self._groups("[project.optional-dependencies]", project.get("optional-dependencies", {}), includes=False)
+        if groups is not None:
+            self._groups("[dependency-groups]", groups, includes=True)
+
+    def _groups(self, table_name: str, table: Any, *, includes: bool) -> None:
+        if not isinstance(table, dict):
+            self.problems.append(f"{self.rel} {table_name}: this must be a table of groups.")
+            return
+        for raw, value in table.items():
+            if _canonical_name(raw) in WANTED_GROUPS:
+                self._list(f"{self.rel} {table_name} {_canonical_name(raw)}", value, includes=includes)  # the group's own name is shown only in its canonical form
+            elif _NAME_ONLY.match(raw):
+                self.not_read.add(_canonical_name(raw))  # left out and not looked at: nothing in it can reach the container
+            else:
+                self.unnamed += 1
+
+    def _list(self, where: str, value: Any, *, includes: bool) -> None:
+        if not isinstance(value, list):
+            self.problems.append(f"{where}: this must be a list of requirement strings.")
+            return
+        for number, entry in enumerate(value, 1):
+            try:
+                requirement = _pyproject_entry(entry, includes=includes)
+            except _Bad as exc:
+                self.problems.append(f"{where} entry {number}: {exc}.")
+                continue
+            if self.own and requirement.name == self.own:
+                # The project asking for itself (`my-pkg[test]` in a group). The registry would answer with a PUBLISHED package of that name, and the tests could import it instead of the code in the folder.
+                self.not_read.add(OWN_NAME)
+                continue
+            self.entries[requirement.line] = requirement
+
+
+def _not_read_names(names: set[str], unnamed: int) -> tuple[str, ...]:
+    ordered = sorted(names)
+    more = max(len(ordered) - MAX_NOT_READ, 0) + unnamed
+    return tuple(ordered[:MAX_NOT_READ]) + ((f"and {more} more",) if more else ())
+
+
+def _pin_conflicts(entries: dict[str, _Req]) -> list[str]:
+    pins: dict[str, set[str]] = {}
+    for requirement in entries.values():
+        if requirement.exact and not requirement.marker:
+            pins.setdefault(requirement.name, set()).add(requirement.exact)
+    return [f"two different versions of {name} are pinned ({' and '.join(sorted(pins[name]))})" for name in sorted(pins) if len(pins[name]) > 1]
+
+
+def _left_out_beside(entries: dict[str, _Req], py: _PyprojectReader) -> str:
+    """Why a pyproject.toml that lies beside readable requirements files is NOT used, or "" when it is. Beside them it used to be ignored, so an install that worked must keep working: it is used only when
+    it can be understood and adding it cannot make the list worse (a pin that disagrees, more than the limit, a hash-pinned file that would get a package with no hash: pip checks every line of a file
+    for hashes as soon as one line has one)."""
+    if py.problems or _pin_conflicts(py.entries):  # two different pins inside the pyproject itself: it cannot be used even by itself
+        return LEFT_OUT_UNREADABLE
+    if not py.entries:
+        return ""
+    merged = {**entries, **py.entries}
+    if len(merged) > MAX_REQUIREMENTS >= len(entries) or any(item.hashed for item in entries.values()) or set(_pin_conflicts(merged)) - set(_pin_conflicts(entries)):
+        return LEFT_OUT_NOT_MERGED
+    return ""
+
+
 def read_python(root: Path, folder: str = "") -> PythonDeps:
-    """Every top-level `requirements*.txt` of `folder` (and what they include), merged into one canonical text; or a refusal that says what is wrong and where."""
+    """Every top-level `requirements*.txt` of `folder` (and what they include) and its `pyproject.toml`, merged into one canonical text; or a refusal that says what is wrong and where.
+
+    The two sources are not equal. The requirements files decide, as they always did: whatever is wrong with one is a refusal. A pyproject.toml is added only when it is clean and fits; beside
+    requirements files, one that cannot be used is left out and the page says so ("Left out of the install"), so a project that installed before this slice still does. Only when it is the
+    ONLY package file is what is wrong with it a refusal."""
     root = Path(root)
     base = _folder(root, folder)
+    names: list[str] = []
+    has_pyproject = False
     try:
-        listing = islice((entry.name for entry in os.scandir(check_inside(root, base)) if _REQ_FILE.match(entry.name)), MAX_REQ_FILES + 1)
-        names = sorted(listing)
+        for entry in os.scandir(check_inside(root, base)):
+            if entry.name == PYPROJECT:  # compared as stored: a file named `Pyproject.toml` is not the file pip reads
+                has_pyproject = True
+            elif _REQ_FILE.match(entry.name):
+                names.append(entry.name)
+                if len(names) > MAX_REQ_FILES:
+                    break
     except OSError:
-        names = []
-    if not names:
-        raise DepsRefused(["There is no requirements*.txt file in the chosen folder."])
+        names, has_pyproject = [], False
+    names.sort()
+    if not names and not has_pyproject:
+        raise DepsRefused([f"There is no requirements*.txt file or {PYPROJECT} in the chosen folder."])
     if len(names) > MAX_REQ_FILES:
         raise DepsRefused([f"There are more than {MAX_REQ_FILES} requirements files in the chosen folder."])
     reader = _PythonReader(root)
     for name in names:
         rel = f"{base}/{name}" if base else name
         reader.load(rel, 0, (rel,), "")
+    py = _PyprojectReader(root, f"{base}/{PYPROJECT}" if base else PYPROJECT).read() if has_pyproject else None
+    left_out: set[str] = set()
+    unnamed = 0
+    if py is not None:
+        why_not = "" if not names else _left_out_beside(reader.entries, py)  # with no requirements file the pyproject is the whole list, so its problems are the install's problems
+        if why_not:
+            left_out.add(why_not)
+        else:
+            if not names:
+                reader.problems.extend(py.problems)
+            reader.entries.update(py.entries)
+            left_out |= py.not_read
+            unnamed = py.unnamed
+            if py.entries:
+                reader.files.add(py.rel)  # listed as read only when it added something
     if len(reader.entries) > MAX_REQUIREMENTS:
         reader.problems.append(f"The files list more than {MAX_REQUIREMENTS:,} requirements.")
     elif not reader.entries and not reader.problems:
-        reader.problems.append("The requirements files list no packages.")
-    pins: dict[str, set[str]] = {}
-    for requirement in reader.entries.values():
-        if requirement.exact and not requirement.marker:
-            pins.setdefault(requirement.name, set()).add(requirement.exact)
-    for name in sorted(pins):
-        if len(pins[name]) > 1:
-            reader.problems.append(f"two different versions of {name} are pinned ({' and '.join(sorted(pins[name]))})")
+        if py is None:
+            reader.problems.append("The requirements files list no packages.")
+        else:
+            reader.problems.append(py.no_list if py.no_list and not names else "The package files list no packages.")  # tool settings only is an error only when it is all there is
+    reader.problems.extend(_pin_conflicts(reader.entries))
     if reader.problems:
         raise DepsRefused(reader.problems)
     entries = [reader.entries[line] for line in sorted(reader.entries)]
@@ -300,6 +483,7 @@ def read_python(root: Path, folder: str = "") -> PythonDeps:
         floating=any(not item.hashed and not item.exact for item in entries),
         has_pytest=any(item.name == "pytest" for item in entries),
         files=tuple(sorted(reader.files)),
+        not_read=_not_read_names(left_out, unnamed),
     )
 
 

@@ -76,10 +76,16 @@ def test_offers_lists_what_the_project_has_and_why_pytest_is_not_offered(root):
 
 
 def test_only_a_readable_list_with_no_saved_copy_would_use_the_network():
-    refused = cr.install_view(to_install(refused=("There is no requirements*.txt file in the chosen folder.",)))
+    refused = cr.install_view(to_install(refused=("There is no requirements*.txt file or pyproject.toml in the chosen folder.",)))
     assert refused["needs_network"] is False and refused["cached"] is None and refused["refused"]  # nothing can be installed from it, so nothing would be sent
     assert cr.install_view(to_install())["needs_network"] is True  # readable and not saved: package names would be sent
     assert cr.install_view(to_install(cached=SAVED))["needs_network"] is False  # saved: nothing is sent
+
+
+def test_the_install_view_says_what_a_pyproject_did_not_read():
+    assert cr.install_view(to_install(not_read=("docs", "and 2 more")))["not_read"] == ["docs", "and 2 more"]
+    assert cr.install_view(to_install())["not_read"] == []
+    assert cr.install_view(to_install(refused=("pyproject.toml: it has no [project] table, so there is no list of packages to read.",)))["not_read"] == []
 
 
 def test_the_sandbox_state_says_ready_not_ready_none_and_a_sandbox_that_cannot_be_asked():

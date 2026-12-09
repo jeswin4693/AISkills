@@ -98,6 +98,7 @@ class InstallPlan:
     refused: tuple[str, ...]
     cached: Entry | None
     has_pytest: bool = False  # `pytest` is among the Python packages listed (a list that was refused, and every Node list, says False): the test command `python-pytest` is offered only then
+    not_read: tuple[str, ...] = ()  # what a pyproject.toml lists that was NOT installed (group names, "and N more", fixed labels); a refused list and a Node list say ()
 
 
 @dataclass(frozen=True)
@@ -159,7 +160,8 @@ class PackageInstaller:
         floating = deps.floating if isinstance(deps, PythonDeps) else False
         scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
         cached = self.cache.find(self._key(kind, spec, deps), floating=floating)
-        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=isinstance(deps, PythonDeps) and deps.has_pytest)
+        python = isinstance(deps, PythonDeps)
+        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=python and deps.has_pytest, not_read=deps.not_read if python else ())
 
     # ---- installing -----------------------------------------------------------------------------------------------------------------------
 
@@ -174,7 +176,10 @@ class PackageInstaller:
             return _could_not_run(f"These packages cannot be installed: {exc}")
         floating = deps.floating if isinstance(deps, PythonDeps) else False
         scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
-        info: dict[str, Any] = {"kind": kind, "packages": deps.packages, "floating": floating, "install_scripts": scripts, "files": list(deps.files), "from_cache": False}
+        info: dict[str, Any] = {
+            "kind": kind, "packages": deps.packages, "floating": floating, "install_scripts": scripts, "files": list(deps.files), "from_cache": False,
+            "not_read": list(deps.not_read) if isinstance(deps, PythonDeps) else [],
+        }
         key = self._key(kind, spec, deps)
         try:
             entry = self.cache.find(key, floating=floating)
@@ -204,12 +209,13 @@ class PackageInstaller:
     @staticmethod
     def _said(deps: PythonDeps | NodeDeps, entry: Entry, from_cache: bool) -> str:
         files = ", ".join(deps.files)
+        left_out = f" Left out of the install: {', '.join(deps.not_read)}." if isinstance(deps, PythonDeps) and deps.not_read else ""  # said in the result too, not only in the preview
         if from_cache:
-            return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}."
+            return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}.{left_out}"
         if isinstance(deps, NodeDeps):
             skipped = f" {deps.install_scripts} of them have an install script, which was not run." if deps.install_scripts else ""
             return f"Installed {deps.packages} packages from {files} with npm ci --ignore-scripts, so no package's setup code ran.{skipped}"
-        return f"Installed {deps.packages} packages from {files}, wheels only, so no setup code ran."
+        return f"Installed {deps.packages} packages from {files}, wheels only, so no setup code ran.{left_out}"
 
     def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path) -> None:
         """Fill `out` (the cache's private folder, mounted writable as /out): stage the inputs and our copier, run the install container, check how it ended."""

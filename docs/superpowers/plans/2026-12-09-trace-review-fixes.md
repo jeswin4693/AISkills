@@ -54,7 +54,7 @@ Reviewed `a1767dd..32463c0`. Confirmed good: the order of the checks (hosted ref
 
 | Suite | Result |
 |---|---|
-| Backend, Windows, 6 workers | **6,460 passed / 1 failed / 26 skipped** (6,487 tests: 41 new, 6,446 before). The one failure is `test_github_link.py::test_simultaneous_requests_for_a_fresh_copy_share_one_download`, not touched by this work: it failed under load, **passed alone 3 of 3**, and passed on Linux in the same round. It starts six threads at once and expects two downloads in all; a thread that starts late, after the first download finished, may legitimately start a second, so the test depends on how fast threads start (the same class slice BE fixed for another test). **Not fixed here; a next item.** |
+| Backend, Windows, 6 workers | **6,460 passed / 1 failed / 26 skipped** (6,487 tests: 41 new, 6,446 before). The one failure is `test_github_link.py::test_simultaneous_requests_for_a_fresh_copy_share_one_download`, not touched by this work: it failed under load, **passed alone 3 of 3**, and passed on Linux in the same round. It starts six threads at once and expects two downloads in all; a thread that starts late, after the first download finished, may legitimately start a second, so the test depends on how fast threads start (the same class slice BE fixed for another test). **Not fixed in this round; made deterministic afterwards in [slice BG](2026-12-09-flaky-test-slice-bg.md).** |
 | Backend, Linux git 2.47.3 | **6,432 passed / 55 skipped / 0 failed** (6,394 / 52 before) |
 | Web | **870 passed** (859 before: 11 new) and a clean typecheck |
 | Browser, real Edge | **199 of 199** (no new step; the one that pinned the old "nothing to trace yet" sentence was updated). My first attempt failed to start at all because I had not set `SKILLFORGE_PYTHON` (the suite used a bare `python` with no backend); a mistake of mine, not a product problem. |
@@ -71,5 +71,5 @@ Things worth knowing about the method:
 - The window between the link check and the read (a file swapped for a link after the check): theoretical for a local, single-person tool, and the result is one found-or-not bit.
 - A 422 for a bad body before the hosted 403: harmless, the route is off when hosted.
 - The command `skillforge trace` prints no "run this from the project folder" hint: the person gives the task folder there, and the command already refuses a folder that is not there.
-- The second timing test of the GitHub link (above).
+- The second timing test of the GitHub link (above): done afterwards, slice BG.
 - A wording tweak in the suite's "copy these files" step (walk 2, second observation).

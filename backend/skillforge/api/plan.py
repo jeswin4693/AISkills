@@ -16,12 +16,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..builder.errors import BadRequest
 from ..builder.plans import plan_task
 from ..conductor.suite import Suite, SuiteError, build_suite, check_suite, describe, suite_zip
+from ..conductor.trace_view import TraceRefused, trace_project
 from .builds import get_builder
 from .scope import user_id
 
 HOSTED_OFF = (
     "The task plan is turned off in the hosted version: it can read a folder on the server, not on your computer, and it would use the server's model. "
     "Use the local app or the command line on your own computer."
+)
+TRACE_HOSTED_OFF = (
+    "Checking the task files is turned off in the hosted version: it reads a folder on the server, not on your computer. "
+    "Use the local app or the command line (`skillforge trace`) on your own computer."
 )
 
 
@@ -59,9 +64,17 @@ class ApproveBody(BaseModel):
     rev: int = Field(ge=0, le=1_000_000)  # the state the person was looking at: an approval is of what they saw
 
 
-def _off(request: Request) -> None:
+class TraceBody(BaseModel):
+    """The folder of the project the agent worked in, and nothing else: the task folder's name and the allowed files come from the approved plan, so a body that tries to give them is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    folder: str = Field(min_length=1, max_length=4096)
+
+
+def _off(request: Request, why: str = HOSTED_OFF) -> None:
     if request.app.state.hosted is not None:
-        raise HTTPException(403, HOSTED_OFF)
+        raise HTTPException(403, why)
 
 
 def plan_router() -> APIRouter:
@@ -146,6 +159,24 @@ def plans_router() -> APIRouter:
         if failed:
             raise BadRequest("The suite did not pass its checks, so it is not handed over: " + "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed))
         return Response(suite_zip(suite), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{suite.name}.zip"'})
+
+    @r.post("/plans/{pid}/trace")
+    async def trace(pid: str, body: TraceBody, request: Request) -> dict:
+        """Do the task files an agent wrote line up? (slice BF, docs/trace-page.md) For an approved plan and the folder of the project it was worked in: the checker of slice AR, given the
+        plan's allowed files and the project as the repository, and what it says, unchanged. 409 while the plan is not approved; 400 when its record changed, its tier has no requirements
+        phase, or the folder cannot be read (the words never carry the path). A POST because a path does not belong in a URL. Reads only: no model, nothing run, stored or written.
+        Off in the hosted version: it reads a folder on the server."""
+        _off(request, TRACE_HOSTED_OFF)
+        builder, user = get_builder(request.app), user_id(request)
+
+        def work() -> dict:
+            plan, markdown, approval = builder.plans.suite_source(pid, user=user)
+            try:
+                return trace_project(plan, markdown, approval, body.folder)
+            except TraceRefused as exc:
+                raise BadRequest(str(exc)) from exc
+
+        return await run_in_threadpool(work)
 
     @r.get("/plans")
     def list_plans(request: Request) -> list[dict]:

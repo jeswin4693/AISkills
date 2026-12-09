@@ -43,9 +43,21 @@ bundler) refuses to follow the links.
 
 ```powershell
 npm run typecheck      # TypeScript, no emit
-npm test               # unit tests (api client, diff reader, formatters), no browser, no server
+npm test               # unit tests (api client, diff reader, formatters, components, hooks), no browser, no server
 npm run e2e            # a real browser against the real API and the built UI (see below)
 ```
+
+**Two kinds of unit test, told apart by the file's ending** (`vitest.config.mts`, slice BB task 5):
+
+| File | Runs in | For |
+|---|---|---|
+| `something.test.ts` | plain Node, **no `document`** (a test says so) | a function: the rules in `src/lib` |
+| `something.test.tsx` | a simulated browser (jsdom) with Testing Library | a component or a React hook: draw it, click it, read what it says |
+
+A component test replaces only what the server would answer (`vi.spyOn(api, "…")`), draws the real component, and asks for what a
+person sees (`screen.getByRole("button", { name: … })`), never for a class name. Sample data is in `src/test/fixtures.ts`. jsdom has no
+layout, so a few browser functions are missing (a test that needs `scrollIntoView` gives itself one). A new `.test.tsx` file is picked up
+by its ending; nothing else has to be registered. These tests do not replace `npm run e2e`: jsdom is not a real browser.
 
 `npm run e2e` starts a real API (`e2e/mock_server.py`: real database, checklist and checks, but a **scripted fake model**,
 so it needs no key and no network) and the production build, drives **Microsoft Edge** with `playwright-core` (no browser

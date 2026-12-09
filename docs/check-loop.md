@@ -60,17 +60,17 @@ Section **8. Run it** has, before **Start**, a section **Let the model check its
   4. **After a `stale` check, proposing the same words on the moved file was refused as "nothing changed"**, because the digest ignored the file each proposal was built on. The digest now includes it.
 
   **10 more deliberate breaks, of those four fixes: 10 of 10 caught first time.**
-  The Minor findings (each is small and none changes what a person is told that is false). **Six were fixed in slice BB task 3** (each test-first, with deliberate breaks of the fix, all caught in the end) and **four are left open**:
+  The Minor findings (each is small and none changes what a person is told that is false). **Six were fixed in slice BB task 3 and two more in slice BB task 5** (each test-first, with deliberate breaks of the fix, all caught in the end) and **two are left open**:
   - ~~The stop verdict says "after two different changes", which is not true for A, then B, then A again.~~ **Fixed:** it says "in two of the checks" (true for A, B, A), and the model is told the same rule in its instructions. (The dated design and plan files keep the first wording, as a record.) **The browser suite is what found the one place that still expected the old sentence** (its "same test failing" step), so a wording change on the server must be searched for in `frontend/e2e/run.mjs` too.
   - ~~`make_checker` catches a bare `ValueError` and shows its text.~~ **Fixed:** the refusals it knows are shown in their own words; any other `ValueError` is a fixed sentence, and its text goes only to the server's log.
   - **Open:** A second Start with different check choices silently returns the run that is going, with its old choices.
   - **Open:** The package confirmation is stored once and the network is allowed at every later check: after a long pause the project's list may differ from the one the person saw (the strict readers still apply).
-  - **Open:** A new read of another folder clears the other choices but keeps the output confirmation ticked (visible, not a bypass).
+  - ~~A new read of another folder clears the other choices but keeps the output confirmation ticked (visible, not a bypass).~~ **Fixed in slice BB task 5:** a new read clears the output confirmation too, so it is asked again for what was read (`useRunChecks.read`, the project's first test of a React hook).
   - ~~With 3 checks used and 2 made the count line omits "No more can be asked for".~~ **Fixed:** the page's count line looks at the larger of `made` and `used` (they are different numbers on purpose), so it says so whenever the limit is used up.
   - ~~`describe()` does not clean the output itself.~~ **Fixed:** it cleans the failing output with slice AU's `clean_output`, so a hand-made report cannot carry an escape character into a prompt.
   - ~~At Start the refusal "this server has no sandbox" comes before the consent check.~~ **Fixed:** the consent is asked first, as the docstring said.
   - ~~The stop verdict prints empty brackets for a damaged saved state.~~ **Fixed:** the brackets are left out when there is nothing to show.
-  - **Open:** The "folder has changed, read it again" note and the reason Start is disabled are plain paragraphs, not announced to a screen reader.
+  - ~~The "folder has changed, read it again" note and the reason Start is disabled are plain paragraphs, not announced to a screen reader.~~ **Fixed in slice BB task 5:** each now sits in a `role="status"` region that is always on the page (the words come and go inside it), because a screen reader reliably says what changes inside a region that was already there, and not a paragraph that appears together with its text.
 
 ## Limits, said out loud
 

@@ -12,7 +12,9 @@ Task 6 of the local-first phase (slice BB) is the **decision** task: the first w
 | F5 | An automation idea from Suggest was sometimes **refused by the skill builder as "a tool, not a skill"**, because the prompt defined an automation as "a script, check or hook that runs without an agent" and the model worded the requirement as a program | The Suggest prompt and the schema description the model reads now ask for the requirement **as a skill, never as a program**, for both idea categories (the Repository page's button already says "Build this as a skill"); the automation definition no longer says "runs without an agent" | `67704aa` |
 | AX Minor 4 | Two refusal sentences did not say which file ("That path is outside the project folder", "That path could not be checked"), and one pointed a person at `<allowed_files>`, a tag of the model's own prompt | Both name the file (it is already a plain, cleaned path there); the unlisted-file sentence uses plain words; what the operating system said is still never shown | `c105b35` |
 
-## Parked with task 5 (5)
+## Parked with task 5 (5): all five fixed in task 5 (the fifth only half)
+
+> **Update, the same day:** slice BB task 5 built the way to test a hook or a component, and these five were then fixed test-first: see [the task 5 record](2026-12-09-component-tests-slice-bb-task-5.md). The fifth (the output box's cut mark) is only half fixed: the page now says when the start of the output was cut, but not that the sandbox kept only the first 200,000 bytes.
 
 These are all **page** code: React hooks and components. The page has **no way to test a hook or a component** (no testing library, no `renderHook`; only plain functions in `frontend/src/lib/*.ts` have unit tests, and everything else is covered by the browser suite). Under the project's rule "no production code without a failing test first", a one-line change to a hook cannot be made honestly today. **Task 5 (the page's test safety net) is what unblocks them**, so they wait for it:
 

@@ -390,12 +390,33 @@ def test_file_contents_are_written_exactly_and_without_the_execute_bit(tmp_path)
 class Fetcher:
     def __init__(self, files=None):
         self.files, self.calls, self.lock = files or SRC, [], threading.Lock()
+        self.hold, self.held = None, False  # `hold`: an Event a test sets to let a download finish (None: it finishes at once); `held`: a download did wait for it and was let go
 
     def __call__(self, link):
         with self.lock:
             self.calls.append(link.url)
+        if self.hold is not None:
+            self.held = self.hold.wait(10)  # False after ten seconds: the test reports it (an assertion in this thread would not fail the test)
         time.sleep(0.02)
         return zip_of(self.files)
+
+
+class Arrivals:
+    """A stand-in for a repository's lock that counts the requests that have reached it and sets `all_here` when `expected` have. A request reaches the lock only after it has noted
+    which copy it saw (`open_snapshot` does that first), so when all are here, none of them can still be told "a newer copy was made while you waited" by anything but a real download."""
+
+    def __init__(self, real, expected):
+        self.real, self.expected, self.here, self.all_here, self.mutex = real, expected, 0, threading.Event(), threading.Lock()
+
+    def __enter__(self):
+        with self.mutex:
+            self.here += 1
+            if self.here == self.expected:
+                self.all_here.set()
+        return self.real.__enter__()
+
+    def __exit__(self, *exc):
+        return self.real.__exit__(*exc)
 
 
 class Tick:
@@ -672,12 +693,19 @@ def test_snapshot_folder_names_are_short_and_still_sort_by_time(tmp_path):
     assert all(len(n) == 16 for n in names) and names == sorted(names) and len(set(names)) == 3
 
 
-def test_simultaneous_requests_for_a_fresh_copy_share_one_download(tmp_path):
+def test_simultaneous_requests_for_a_fresh_copy_share_one_download(tmp_path, monkeypatch):
     """A plain read already reuses a copy that is young enough. A request that insists on a fresh one, made while another one is being
-    downloaded, must not start a second download of the same thing as soon as the first finishes."""
+    downloaded, must not start a second download of the same thing as soon as the first finishes.
+
+    "Made while another is being downloaded" is made true by the test, not left to how fast threads start: a request that comes AFTER a download finished is right to ask for
+    its own (it wanted a copy newer than its own start), and a slow or busy computer could start one that late (this test once failed under load with three downloads). So the
+    first download is held until all six requests are inside the repository's lock."""
     fetch, clock = Fetcher(), Tick()
     snap(tmp_path, fetch=fetch, clock=clock)
     clock.t += 5000
+    arrivals = Arrivals(gh._lock_for(gh._key_dir(tmp_path / "snaps", gh.parse_link(LINK))), expected=6)
+    monkeypatch.setattr(gh, "_lock_for", lambda key_dir: arrivals)
+    fetch.hold = arrivals.all_here
     results = []
 
     def go():
@@ -688,6 +716,7 @@ def test_simultaneous_requests_for_a_fresh_copy_share_one_download(tmp_path):
         t.start()
     for t in threads:
         t.join()
+    assert fetch.held and arrivals.here == 6, "the first download was not held until the six requests were inside the lock"
     assert len(fetch.calls) == 2 and len(set(results)) == 1  # the first read, and one shared fresh download
 
 

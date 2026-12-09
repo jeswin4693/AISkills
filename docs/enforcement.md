@@ -95,4 +95,4 @@ A real suite was made from a real plan of a toy repository (allowed: `src/util.p
 
 ## Not built
 
-Permission suggestions (`permissions` in settings), writing hooks into the person's settings, an approval marker, the budget and test-failure stops, the requirement-to-test chain (C4) and the runner (C5): [task-conductor.md](task-conductor.md).
+Permission suggestions (`permissions` in settings), writing hooks into the person's settings and an approval marker: [task-conductor.md](task-conductor.md). (The budget, diff-size and test-failure stops are built as the runner's own stops, not as hooks; the requirement-to-test chain (C4) and the runner (C5) are built too: see [runner.md](runner.md), [check-loop.md](check-loop.md) and [traceability.md](traceability.md).)

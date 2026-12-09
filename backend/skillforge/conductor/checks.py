@@ -172,9 +172,13 @@ class CheckResult:
     status: str
     detail: str = ""
     output: str = ""  # a project's own text, cleaned and clipped, shown as plain text
+    # True when the sandbox kept only the START of what the command printed (`RunResult.truncated`) and `output` is made from that: the real end of what it printed, where a runner lists its
+    # failures, is then missing from the box, and `clean_output` keeping "the last 4,000 characters" of it is the last of what was KEPT, not of what was printed (slice BD). It is about the output
+    # this item SHOWS: false for an item with no output and for one whose output did not come from the sandbox (git's own text).
+    output_cut: bool = False
 
-    def as_dict(self) -> dict[str, str]:
-        return {"id": self.id, "title": self.title, "status": self.status, "detail": self.detail, "output": self.output}
+    def as_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "title": self.title, "status": self.status, "detail": self.detail, "output": self.output, "output_cut": self.output_cut}
 
 
 @dataclass
@@ -313,6 +317,7 @@ def _compile_check(runner: CheckRunner, copy_root: Path, proposals: Sequence[Pro
     slow: list[str] = []
     unchecked: list[str] = []
     outputs: list[str] = []
+    cut = False  # the sandbox kept only the start of a complaint that is SHOWN (only a failing file's is)
     for path in sorted(p.path for p in proposals):
         command = _compile_command(path)
         if command is None:
@@ -330,10 +335,11 @@ def _compile_check(runner: CheckRunner, copy_root: Path, proposals: Sequence[Pro
         else:
             bad.append(path)
             outputs.append(f"{path}\n{result.stderr or result.stdout}")
+            cut = cut or result.truncated
     note = (f" No checker for this kind of file: {_names(unchecked)}." if unchecked else "") + (f" Ran out of time on: {_names(slow)}." if slow else "")
     output = clean_output("\n\n".join(outputs))
     if bad:
-        return CheckResult("compiles", title, FAILED, f"These changed files do not compile: {_names(bad)}.{note}", output)
+        return CheckResult("compiles", title, FAILED, f"These changed files do not compile: {_names(bad)}.{note}", output, output_cut=cut)
     if good:
         return CheckResult("compiles", title, PASSED, f"{len(good)} changed file{'s' if len(good) != 1 else ''} compile.{note}")
     return CheckResult("compiles", title, COULD_NOT_RUN, note.strip() or "There was no changed file to check.")
@@ -417,14 +423,15 @@ def _tests_check(
     title = TITLES["tests"]
     if suite is None:
         return CheckResult("tests", title, COULD_NOT_RUN, "You chose not to run tests."), _info(None)
+    # Each result below shows the output of ONE run, and says whether the sandbox cut THAT run: the run before when nothing could be compared or the run after could not be made, else the run after.
     if before is None or blocked:
-        return CheckResult("tests", title, COULD_NOT_RUN, blocked, before.output if before else ""), _info(suite, before)
+        return CheckResult("tests", title, COULD_NOT_RUN, blocked, before.output if before else "", output_cut=before.truncated if before else False), _info(suite, before)
     after, reason = _run_suite(runner, suite, copy_root, where)
     if after is None:
-        return CheckResult("tests", title, COULD_NOT_RUN, reason, before.output), _info(suite, before)
+        return CheckResult("tests", title, COULD_NOT_RUN, reason, before.output, output_cut=before.truncated), _info(suite, before)
 
     def result(status: str, detail: str, newly: Sequence[str] = (), by: str = "") -> tuple[CheckResult, dict[str, Any]]:
-        return CheckResult("tests", title, status, detail, after.output), _info(suite, before, after, newly, by)
+        return CheckResult("tests", title, status, detail, after.output, output_cut=after.truncated), _info(suite, before, after, newly, by)
 
     if after.timed_out:
         return result(FAILED, f"The tests ran out of time ({TEST_LIMITS.timeout_s} seconds) after the change; before it they finished.")

@@ -461,6 +461,117 @@ def test_output_is_clean_and_clipped(tmp_path):
     assert "\x1b" not in str(report.as_dict())
 
 
+# ---- the sandbox's own cut is carried on the item that shows it (slice BD) ----------------------------------------------------------------------
+# The sandbox keeps only the START of what a command printed (`RunResult.truncated`), and the check then keeps the END of that for the page, so the box can be missing the real end of the output.
+# `output_cut` says so for the output an item SHOWS: the run it displays, never the other one, and never an item that shows nothing of the sandbox's.
+
+CUT_RUN = RunResult(1, "noise\n" * 100, "", False, True)  # chatty, cut, and not the runner's own output
+
+
+def run_with(tmp_path, respond, tests="python-unittest", files=None):
+    root = project(tmp_path, files or BASE)
+    edit = EDIT if files is None else {name: text + "# changed\n" for name, text in files.items()}
+    return run_checks(root, propose(root, edit), tests, FakeRunner(respond), tmp_path / "work")
+
+
+def test_a_result_carries_the_flag_and_it_is_false_unless_set():
+    assert CheckResult("tests", "t", PASSED).as_dict()["output_cut"] is False
+    assert CheckResult("tests", "t", PASSED, "d", "o", output_cut=True).as_dict()["output_cut"] is True
+
+
+def test_every_item_of_a_plain_report_says_nothing_was_cut(tmp_path):
+    report = run_with(tmp_path, lambda i, f, argv, l: UT_OK if "unittest" in argv else OK)
+    items = report.as_dict()["checks"]
+    assert items and all(item["output_cut"] is False for item in items)
+
+
+def test_the_tests_item_says_so_when_the_run_it_shows_was_cut(tmp_path):
+    results = iter([UT_OK, CUT_RUN])  # the run after the change prints more than the sandbox keeps, and fails by exit code only
+    report = run_with(tmp_path, lambda i, f, argv, l: next(results) if "unittest" in argv else OK)
+    t = by_id(report)["tests"]
+    assert t.status == FAILED and "noise" in t.output and t.output_cut is True
+
+
+def test_the_tests_item_does_not_borrow_the_cut_of_the_run_it_does_not_show(tmp_path):
+    results = iter([RunResult(0, "noise\n" * 100, "", False, True), UT_OK])  # the run BEFORE was cut, the one after was whole and is the one shown
+    report = run_with(tmp_path, lambda i, f, argv, l: next(results) if "unittest" in argv else OK)
+    t = by_id(report)["tests"]
+    assert t.status == PASSED and t.output_cut is False
+
+
+def test_a_blocked_baseline_shows_the_run_before_and_says_if_that_one_was_cut(tmp_path):
+    runner = FakeRunner(lambda i, f, argv, l: CUT_RUN if "unittest" in argv else OK)
+    root = project(tmp_path, BASE)
+    report = run_checks(root, propose(root, EDIT), "python-unittest", runner, tmp_path / "work")
+    t = by_id(report)["tests"]
+    assert t.status == COULD_NOT_RUN and "not the test runner's own" in t.detail  # nothing could be compared, so the changed copy was never run
+    assert len(runner.test_calls()) == 1 and "noise" in t.output and t.output_cut is True
+
+
+def test_a_sandbox_that_goes_away_after_the_first_run_shows_that_run_and_says_if_it_was_cut(tmp_path):
+    calls = []
+
+    def respond(image, folder, argv, limits):
+        if "unittest" not in argv:
+            return OK
+        calls.append(argv)
+        return RunResult(0, "noise\n" * 100, "", False, True) if len(calls) == 1 else SandboxUnavailable("Not run. The sandbox went away.")
+
+    t = by_id(run_with(tmp_path, respond))["tests"]
+    assert t.status == COULD_NOT_RUN and "went away" in t.detail and "noise" in t.output and t.output_cut is True
+
+
+def test_a_compile_complaint_that_was_cut_says_so(tmp_path):
+    report = run_with(tmp_path, lambda i, f, argv, l: RunResult(1, "", "SyntaxError: " + "x" * 50, False, True) if "-c" in argv else OK, tests="none")
+    compiled = by_id(report)["compiles"]
+    assert compiled.status == FAILED and "SyntaxError" in compiled.output and compiled.output_cut is True
+
+
+def test_a_compile_complaint_that_was_whole_does_not_say_so(tmp_path):
+    report = run_with(tmp_path, lambda i, f, argv, l: RunResult(1, "", "SyntaxError: x", False, False) if "-c" in argv else OK, tests="none")
+    compiled = by_id(report)["compiles"]
+    assert compiled.status == FAILED and compiled.output and compiled.output_cut is False
+
+
+def test_a_compile_that_passed_shows_nothing_so_says_nothing_even_if_the_sandbox_cut_its_chatter(tmp_path):
+    report = run_with(tmp_path, lambda i, f, argv, l: RunResult(0, "chatter\n" * 100, "", False, True) if "-c" in argv else OK, tests="none")
+    compiled = by_id(report)["compiles"]
+    assert compiled.status == PASSED and compiled.output == "" and compiled.output_cut is False
+
+
+@pytest.mark.parametrize("cut_file", ["a.py", "b.py"])
+def test_of_two_failing_files_a_cut_complaint_from_either_is_enough(tmp_path, cut_file):
+    def respond(image, folder, argv, limits):
+        if "-c" not in argv:
+            return OK
+        return RunResult(1, "", f"SyntaxError in {argv[-1]}", False, argv[-1] == cut_file)
+
+    report = run_with(tmp_path, respond, tests="none", files={"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    compiled = by_id(report)["compiles"]
+    assert compiled.status == FAILED and "a.py" in compiled.output and "b.py" in compiled.output and compiled.output_cut is True
+
+
+def test_a_cut_run_of_a_file_that_compiled_does_not_make_another_files_whole_complaint_look_cut(tmp_path):
+    def respond(image, folder, argv, limits):
+        if "-c" not in argv:
+            return OK
+        if argv[-1] == "a.py":
+            return RunResult(1, "", "SyntaxError in a.py", False, False)  # a.py fails, and its whole complaint is shown
+        return RunResult(0, "chatter\n" * 100, "", False, True)  # b.py compiles; the sandbox cut its chatter, which is not shown anywhere
+
+    report = run_with(tmp_path, respond, tests="none", files={"a.py": "a = 1\n", "b.py": "b = 1\n"})
+    compiled = by_id(report)["compiles"]
+    assert compiled.status == FAILED and "a.py" in compiled.output and "chatter" not in compiled.output and compiled.output_cut is False
+
+
+def test_items_that_never_show_the_sandbox_s_output_never_say_it_was_cut(tmp_path):
+    flood = RunResult(1, "", "boom " * 20_000, False, True)  # every sandbox answer is cut
+    report = run_with(tmp_path, lambda *a: flood, tests="none")
+    flags = {item.id: item.output_cut for item in report.checks}
+    assert flags["same_files"] is False and flags["patch_applies"] is False  # the files check and git's own text are not the sandbox's
+    assert flags["compiles"] is True  # while the compile item, which does show it, says so
+
+
 # ---- the sandbox is not there ---------------------------------------------------------------------------------------------------------------
 
 

@@ -135,3 +135,29 @@ def test_the_secret_file_never_reaches_the_container(tmp_path, runner):
     report = check(tmp_path, runner, {**CALC, **secret}, {"calc.py": "def add(a, b):\n    return b + a\n"}, "python-unittest")
     assert by_id(report)["tests"].status == "passed", report.as_dict()
     assert report.copy["skipped"]["secret_name"] == 1
+
+
+# ---- the sandbox's own cut is said (slice BD) --------------------------------------------------------------------------------------------------
+
+
+def test_a_run_that_prints_more_than_the_sandbox_keeps_says_its_output_was_cut(tmp_path, runner):
+    """The real box keeps the START of what a command printed (200,000 bytes of each stream). A test that prints 300,000 bytes and then fails after the change is compared by exit code (the failure is
+    listed at the END, which was cut), and the item that shows its output says the box is missing the end: the real sandbox sets the flag, not only a scripted one."""
+    chatty = {
+        "test_calc.py": (
+            "import unittest\n\nfrom calc import add\n\n\nclass Adds(unittest.TestCase):\n    def test_add(self):\n        for _ in range(3000):\n            print('x' * 99)\n"
+            "        self.assertEqual(add(1, 2), 3)\n"
+        ),
+    }
+    report = check(tmp_path, runner, {**CALC, **chatty}, {"calc.py": "def add(a, b):\n    return a - b\n"}, "python-unittest")
+    tests = by_id(report)["tests"]
+    assert report.tests["after"]["truncated"] is True, report.as_dict()  # the box really cut it
+    assert tests.status == "failed" and tests.output_cut is True and "x" * 50 in tests.output, report.as_dict()
+    assert all(item.output_cut is False for item in report.checks if item.id != "tests")  # no other item shows the box's output
+
+
+def test_a_quiet_run_is_not_said_to_be_cut(tmp_path, runner):
+    report = check(tmp_path, runner, {**CALC, **CALC_TEST}, {"calc.py": "def add(a, b):\n    return a - b\n"}, "python-unittest")
+    tests = by_id(report)["tests"]
+    assert tests.status == "failed" and "AssertionError" in tests.output
+    assert report.tests["after"]["truncated"] is False and tests.output_cut is False

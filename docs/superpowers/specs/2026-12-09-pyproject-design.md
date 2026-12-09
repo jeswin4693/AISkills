@@ -62,3 +62,17 @@ The exact words of the new refusals and sentences, the test list, and where in `
 - **Deliberate breaks** of the new rules, as in every slice (a rule hidden behind another that refuses the same input is the usual reason a first try is not caught).
 - One **real install** through the page's own routes of a project with only a `pyproject.toml`, in the real sandbox with the real network (opt-in, as the other live tests).
 - An **independent review** (this is a trust boundary: text from a project becomes a request to a registry).
+
+## What changed from this design (written after the build and its independent review)
+
+The design above is kept as it was agreed. Building it and having it reviewed changed these things, and the reasons:
+
+1. **Merge became "requirements decide" (decision 1).** The review showed that merging was wrong when a readable `requirements*.txt` is already there: before this slice a `pyproject.toml` beside it was ignored, so an install that worked must keep working. Beside requirements files a pyproject is now **left out, with a fixed label** (`pyproject.toml (could not be read)` or `pyproject.toml (not merged with the requirements files)`) when it cannot be understood or would make the list worse: a pin that disagrees, more than 2,000 requirements, or a hash-pinned requirements file (pip checks every line for a hash as soon as one line has one). It is a refusal only when it is the **only** package file. This is the invariant: *a readable requirements install never gets worse because a pyproject sits beside it.*
+2. **"No `[project]` table" (decision 4) is not always a refusal.** A pyproject with only tool settings beside a requirements file adds nothing, as before. `[dependency-groups]` is read even with no `[project]` table. Poetry's own tables are said (`[tool.poetry]`), and so are Hatch, PDM and uv.
+3. **The project's own name** in a group (`my-pkg[test]`) is dropped and said (*the project itself (listed by its own name)*): the registry would answer with a published package of that name instead of the code in the folder.
+4. **A number too large to read** (Python's 4,300-digit limit on converting an integer) is a plain `ValueError`, not a TOML error; it is caught last and refused in words.
+5. **Groups that build code makes** are said as *optional-dependencies (made by build code)* instead of being refused.
+6. **Two different pins inside the pyproject itself** are a refusal when it is the only file (and "could not be read" beside requirements).
+7. **The page also says that the project itself is not installed**, only the packages it lists, whenever the packages came from a pyproject.
+
+Numbers and the review are in [install-packages.md](../../install-packages.md) ("Slice BC: how reading `pyproject.toml` was checked") and the slice record ([plan](../plans/2026-12-09-pyproject-slice-bc.md)).

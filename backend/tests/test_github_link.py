@@ -804,10 +804,25 @@ def test_a_suggestion_run_on_a_link_is_named_for_the_repository_and_stores_the_l
 
 
 def test_a_second_click_on_a_link_while_it_is_still_asked_gets_the_same_run(served, make):
-    env = make([REVIEW, IDEAS], inline=False)
-    a = env.client.post("/api/suggestions", json={"path": LINK}).json()
-    b = env.client.post("/api/suggestions", json={"path": LINK + "/"}).json()
-    assert a["id"] == b["id"]
+    """The model is held until both clicks are made, so the first run is still working at the second click on any machine. (The mock used to answer at once: on a fast or busy
+    worker the first run could be finished before the second click, and a finished run is rightly NOT shared, so the test was a race and failed once on Linux.)"""
+    gate = threading.Event()
+    answers = [REVIEW, IDEAS]
+
+    def held(schema, prompt, system):
+        gate.wait(10)  # a bound, so a broken test cannot hold the fixture's shutdown for ever
+        return answers.pop(0)
+
+    env = make(held, inline=False)
+    try:
+        a = env.client.post("/api/suggestions", json={"path": LINK}).json()
+        b = env.client.post("/api/suggestions", json={"path": LINK + "/"}).json()
+        assert a["id"] == b["id"] and b["status"] == "working"  # the second click saw a run that was still being asked
+    finally:
+        gate.set()
+    end = time.time() + 10  # let the run end, so no thread is still writing when the temporary folder is removed
+    while env.client.get(f"/api/suggestions/{a['id']}").json()["status"] == "working" and time.time() < end:
+        time.sleep(0.01)
 
 
 def test_a_run_whose_repository_cannot_be_downloaded_fails_with_a_reason_and_can_be_retried(served, make):

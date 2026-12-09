@@ -10,6 +10,8 @@ Real git, in a real repository made under a temporary home, like test_task_commi
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 from gitkit import HAS_GIT, git
@@ -31,6 +33,41 @@ SECRET = "/private/place/secret.db"
 @pytest.fixture(autouse=True)
 def _no_waiting(monkeypatch):
     monkeypatch.setattr(service, "SAVE_PAUSES", (0.0, 0.0))  # the tries are the same, the waiting between them is not
+
+
+@pytest.fixture
+def busy_neighbour():
+    """Another thread that keeps sleeping while the test runs. On Linux this is what Python's own subprocess code does while it waits for a git that is slow to finish (it sleeps
+    0.001, 0.002, 0.004 ... 0.05 s in a loop, through the process-wide `time.sleep`), which a busy machine makes likely. A test that counts the code's own waits must not count these."""
+    stop = threading.Event()
+
+    def noise():
+        while not stop.wait(0.002):  # `Event.wait` is not `time.sleep`, so a patched sleep cannot turn this loop into a spin
+            time.sleep(0.001)
+
+    thread = threading.Thread(target=noise, daemon=True)
+    thread.start()
+    yield
+    stop.set()
+    thread.join(5)
+
+
+def record_sleeps(monkeypatch) -> list[float]:
+    """Record the waits the code under test makes, and only those. `service.time` IS the process-wide `time` module, so patching its `sleep` would catch every thread's sleep, and on
+    Linux the sleeps of Python's own subprocess code while a slow git runs (the test failed there on a busy machine). The module's own NAME `time` is replaced instead, by a stand-in
+    that records `sleep` and passes everything else on; the real `time.sleep` is never touched."""
+    slept: list[float] = []
+
+    class OnlyTheCodeUnderTest:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        @staticmethod
+        def sleep(seconds):
+            slept.append(seconds)
+
+    monkeypatch.setattr(service, "time", OnlyTheCodeUnderTest())
+    return slept
 
 
 def refuse_writes(monkeypatch, *, times: int | None = None) -> dict[str, int]:
@@ -129,11 +166,10 @@ def test_the_ending_write_is_tried_exactly_three_times_and_then_given_up(make, r
     assert calls["n"] == 1 + len(service.SAVE_PAUSES) == 3
 
 
-def test_the_tries_wait_between_them_for_the_time_the_constant_says(make, root, tmp_path, monkeypatch):
+def test_the_tries_wait_between_them_for_the_time_the_constant_says(make, root, tmp_path, monkeypatch, busy_neighbour):
     lab = applied_lab(make, root, tmp_path, monkeypatch)
-    slept: list[float] = []
     monkeypatch.setattr(service, "SAVE_PAUSES", (0.25, 0.75))
-    monkeypatch.setattr(service.time, "sleep", lambda s: slept.append(s))
+    slept = record_sleeps(monkeypatch)
     refuse_writes(monkeypatch)
     with pytest.raises(RecordNotSaved):
         commit(lab)
@@ -144,11 +180,10 @@ def test_the_real_waiting_is_short_enough_to_hold_a_request_and_long_enough_to_m
     assert len(REAL_PAUSES) == 2 and all(p > 0 for p in REAL_PAUSES) and 0.5 <= sum(REAL_PAUSES) <= 5  # on top of the database's own 5 s wait for a lock, for each try
 
 
-def test_a_success_waits_for_nothing(make, root, tmp_path, monkeypatch):
+def test_a_success_waits_for_nothing(make, root, tmp_path, monkeypatch, busy_neighbour):
     lab = applied_lab(make, root, tmp_path, monkeypatch)
-    slept: list[float] = []
     monkeypatch.setattr(service, "SAVE_PAUSES", (0.25, 0.75))
-    monkeypatch.setattr(service.time, "sleep", lambda s: slept.append(s))
+    slept = record_sleeps(monkeypatch)
     assert commit(lab)["commit"]["state"] == "committed" and slept == []
 
 

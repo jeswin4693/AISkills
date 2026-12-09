@@ -18,7 +18,7 @@ Date: 2026-12-09. Design: [2026-12-09-pyproject-design.md](../specs/2026-12-09-p
 | Backend, 6 workers | 6,358 passed / 24 skipped / 0 failed |
 | Web | 791 passed, clean typecheck |
 | Browser suite | 193 of 193 |
-| Linux git 2.47.3 (the last commit, 6 workers) | 6,331 passed / 50 skipped / 1 failed: a timing test of the GitHub link (`test_a_second_click_on_a_link_while_it_is_still_asked_gets_the_same_run`, it expects the first run to still be running when the second click arrives) failed once on a busy worker and passed alone (its file 193 of 193 on Linux, the test 5 of 5 on Windows); not touched by this slice, not fixed |
+| Linux git 2.47.3 (the last commit, 6 workers) | 6,331 passed / 50 skipped / 1 failed: a timing test of the GitHub link (`test_a_second_click_on_a_link_while_it_is_still_asked_gets_the_same_run`, it expects the first run to still be running when the second click arrives) failed once on a busy worker and passed alone (its file 193 of 193 on Linux, the test 5 of 5 on Windows); not touched by this slice, **fixed later in slice BE** ([record](2026-12-09-flaky-tests-slice-be.md)) |
 | Deliberate breaks | 71, all caught (61 reader, 4 installer, 1 preview, 5 page); one first skipped because its anchor was ambiguous, re-anchored and caught |
 | Live install (real Docker sandbox, real network) | passed, 19.9 s: a `pyproject.toml` naming a build backend that does not exist installs, so nothing in the file ran |
 | Independent review | no injection, crash, hang or page-text problem in the reader; two Important findings (a pyproject beside a working requirements file could make an install worse) and four smaller ones, all fixed test-first |

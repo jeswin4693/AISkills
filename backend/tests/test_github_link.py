@@ -810,7 +810,7 @@ def test_a_second_click_on_a_link_while_it_is_still_asked_gets_the_same_run(serv
     answers = [REVIEW, IDEAS]
 
     def held(schema, prompt, system):
-        gate.wait(10)  # a bound, so a broken test cannot hold the fixture's shutdown for ever
+        gate.wait(10)  # a bound: a worker still held here when the test ends would keep the process waiting at exit
         return answers.pop(0)
 
     env = make(held, inline=False)

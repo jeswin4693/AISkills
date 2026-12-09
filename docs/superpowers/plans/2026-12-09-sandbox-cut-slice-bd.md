@@ -33,7 +33,7 @@ Slice BB task 5 made the page say when its own 4,000-character trim happened. It
 | Web | **803 passed** (40 files, 12 new: 8 for the note's rules, 4 for the component) and a clean typecheck |
 | Browser suite | **194 of 194** (a new step: the scripted sandbox says its run was cut; the page shows the sentence, the output with a project's markup is still only characters, and a run the sandbox did not cut says nothing) |
 | Deliberate breaks | 24 in the server and the page, **all caught**; one more in the real browser: the server stops reporting the cut (`output_cut=after.truncated` becomes `False`): the browser suite gave 193 passed / 1 failed, and the one failure is the new step |
-| Linux git 2.47.3 (the last commit) | LINUX_PENDING |
+| Linux git 2.47.3 | First run on the slice's last commit `6fa6e1d`: 6,344 passed / 52 skipped / **1 failed**, a different timing test that has nothing to do with this slice (`test_the_tries_wait_between_them_for_the_time_the_constant_says`; it was reproduced and fixed, see [slice BE](2026-12-09-flaky-tests-slice-be.md)). Second run on `c742e1e` (the slice plus that fix): **6,345 passed / 52 skipped / 0 failed** in 3 min 16 s |
 | Independent review | None. The slice adds one field and one sentence and changes no rule of what is run, written or sent. |
 
 ## Lessons worth keeping

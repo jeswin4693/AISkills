@@ -1072,6 +1072,8 @@ export interface TraceRow {
   traced: boolean;
   problems: string[];
   tests: TraceTest[];
+  /** How many of the requirement's tests the list above leaves out (the checker lists at most 50; every test is still checked and counted). Absent from an older server: read as none. */
+  tests_left_out?: number;
 }
 
 export interface TaskTraceView {

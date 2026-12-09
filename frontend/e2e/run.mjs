@@ -1008,7 +1008,7 @@ try {
       await traceBox().getByText("Reads only: no model is asked, nothing is sent anywhere, and nothing is written, run or changed.").waitFor();
       await traceCheck().click();
       await traceHeadline().waitFor();
-      assert.equal(await traceHeadline().innerText(), "There is nothing to trace yet: the task files have not been written.");
+      assert.equal(await traceHeadline().innerText(), "There is nothing to trace: no task files were found in that folder. Either the agent has not written them yet, or this is not the folder it worked in.");
       assert.equal(await traceRows().count(), 0, "no task files means no requirements to list");
       await traceBox().getByText(/^Not checked: that a design meets its requirement/).waitFor(); // the checker's own sentence is always there
       assert.equal(fs.existsSync(path.join(mapDir, ".skillforge")), false, "looking must never create the task folder");

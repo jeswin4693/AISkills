@@ -21,10 +21,14 @@ export const NO_CHAIN = "This plan's tier has no requirements phase, so its suit
 export const hasChain = (phases: { id: string }[]): boolean => phases.some((p) => p.id === "requirements");
 
 /** The one line above the details. Only the outcome `complete` ever says complete; an answer this page does not know is never echoed and never called complete. */
-export function headline(view: Pick<TaskTraceView, "outcome" | "rows" | "notes">): string {
+export function headline(view: Pick<TaskTraceView, "outcome" | "rows" | "notes"> & { attention?: unknown[] }): string {
   switch (view.outcome) {
-    case "complete":
-      return "The chain is complete: every requirement has a design, a task, a test found in the project and a reported result.";
+    case "complete": {
+      // The checker counts a failed or not-run test as reported, not as a gap, so "complete" can stand beside one: the line says so, because a green word alone would hide it.
+      const reported = view.attention?.length ?? 0;
+      const line = "The chain is complete: every requirement has a design, a task, a test found in the project and a reported result.";
+      return reported === 0 ? line : `${line} But ${plural(reported, "test was", "tests were")} reported failed or not run: see below.`;
+    }
     case "partial":
       return view.notes.length === 0
         ? "No gap in the checks that ran, but not every check ran: see below."
@@ -36,7 +40,7 @@ export function headline(view: Pick<TaskTraceView, "outcome" | "rows" | "notes">
         : `The chain has gaps: ${gaps} of ${plural(view.rows.length, "requirement", "requirements")} ${gaps === 1 ? "has" : "have"} a gap.`;
     }
     case "not_started":
-      return "There is nothing to trace yet: the task files have not been written.";
+      return "There is nothing to trace: no task files were found in that folder. Either the agent has not written them yet, or this is not the folder it worked in.";
     case "unreadable":
       return "A task file could not be read, so nothing could be traced.";
     default:
@@ -49,11 +53,11 @@ const OUTCOME_LABEL: Record<TraceOutcome, string> = { complete: "Complete", part
 /** The word on the badge. An answer this page does not know is "Unknown": it is never echoed. */
 export const outcomeLabel = (outcome: TraceOutcome): string => (Object.hasOwn(OUTCOME_LABEL, outcome) ? OUTCOME_LABEL[outcome] : "Unknown");
 
-/** Green only for complete. An answer this page does not know is amber, never green. */
-export function outcomeTone(outcome: TraceOutcome): "ok" | "warn" | "bad" | "neutral" {
+/** Green only for a complete chain in which no test was reported failed or not run (`reported` is how many were). An answer this page does not know is amber, never green. */
+export function outcomeTone(outcome: TraceOutcome, reported = 0): "ok" | "warn" | "bad" | "neutral" {
   switch (outcome) {
     case "complete":
-      return "ok";
+      return reported > 0 ? "warn" : "ok";
     case "gaps":
     case "unreadable":
       return "bad";
@@ -83,9 +87,10 @@ export function shown(rows: TraceRow[]): { rows: TraceRow[]; hidden: number } {
 }
 
 export function rowLine(row: TraceRow): string {
+  const left = row.tests_left_out ?? 0;
   const found = row.tests.length > 0 && row.tests.every((t) => t.found === null) ? "found not checked" : `found ${row.tests.filter((t) => t.found === true).length}`;
   const reported = row.tests.filter((t) => t.status !== "").length;
-  return `${plural(row.criteria, "criterion", "criteria")}, ${plural(row.design_files.length, "design file", "design files")}, tasks ${row.tasks.join(", ") || "none"}, ${plural(row.tests.length, "test", "tests")} (${found}, reported ${reported})`;
+  return `${plural(row.criteria, "criterion", "criteria")}, ${plural(row.design_files.length, "design file", "design files")}, tasks ${row.tasks.join(", ") || "none"}, ${plural(row.tests.length + left, "test", "tests")} (${found}, reported ${reported}${left > 0 ? ` among the ${row.tests.length} listed` : ""})`;
 }
 
 export function testLine(test: TraceTest): string {
@@ -99,6 +104,10 @@ export const attentionLine = (a: { ref: string; status: string }): string => `${
 
 /** A list that is cut says how much was left out (the command does the same), so a short list is never taken for the whole. */
 export const moreRowsNote = (hidden: number): string | null => (hidden > 0 ? `${hidden} more ${hidden === 1 ? "requirement is" : "requirements are"} not shown.` : null);
+
+/** The checker lists at most 50 tests of one requirement (all are still checked and counted); this says how many the list leaves out. */
+export const moreTestsNote = (left: number | undefined): string | null =>
+  left !== undefined && left > 0 ? `${left} more ${left === 1 ? "test of this requirement is" : "tests of this requirement are"} not listed.` : null;
 
 export const moreAttentionNote = (hidden: number): string | null =>
   hidden > 0 ? `${hidden} more ${hidden === 1 ? "test reported failed or not run is" : "tests reported failed or not run are"} not shown.` : null;

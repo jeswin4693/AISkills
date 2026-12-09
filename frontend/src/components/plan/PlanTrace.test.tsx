@@ -169,9 +169,51 @@ describe("the result", () => {
     expect(screen.queryByRole("list", { name: "What did not run" })).toBeNull();
   });
 
+  it("draws a complete chain amber, and says why, when a test was reported failed or not run", async () => {
+    const badge = () => screen.getByTestId("trace-headline").previousElementSibling as HTMLElement;
+    vi.spyOn(api, "traceTask").mockResolvedValueOnce(sampleTrace()).mockResolvedValueOnce(sampleTrace({ attention: [{ ref: "tests/test_util.py::test_one", status: "failed" }], counts: { passed: 1, failed: 1, "not run": 0, unreported: 0 } }));
+    render(<PlanTrace planId="p" repoHint="C:/proj" />);
+    fireEvent.click(button());
+    await screen.findByTestId("trace-headline");
+    const green = badge().className;
+    fireEvent.click(button());
+    await waitFor(() => expect(screen.getByTestId("trace-headline").textContent).toContain("1 test was reported failed or not run: see below."));
+    expect(badge().textContent).toBe("Complete"); // the outcome's own word is kept
+    expect(badge().className).not.toBe(green); // but it is not drawn the way a chain with nothing reported is
+    expect(badge().className).toContain("warn");
+  });
+
+  it("keeps a complete chain with nothing failed green, and adds no sentence", async () => {
+    await checked();
+    const badge = screen.getByTestId("trace-headline").previousElementSibling as HTMLElement;
+    expect(badge.className).toContain("ok");
+    expect(screen.getByTestId("trace-headline").textContent).not.toMatch(/reported failed/);
+  });
+
+  it("says how many tests of a requirement are not listed, under that requirement's own list", async () => {
+    const tests = Array.from({ length: 50 }, (_, i) => ({ ref: `tests/t.py::case_${i}`, found: true, status: "passed" }));
+    await checked(sampleTrace({ rows: [sampleTraceRow("R1", { tests, tests_left_out: 12 }), sampleTraceRow("R2")] }));
+    const [first, second] = requirements();
+    expect(within(first).getAllByRole("listitem").length).toBeGreaterThanOrEqual(50);
+    expect(within(first).getByText("12 more tests of this requirement are not listed.")).toBeTruthy();
+    expect(first.textContent).toContain("62 tests");
+    expect(within(second).queryByText(/not listed/)).toBeNull();
+    // Not even an empty paragraph is drawn for a requirement that left nothing out (it would add a gap under every row).
+    expect(second.querySelector("p")).toBeNull();
+    expect(first.querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it("tells the person only the folder's name is shown back, not its path", async () => {
+    render(<PlanTrace planId="p" repoHint="C:/proj" />);
+    expect(screen.getByText(/it is not kept, and only its name is shown back/)).toBeTruthy();
+    expect(screen.queryByText(/never shown back/)).toBeNull();
+  });
+
   it("says nothing was started when no task files are there yet, without a list of requirements", async () => {
     await checked(sampleTrace({ outcome: "not_started", rows: [], counts: { passed: 0, failed: 0, "not run": 0, unreported: 0 } }));
-    expect(screen.getByTestId("trace-headline").textContent).toBe("There is nothing to trace yet: the task files have not been written.");
+    const text = screen.getByTestId("trace-headline").textContent ?? "";
+    expect(text).toMatch(/^There is nothing to trace: no task files were found in that folder/);
+    expect(text).toMatch(/not the folder/); // a wrong folder is a possible reason, so it is said
     expect(screen.queryByRole("list", { name: "Requirements" })).toBeNull();
   });
 

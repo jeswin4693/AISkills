@@ -14,6 +14,7 @@ import {
   headline,
   moreAttentionNote,
   moreRowsNote,
+  moreTestsNote,
   notRunLines,
   outcomeLabel,
   outcomeTone,
@@ -97,7 +98,7 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
           />
         )}
       </Field>
-      <p className="-mt-1 text-xs text-muted">The folder is used for this check only: it is not kept, and it is never shown back.</p>
+      <p className="-mt-1 text-xs text-muted">The folder is used for this check only: it is not kept, and only its name is shown back.</p>
       <p id="trace-why" role="status" aria-live="polite" className="text-sm text-warn">
         {issue ?? ""}
       </p>
@@ -118,7 +119,7 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
       <div role="status" aria-live="polite">
         {view && (
           <div className="flex flex-wrap items-center gap-2 text-sm">
-            <Badge tone={outcomeTone(view.outcome)}>{outcomeLabel(view.outcome)}</Badge>
+            <Badge tone={outcomeTone(view.outcome, view.attention.length)}>{outcomeLabel(view.outcome)}</Badge>
             <span data-testid="trace-headline" className="font-medium break-words">
               {headline(view)}
             </span>
@@ -162,6 +163,7 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
                         ))}
                       </ul>
                     )}
+                    {moreTestsNote(r.tests_left_out) && <p className="pl-6 text-xs text-muted">{moreTestsNote(r.tests_left_out)}</p>}
                   </li>
                 ))}
               </ul>

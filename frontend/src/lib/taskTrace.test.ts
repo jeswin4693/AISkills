@@ -9,6 +9,7 @@ import {
   countsLine,
   moreAttentionNote,
   moreRowsNote,
+  moreTestsNote,
   folderIssue,
   hasChain,
   headline,
@@ -58,6 +59,31 @@ describe("headline", () => {
     expect(text).toMatch(/does not know/);
   });
 
+  it("says so, in the same line, when the chain is complete but tests were reported failed or not run", () => {
+    const attention = [{ ref: "tests/t.py::a", status: "failed" }];
+    const one = headline({ outcome: "complete", rows: [row("R1")], notes: [], attention });
+    expect(one).toMatch(/^The chain is complete/);
+    expect(one).toContain("1 test was reported failed or not run: see below.");
+    const two = headline({ outcome: "complete", rows: [row("R1")], notes: [], attention: [...attention, { ref: "tests/t.py::b", status: "not run" }] });
+    expect(two).toContain("2 tests were reported failed or not run: see below.");
+    // Nothing is added when there is nothing to add, and the words still claim nothing about the work.
+    expect(headline({ outcome: "complete", rows: [row("R1")], notes: [], attention: [] })).not.toMatch(/reported failed/);
+    expect(one).not.toMatch(CLAIMS);
+  });
+
+  it("does not add the failed-tests sentence to an outcome that is not complete (they have their own words)", () => {
+    const attention = [{ ref: "tests/t.py::a", status: "failed" }];
+    for (const outcome of OUTCOMES.filter((o) => o !== "complete")) expect(headline({ outcome, rows: [row("R1")], notes: [], attention }), outcome).not.toMatch(/reported failed/);
+  });
+
+  it("says a folder with no task files may be the wrong folder, and does not say the files have not been written", () => {
+    const text = headline({ outcome: "not_started", rows: [], notes: [] });
+    expect(text).toMatch(/no task files were found/i);
+    expect(text).toMatch(/not the folder/i);
+    expect(text).not.toMatch(/have not been written/);
+    expect(text).not.toMatch(CLAIMS);
+  });
+
   it("counts the checks that did not run when the outcome is partial, with the right noun", () => {
     expect(headline({ outcome: "partial", rows: [], notes: ["a"] })).toContain("1 check did not run");
     expect(headline({ outcome: "partial", rows: [], notes: ["a", "b", "c"] })).toContain("3 checks did not run");
@@ -81,6 +107,19 @@ describe("outcomeTone", () => {
     expect(outcomeTone("unreadable")).toBe("bad");
     expect(outcomeTone("not_started")).toBe("neutral");
     expect(outcomeTone("surprise" as TraceOutcome)).toBe("warn"); // an answer this page does not know is never green
+  });
+});
+
+describe("outcomeTone and tests reported failed or not run", () => {
+  it("is amber, not green, for a complete chain in which a test was reported failed or not run", () => {
+    expect(outcomeTone("complete", 1)).toBe("warn");
+    expect(outcomeTone("complete", 40)).toBe("warn");
+    expect(outcomeTone("complete", 0)).toBe("ok");
+    expect(outcomeTone("complete")).toBe("ok");
+  });
+
+  it("leaves every other outcome as it was, whatever the tests said", () => {
+    for (const outcome of OUTCOMES.filter((o) => o !== "complete")) expect(outcomeTone(outcome, 3), outcome).toBe(outcomeTone(outcome));
   });
 });
 
@@ -183,6 +222,16 @@ describe("rowLine", () => {
     expect(rowLine(row("R6", { tests: [test({ found: false, status: "" }), test({ found: null, status: "" })] }))).toContain("(found 0, reported 0)");
   });
 
+  it("counts the tests the checker left out of the list, so 50 listed of 60 is never called 50 tests", () => {
+    const listed = Array.from({ length: 50 }, () => test());
+    const line = rowLine(row("R7", { tests: listed, tests_left_out: 10 }));
+    expect(line).toContain("60 tests");
+    expect(line).toContain("(found 50, reported 50 among the 50 listed)");
+    // A requirement that left nothing out reads as before, and so does one from a server that sends no count.
+    expect(rowLine(row("R8", { tests: listed, tests_left_out: 0 }))).toContain("50 tests (found 50, reported 50)");
+    expect(rowLine(row("R9", { tests: listed }))).toContain("50 tests (found 50, reported 50)");
+  });
+
   it("says a test was not looked up, never that it was found", () => {
     expect(rowLine(row("R4", { tests: [test({ found: null, status: "" })] }))).toContain("found not checked");
   });
@@ -222,6 +271,15 @@ describe("what a cut list says", () => {
     expect(moreAttentionNote(0)).toBeNull();
     expect(moreAttentionNote(1)).toBe("1 more test reported failed or not run is not shown.");
     expect(moreAttentionNote(5)).toBe("5 more tests reported failed or not run are not shown.");
+  });
+});
+
+describe("moreTestsNote", () => {
+  it("says how many tests of one requirement are not listed, and nothing when none is", () => {
+    expect(moreTestsNote(10)).toBe("10 more tests of this requirement are not listed.");
+    expect(moreTestsNote(1)).toBe("1 more test of this requirement is not listed.");
+    expect(moreTestsNote(0)).toBeNull();
+    expect(moreTestsNote(undefined)).toBeNull();
   });
 });
 

@@ -10,16 +10,19 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ..builder.errors import BadRequest
 from ..builder.plans import plan_task
 from ..conductor.suite import Suite, SuiteError, build_suite, check_suite, describe, suite_zip
 from ..conductor.trace_view import TraceRefused, trace_project
+from ..library import SkillSource, import_source
 from .builds import get_builder
-from .scope import user_id
+from .scope import user_id, user_library
+from .views import import_view
 
+SAVED_NOTE = "saved from an approved task plan"  # fixed text: a version's note never holds a word a person or a model wrote
 HOSTED_OFF = (
     "The task plan is turned off in the hosted version: it can read a folder on the server, not on your computer, and it would use the server's model. "
     "Use the local app or the command line on your own computer."
@@ -72,6 +75,14 @@ class TraceBody(BaseModel):
     folder: str = Field(min_length=1, max_length=4096)
 
 
+class SaveSuiteBody(BaseModel):
+    """Whether the suite carries the enforcement hook, and nothing else: the name and the files are the approved plan's own, so a body that tries to give them is refused."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hooks: StrictBool = False  # a real boolean: "yes" and 1 are refused, because the hook runs on the machine where the suite is loaded
+
+
 def _off(request: Request, why: str = HOSTED_OFF) -> None:
     if request.app.state.hosted is not None:
         raise HTTPException(403, why)
@@ -101,6 +112,12 @@ def _suite_of(request: Request, pid: str, hooks: bool = False) -> Suite:
         return build_suite(plan, markdown, approval, hooks=hooks)
     except SuiteError as exc:
         raise BadRequest(str(exc)) from exc
+
+
+def _failed_checks(suite: Suite) -> str:
+    """The suite's failed checks as one piece of a sentence, or an empty string when none failed: the zip and the save refuse with the same list."""
+    failed = [c for c in check_suite(suite) if c.status == "failed"]
+    return "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed)
 
 
 def plans_router() -> APIRouter:
@@ -155,10 +172,25 @@ def plans_router() -> APIRouter:
         """The same suite as a zip, with or without the hook as the preview was. Not handed over when a check failed: the preview shows which."""
         _off(request)
         suite = _suite_of(request, pid, hooks)
-        failed = [c for c in check_suite(suite) if c.status == "failed"]
+        failed = _failed_checks(suite)
         if failed:
-            raise BadRequest("The suite did not pass its checks, so it is not handed over: " + "; ".join(f"{c.name} ({c.detail})" if c.detail else c.name for c in failed))
+            raise BadRequest("The suite did not pass its checks, so it is not handed over: " + failed)
         return Response(suite_zip(suite), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{suite.name}.zip"'})
+
+    @r.post("/plans/{pid}/suite/save")
+    def suite_save(pid: str, body: SaveSuiteBody, request: Request) -> JSONResponse:
+        """Keep the suite of an approved plan in this person's plugin library (slice BH, docs/suite-to-library.md): the server makes the same suite the zip holds and imports it through the
+        library's own checked import, so what is kept is byte for byte the zip. 409 while the plan is not approved; 400 when its record changed or a suite check failed (nothing is kept);
+        422 when the library refuses it. The same suite saved again is not a second version; with the hook it is the next one, with a risk diff. No model is asked and nothing in the
+        project is touched. The note on the version is fixed text: nothing the person or a model wrote goes into it."""
+        _off(request)
+        suite = _suite_of(request, pid, body.hooks)
+        failed = _failed_checks(suite)
+        if failed:
+            raise BadRequest("The suite did not pass its checks, so it is not saved: " + failed)
+        library = user_library(request).for_kind("plugin")
+        report = import_source(SkillSource(suite.files, [], "saved", suite.name, suite.name), library, note=SAVED_NOTE)
+        return JSONResponse({**import_view(report), "suite": suite.name, "hooks": suite.hooks}, status_code=422 if report.refused else 200)
 
     @r.post("/plans/{pid}/trace")
     async def trace(pid: str, body: TraceBody, request: Request) -> dict:

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, checkCounts, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, statusLabel, suiteHeadline, tokensText } from "./suite";
-import type { SuiteCheck, SuiteFile, SuiteView } from "./types";
+import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, SAVE_BUTTON, SAVE_TEXT, checkCounts, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline, tokensText } from "./suite";
+import type { RiskInfo, SuiteCheck, SuiteFile, SuiteSaveResult, SuiteView } from "./types";
 
 const check = (status: string, name = "a check"): SuiteCheck => ({ name, status, detail: "" });
 const file = (path: string, role: SuiteFile["role"], tokens = 100): SuiteFile => ({ path, role, size: tokens * 4, tokens, text: "x" });
@@ -146,5 +146,98 @@ describe("the choice of the hook", () => {
     expect(hookState(view({ hooks: false }), true)).toContain("The download is still the suite shown here, without it.");
     expect(hookState(view({ hooks: true }), false)).toContain("The download is still the suite shown here, with it.");
     expect(hookState(view({ hooks: false }), true)).toContain("build it again");
+  });
+});
+
+// ---- saving a suite to the plugin library (slice BH) ----
+
+function saved(over: Partial<SuiteSaveResult> = {}): SuiteSaveResult {
+  const version = { name: "task-ab12cd34", version: 1, tag: "v1", created_at: "", content_hash: "", files: {}, source_kind: "saved", source_label: "", note: "", skill_version: "", checks: [] };
+  return { refused: false, created: true, name: "task-ab12cd34", version, previous: null, checks: [], changes: [], risk: null, suite: "task-ab12cd34", hooks: false, ...over };
+}
+
+const risk = (level: RiskInfo["level"], riskier = 0, look = 0): RiskInfo => ({ older: "v1", newer: "v2", level, counts: { riskier, look, safer: 0 }, changes: [], note: "" });
+const file2 = (): SuiteSaveResult["changes"][number] => ({ path: "a", status: "changed", text: "", binary: false });
+
+describe("the button that saves a suite", () => {
+  it("is named for what it does and where it goes", () => {
+    expect(SAVE_BUTTON).toBe("Save to the plugin library");
+  });
+
+  it("says before anybody presses it that the suite holds the plan's own words, that the copy stays on this computer and an export hands it on, and that no model is asked", () => {
+    expect(SAVE_TEXT).toContain("plugin library");
+    expect(SAVE_TEXT).toContain("this computer");
+    expect(SAVE_TEXT).toMatch(/your request/);
+    expect(SAVE_TEXT).toMatch(/your answers/);
+    expect(SAVE_TEXT).toMatch(/export/);
+    expect(SAVE_TEXT).toMatch(/no model is asked/i);
+    expect(SAVE_TEXT.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
+  });
+
+  it("is off, with the reason, only while a check has failed: a warning or a check that did not run does not stop a save", () => {
+    expect(saveBlocked(view({ checks: [check("passed"), check("warning"), check("not run")] }))).toBeNull();
+    expect(saveBlocked(view({ checks: [check("passed"), check("failed")] }))).toBe("A check failed, so the suite is not saved: see the checks above.");
+  });
+});
+
+describe("what a save says happened", () => {
+  it("names the first version of a suite and says nothing about risk, because there is nothing to compare with", () => {
+    const m = savedMessage(saved());
+    expect(m.tone).toBe("ok");
+    expect(m.title).toBe("Saved 'task-ab12cd34' as v1 in the plugin library.");
+    expect(m.notes).toEqual([]);
+  });
+
+  it("says when what was saved carries the hook, and what that means", () => {
+    const m = savedMessage(saved({ hooks: true }));
+    expect(m.notes).toEqual(["This version carries the enforcement hook, which runs on the computer where the suite is loaded."]);
+  });
+
+  it("calls a later version the next one after its predecessor and counts the files that changed, in the singular too", () => {
+    const two = { tag: "v2", version: 2 };
+    const base = saved().version!;
+    const m = savedMessage(saved({ version: { ...base, ...two }, previous: "v1", changes: [file2(), file2(), file2()], risk: risk("no_new_risk") }));
+    expect(m.title).toBe("Saved 'task-ab12cd34' as v2, the next version after v1, in the plugin library.");
+    expect(m.notes[0]).toBe("3 files changed since v1.");
+    expect(savedMessage(saved({ version: { ...base, ...two }, previous: "v1", changes: [file2()] })).notes[0]).toBe("1 file changed since v1.");
+  });
+
+  it("says in the singular and the plural how many changes make a version riskier, and sends the person to read them in the library", () => {
+    const base = saved().version!;
+    const v2 = { ...base, tag: "v2", version: 2 };
+    const one = savedMessage(saved({ version: v2, previous: "v1", risk: risk("more_risk", 1) })).notes.join(" ");
+    const many = savedMessage(saved({ version: v2, previous: "v1", risk: risk("more_risk", 2) })).notes.join(" ");
+    expect(one).toContain("Compared with v1, 1 change makes it riskier. Read it in the library before you load it.");
+    expect(many).toContain("Compared with v1, 2 changes make it riskier. Read them in the library before you load it.");
+  });
+
+  it("says when changes need a look, and when none makes it riskier, and that this compares two versions and never says a suite is safe", () => {
+    const base = saved().version!;
+    const v2 = { ...base, tag: "v2", version: 2 };
+    const look = savedMessage(saved({ version: v2, previous: "v1", risk: risk("look", 0, 2) })).notes.join(" ");
+    const none = savedMessage(saved({ version: v2, previous: "v1", risk: risk("no_new_risk") })).notes.join(" ");
+    expect(look).toContain("Compared with v1, 2 changes need a look. Read them in the library.");
+    expect(none).toContain("Compared with v1, no change makes it riskier.");
+    expect(none).toContain("This compares the two versions: it is not a check that the suite is harmless.");
+    for (const text of [look, none]) expect(text.toLowerCase()).not.toMatch(/\b(is|are|was|looks) safe\b/);
+  });
+
+  it("says that the same suite was already there and that nothing new was saved", () => {
+    const m = savedMessage(saved({ created: false }));
+    expect(m.tone).toBe("ok");
+    expect(m.title).toBe("Already in the library: 'task-ab12cd34' has these same files as v1, so nothing new was saved.");
+  });
+
+  it("says a refusal in words, in the bad tone, and that nothing was saved", () => {
+    const m = savedMessage(saved({ refused: true, created: false, version: null }));
+    expect(m.tone).toBe("bad");
+    expect(m.title).toBe("Refused: nothing was saved.");
+    expect(m.notes).toEqual(["The library's own checks failed. They are listed below."]);
+  });
+
+  it("falls back to the suite's own name when the answer has none, and never says undefined or null", () => {
+    const m = savedMessage(saved({ name: null, version: null }));
+    expect(m.title).toBe("Saved 'task-ab12cd34' in the plugin library.");
+    expect(JSON.stringify(m)).not.toMatch(/undefined|null/);
   });
 });

@@ -1,9 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import Link from "next/link";
+import { useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, statusLabel, suiteHeadline, tokensText } from "@/lib/suite";
-import type { SuiteView } from "@/lib/types";
+import { withKindParam } from "@/lib/kind";
+import {
+  GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, SAVE_BUTTON, SAVE_TEXT, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline,
+  tokensText,
+} from "@/lib/suite";
+import type { SuiteSaveResult, SuiteView } from "@/lib/types";
+import { CheckList } from "../CheckList";
 import { Alert, Badge, Button } from "../ui";
 
 const TONE = { passed: "ok", warning: "warn", failed: "bad" } as const;
@@ -13,6 +19,8 @@ const TONE = { passed: "ok", warning: "warn", failed: "bad" } as const;
  * ask: no model is asked, nothing is installed or changed, nothing is stored. Every check that ran is shown beside what did NOT run. A skill is guidance: nothing in the suite enforces a rule,
  * unless the person asks for the hook (slice AQ, step C3): a guard of the file tools that runs on the computer where the suite is loaded. The person is asked first, and the box starts CLEARED.
  * The zip repeats the choice the suite on screen was BUILT with, never the box's current state, so what is downloaded is what was looked at.
+ * The same goes for "Save to the plugin library" (slice BH): the server makes the suite again from the approved plan with that choice and keeps it through the library's checked import, so
+ * what is kept is what the zip holds. What a save says belongs to the suite on screen, so building it again clears the sentence.
  */
 export function PlanSuite({ planId }: { planId: string }) {
   const [withHook, setWithHook] = useState(false);
@@ -22,10 +30,16 @@ export function PlanSuite({ planId }: { planId: string }) {
   const [shown, setShown] = useState<string | null>(null); // the path of the file being read
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [keeping, setKeeping] = useState(false);
+  const [kept, setKept] = useState<SuiteSaveResult | null>(null);
+  const [keepError, setKeepError] = useState<string | null>(null);
+  const keepLock = useRef(false); // a second click in the same moment must not make a second request
 
   async function build() {
     setBusy(true);
     setError(null);
+    setKept(null); // what a save said was about the suite that was on screen then
+    setKeepError(null);
     try {
       setSuite(await api.planSuite(planId, withHook));
       setShown(null);
@@ -56,7 +70,26 @@ export function PlanSuite({ planId }: { planId: string }) {
     }
   }
 
+  /** Keep it in the plugin library. The choice sent is the one the suite on screen was built with, as for the zip. A refusal in words is shown and the button can be pressed again. */
+  async function keep() {
+    if (!suite || keepLock.current) return;
+    keepLock.current = true;
+    setKeeping(true);
+    setKeepError(null);
+    setKept(null);
+    try {
+      setKept(await api.saveSuite(planId, suite.hooks));
+    } catch (err) {
+      setKeepError(err instanceof Error ? err.message : String(err));
+    } finally {
+      keepLock.current = false;
+      setKeeping(false);
+    }
+  }
+
   const blocked = suite ? downloadBlocked(suite) : null;
+  const saveWhyNot = suite ? saveBlocked(suite) : null;
+  const message = kept ? savedMessage(kept) : null;
   const open = suite?.files.find((f) => f.path === shown) ?? null;
 
   return (
@@ -200,6 +233,42 @@ export function PlanSuite({ planId }: { planId: string }) {
               <span className="font-mono">.claude/skills</span>
               {suite.hooks ? " (do not copy only the skills: they speak of a hook that would not be there)" : ""}. Nothing was installed by this page.
             </p>
+          </div>
+
+          <div className="space-y-1.5">
+            {saveWhyNot ? (
+              <>
+                <Button disabled>{SAVE_BUTTON}</Button>
+                <p className="text-warn">{saveWhyNot}</p>
+              </>
+            ) : (
+              <Button onClick={() => void keep()} busy={keeping} disabled={keeping}>
+                {SAVE_BUTTON}
+              </Button>
+            )}
+            <p className="text-muted">{SAVE_TEXT}</p>
+            {keepError && (
+              <Alert tone="bad" title="The suite could not be saved" onDismiss={() => setKeepError(null)}>
+                {keepError}
+              </Alert>
+            )}
+            {kept && message && (
+              <Alert tone={message.tone} title={message.title}>
+                {message.notes.map((note) => (
+                  <p key={note}>{note}</p>
+                ))}
+                {kept.refused ? (
+                  <CheckList checks={kept.checks} />
+                ) : (
+                  <p>
+                    <Link href={withKindParam(`/library/${kept.name ?? kept.suite}`, "plugin")} className="font-medium text-accent underline">
+                      Open it in the library
+                    </Link>{" "}
+                    to export it or install it from a folder.
+                  </p>
+                )}
+              </Alert>
+            )}
           </div>
         </div>
       )}

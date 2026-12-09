@@ -1,6 +1,6 @@
 import type {
   AdminPeople, AuthStatus, BuildSession, BuildSummary, CallGraph, CasesView, FunctionSearch, DeleteReport, EraseReport, ScanPreview, ScanRun, ScanRunSummary, ScanStart, QualityReport, DiffResult, EvalPreview, EvalRun, EvalRunSummary, EvidenceDoc, FileText, Guide, Health, HookInfo, ImportResult, InstallRequest, InstallResult, KindInfo, PluginPreview, PluginRequest, PluginSaveResult, ProviderStatus,
-  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, SuiteView, TaskTraceView, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
+  ModelCheckReport, MyModelView, MySpace, Person, PlanAnswersRequest, PlanApproveResult, PlanRequest, PlanSessionView, PlanSummary, RecheckReport, ReplanRequest, SuiteSaveResult, SuiteView, TaskTraceView, RepoAnalysis, RescanResult, SandboxStatus, SaveMyModelResult, SaveResult, SaveSettingsResult, SettingsView,
   SkillSummary, SuggestRun, SuggestRunSummary, TaskPlan, VersionInfo,
 } from "./types";
 
@@ -193,6 +193,15 @@ export const api = {
     const res = await send(`/api/plans/${encodeURIComponent(id)}/suite.zip${hooks ? "?hooks=1" : ""}`);
     if (!res.ok) await json(res); // throws the server's own words
     return res.blob();
+  },
+  /** Keep the suite in the plugin library (slice BH). The server makes the suite again and imports it, so nothing but the choice of the hook is sent: what is kept cannot differ from the zip.
+   * 200 and 422 both carry the library's report (kept or unchanged, or refused with the checks that failed); any other refusal (not approved, record changed, a failed suite check) is an error in words. */
+  async saveSuite(id: string, hooks = false): Promise<SuiteSaveResult> {
+    const res = await send(`/api/plans/${encodeURIComponent(id)}/suite/save`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ hooks }) });
+    // FastAPI also answers 422 for a body it could not read ({detail: [...]}): that is not an import report, and drawn as one it would be shown as a save. Only a body that is a report is returned as one.
+    const result = await json<SuiteSaveResult | { detail: unknown }>(res, [422]);
+    if (!("refused" in result)) throw new ApiError(res.status, detailOf(result, "The request could not be read."));
+    return result;
   },
   /** Do the task files an agent wrote in the project line up (slice BF)? Reads only: no model, nothing sent, nothing written. A POST because a folder is not part of a URL. 400 is a refusal in words. */
   traceTask: (id: string, folder: string) => post<TaskTraceView>(`/api/plans/${encodeURIComponent(id)}/trace`, { folder }),

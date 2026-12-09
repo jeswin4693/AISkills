@@ -917,6 +917,67 @@ try {
     assert.ok(overflow <= 1, `the suite makes the page scroll sideways by ${overflow}px`);
     await page.setViewportSize({ width: 1280, height: 900 });
   });
+  // Slice BH: the suite on screen can be kept in the plugin library. The SERVER makes the suite again from the approved plan and imports it through the library's checked import, so the page sends only the
+  // hook choice. The suite on screen here is the one built without the hook. Nothing is kept until the button is pressed, and the library of this run is a throwaway one.
+  const saveButton = () => suiteBox().getByRole("button", { name: "Save to the plugin library" });
+  const suiteName = async () => (await suiteBox().getByText(/^task-[0-9a-f]{8}\./).innerText()).slice(0, 13);
+  const keptVersions = async (name) => {
+    const res = await fetch(`${API}/api/library/${name}?kind=plugin`);
+    return res.ok ? (await res.json()).versions : [];
+  };
+  await step("the suite is kept in the plugin library only when asked: the text before the button says what it holds, and the library then holds version 1 with exactly the files that were on screen", async () => {
+    const name = await suiteName();
+    await suiteBox().getByText(/Keeps a copy of this suite in this app's plugin library, on this computer/).waitFor();
+    await suiteBox().getByText(/your request, your answers, the rules and the allowed files/).waitFor();
+    assert.equal((await keptVersions(name)).length, 0, "nothing is kept until the button is pressed");
+    const onScreen = (await suiteBox().locator("li button span.font-mono").allInnerTexts()).sort();
+    assert.ok(onScreen.length > 10, `the files on screen were not read (${onScreen.length})`);
+    await saveButton().click();
+    await suiteBox().getByText(`Saved '${name}' as v1 in the plugin library.`).waitFor();
+    const versions = await keptVersions(name);
+    assert.equal(versions.length, 1, "one version is kept");
+    assert.equal(versions[0].source_kind, "saved");
+    assert.equal(versions[0].note, "saved from an approved task plan", "the note is fixed text: nothing the person wrote is in it");
+    assert.deepEqual(Object.keys(versions[0].files).sort(), onScreen, "the library holds exactly the files that were on screen");
+    const text = await suiteBox().innerText();
+    assert.ok(!/\bsafe\b/i.test(text) && !text.includes(scratch), "a save never calls the suite safe and shows no folder path");
+    await shot(page, "34z-plan-suite-saved");
+  });
+  await step("the link under the answer opens the entry in the plugin library", async () => {
+    const name = await suiteName();
+    const link = suiteBox().getByRole("link", { name: "Open it in the library" });
+    assert.equal(await link.getAttribute("href"), `/library/${name}?kind=plugin`);
+    const other = await context.newPage(); // a second window: this page keeps its suite
+    try {
+      await other.goto(UI + (await link.getAttribute("href")));
+      await other.getByText(name).first().waitFor();
+      await other.getByText("v1").first().waitFor();
+    } finally {
+      await other.close();
+    }
+  });
+  await step("saving the same suite again changes nothing: the page says it was already there, and the library still holds one version", async () => {
+    const name = await suiteName();
+    await saveButton().click();
+    await suiteBox().getByText(`Already in the library: '${name}' has these same files as v1, so nothing new was saved.`).waitFor();
+    assert.equal((await keptVersions(name)).length, 1, "a repeat makes no second version");
+  });
+  await step("a save the server refuses (the plan was reopened in another window) is explained in place, the page stays where it is and nothing is kept", async () => {
+    const before = page.url();
+    const name = await suiteName();
+    await page.route("**/suite/save", (route) => route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "Approve the plan first: a suite is made from a plan a person approved." }) }));
+    try {
+      await saveButton().click();
+      // the same words are still on screen from the zip's refusal above, so this reads only the alert of the save
+      const refused = suiteBox().getByRole("alert").filter({ hasText: "The suite could not be saved" });
+      await refused.getByText("Approve the plan first: a suite is made from a plan a person approved.").waitFor();
+      assert.equal(page.url(), before, "a refusal must never replace the tab");
+      assert.equal(await suiteBox().getByText(/^Already in the library:/).count(), 0, "the old sentence is taken away while a new request is out and after it fails");
+      assert.equal((await keptVersions(name)).length, 1, "nothing was added");
+    } finally {
+      await page.unroute("**/suite/save"); // a failure here must not leave the next save answered by this stand-in
+    }
+  });
   // Slice AQ (Task Conductor step C3): the enforcement hook is a choice the person is asked about first. The suite built above has none.
   const hookBox = () => suiteBox().getByRole("checkbox", { name: "Include the enforcement hook" });
   await step("the enforcement hook is asked about first: the box starts cleared, and says what the hook is, what it needs and what it does not see", async () => {
@@ -976,6 +1037,26 @@ try {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, `the suite with the hook makes the page scroll sideways by ${overflow}px`);
     await page.setViewportSize({ width: 1280, height: 900 });
+  });
+  await step("the same plan kept with the hook is version 2: the page counts the files that changed, says what got riskier and never calls it safe, and version 1 is left as it was", async () => {
+    const name = await suiteName();
+    const before = await keptVersions(name);
+    assert.equal(before.length, 1);
+    await saveButton().click();
+    await suiteBox().getByText(`Saved '${name}' as v2, the next version after v1, in the plugin library.`).waitFor();
+    await suiteBox().getByText(/^\d+ files? changed since v1\.$/).waitFor();
+    await suiteBox().getByText(/Compared with v1, \d+ changes? makes? it riskier\./).waitFor();
+    await suiteBox().getByText("This version carries the enforcement hook, which runs on the computer where the suite is loaded.").waitFor();
+    const after = await keptVersions(name); // the library lists the newest version first
+    assert.equal(after.length, 2, "the second version is kept");
+    const v1 = after.find((v) => v.version === 1);
+    const v2 = after.find((v) => v.version === 2);
+    assert.ok(v1 && v2, "the library holds versions 1 and 2");
+    assert.ok(Object.keys(v2.files).includes("hooks/hooks.json") && !Object.keys(v1.files).includes("hooks/hooks.json"), "only version 2 carries the hook's files");
+    assert.deepEqual(v1.files, before[0].files, "version 1 is untouched");
+    const text = await suiteBox().innerText();
+    assert.ok(!/\b(is|are|was|looks) safe\b/i.test(text), "a risk comparison is never a verdict that the suite is safe");
+    await shot(page, "34z-plan-suite-saved-hook");
   });
   // Slice BF: the four files an agent writes for this plan (requirements, design, tasks, test results) are checked by the SAME checker as the command `skillforge trace`, through the real route. No model is
   // involved. The plan is tier 2, so its suite has a requirements phase. The files and the test they name are written into the project folder here and taken away again in `finally`, so the steps that

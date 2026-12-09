@@ -1051,6 +1051,12 @@ export interface SuiteView {
   guard: { title: string; summary: string } | null;
 }
 
+/** The answer of "Save to the plugin library" (slice BH): the library's own import report, and which suite it was and whether it carries the hook. 200 and 422 both carry it. */
+export interface SuiteSaveResult extends ImportResult {
+  suite: string;
+  hooks: boolean;
+}
+
 // ---- the requirement-to-test chain of an approved plan's task files (slice BF; the checker is slice AR's `trace_chain.py`, unchanged) ----
 
 /** `complete`: every reference lines up; `partial`: no gap in the checks that ran, but a check did not run (never shown as complete); `gaps`; `not_started`: no task files yet; `unreadable`: a file could not be read. */

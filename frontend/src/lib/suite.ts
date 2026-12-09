@@ -1,5 +1,5 @@
 import { plural } from "./format";
-import type { SuiteCheck, SuiteFile, SuiteView } from "./types";
+import type { RiskInfo, SuiteCheck, SuiteFile, SuiteSaveResult, SuiteView } from "./types";
 
 // The page's own rules for showing a suite (slice AP). The SERVER makes the suite and runs every check; this only says what it found. Nothing here says a suite is safe: a check is
 // passed only if it ran, and what did not run is counted and shown beside what did.
@@ -92,4 +92,57 @@ export function leftOutText(count: number): string {
   return count === 1
     ? "1 file was left out of the allowed list because its name is not plain text."
     : `${count} files were left out of the allowed list because their names are not plain text.`;
+}
+
+// ---- saving a suite to the plugin library (slice BH) ----
+// The SERVER makes the suite again and imports it through the library's own checked import, so what is kept is what the zip holds. This only says what happened. Nothing here says a
+// suite is safe: a saved suite has passed the library's checks, and a risk comparison between two versions is a comparison, not a verdict.
+
+export const SAVE_BUTTON = "Save to the plugin library";
+
+/** Said beside the button, before anybody presses it: what the suite holds, where the copy goes and who it can reach. */
+export const SAVE_TEXT =
+  "Keeps a copy of this suite in this app's plugin library, on this computer, so you can open it there, export it or install it from a folder later. The suite holds the text of your approved plan " +
+  "(your request, your answers, the rules and the allowed files), and a library export hands that text on. No model is asked and nothing is sent anywhere; the files kept are the files the zip holds.";
+
+/** Why a save is not offered, or null. The server refuses it too: this says why before anyone clicks. */
+export function saveBlocked(view: SuiteView): string | null {
+  return view.checks.some((c) => c.status === "failed") ? "A check failed, so the suite is not saved: see the checks above." : null;
+}
+
+export interface SavedMessage {
+  tone: "ok" | "bad";
+  title: string;
+  notes: string[];
+}
+
+/** What the risk comparison with the earlier version found, in words that count changes and never call a suite safe. Null when nothing was compared. */
+function riskNote(risk: RiskInfo | null, previous: string | null): string | null {
+  if (!risk || !previous) return null;
+  const riskier = risk.counts.riskier;
+  const look = risk.counts.look;
+  if (riskier > 0) {
+    return riskier === 1
+      ? `Compared with ${previous}, 1 change makes it riskier. Read it in the library before you load it.`
+      : `Compared with ${previous}, ${riskier} changes make it riskier. Read them in the library before you load it.`;
+  }
+  if (look > 0) return `Compared with ${previous}, ${look === 1 ? "1 change needs" : `${look} changes need`} a look. Read ${look === 1 ? "it" : "them"} in the library.`;
+  return `Compared with ${previous}, no change makes it riskier. This compares the two versions: it is not a check that the suite is harmless.`;
+}
+
+/** The sentence a save ends in. A refusal is bad and says nothing was saved; a repeat says nothing new was saved; a first version has nothing to compare with. */
+export function savedMessage(r: SuiteSaveResult): SavedMessage {
+  const name = r.name ?? r.suite;
+  const tag = r.version?.tag ?? null;
+  if (r.refused) return { tone: "bad", title: "Refused: nothing was saved.", notes: ["The library's own checks failed. They are listed below."] };
+  if (!r.created) {
+    return { tone: "ok", title: `Already in the library: '${name}' has these same files${tag ? ` as ${tag}` : ""}, so nothing new was saved.`, notes: [] };
+  }
+  const as = tag ? ` as ${tag}${r.previous ? `, the next version after ${r.previous},` : ""}` : "";
+  const notes: string[] = [];
+  if (r.previous && r.changes.length > 0) notes.push(`${plural(r.changes.length, "file")} changed since ${r.previous}.`);
+  const risk = riskNote(r.risk, r.previous);
+  if (risk) notes.push(risk);
+  if (r.hooks) notes.push("This version carries the enforcement hook, which runs on the computer where the suite is loaded.");
+  return { tone: "ok", title: `Saved '${name}'${as} in the plugin library.`, notes };
 }

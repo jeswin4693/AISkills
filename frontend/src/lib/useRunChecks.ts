@@ -39,6 +39,7 @@ export function useRunChecks(planId: string, repo: string) {
       setPicked(null); // what was chosen belongs to the options it was chosen from
       setInstallState(false);
       setConfirmPackages(false);
+      setConfirmOutput(false); // the consent about the output was given for the project read before: a new read, possibly of another folder, asks again
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -313,7 +313,7 @@ export function PlanPage() {
             <>
               <PlanView plan={view.plan} answersBelow origin={view.origin} onOpenEarlier={(id) => guarded(() => void open(id))} busy={busy} />
               <Card className="space-y-6 p-5">
-                <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} />
+                <PlanAnswers key={view.id} view={view} onView={onView} onDirty={setDirty} frozen={busy} form={form} onReplan={replan} modelMissing={provider.data?.configured === false} />
                 {view.status === "approved" && view.approval && <PlanSuite key={`${view.id}:${view.approval.fingerprint}`} planId={view.id} />}
                 {view.status === "approved" && view.approval && <PlanRun key={`run:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} />}
               </Card>

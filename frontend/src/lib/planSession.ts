@@ -114,13 +114,20 @@ export function statusSentence(view: PlanSessionView, drafts: Drafts): string {
 /** Planning again, as the page decides it (slice AO). The SERVER checks everything again; this spares a round trip and says why the button is off. */
 
 /** Why "Plan again with my answers" cannot be pressed with the boxes and the form as they are, or null. What is typed counts (the page saves it first). */
-export function replanBlocked(view: PlanSessionView, drafts: Drafts, form: PlanForm): string | null {
+export function replanBlocked(view: PlanSessionView, drafts: Drafts, form: PlanForm, modelMissing = false): string | null {
   if (!Object.values(drafts.questions).some((text) => kept(text))) return "Answer at least one question first: there is nothing to plan again from.";
   if (draftProblem(view, drafts)) return "Fix the answer that has no words first."; // the answer's own warning is shown with it: this only says why the button is off
   const repo = view.plan.repo;
   if (repo && !form.repo.trim()) return `This plan was measured against "${repo}". Enter its folder or link in the form above (the folder is not kept).`;
-  return formProblem({ ...form, task: "" });
+  const other = formProblem({ ...form, task: "" });
+  if (other) return other;
+  // `modelMissing` is true only when the page READ the model's status and it said none is set up; a status that could not be read leaves the server to decide.
+  if (modelMissing && !form.noAi) return NO_MODEL_REPLAN;
+  return null;
 }
+
+/** Why the button is off when planning again would ask a model and none is set up (the Task Plan page says the same about making a plan). */
+export const NO_MODEL_REPLAN = "No AI model is set up, and planning again asks one. Set one up in Settings, or tick “Don't use a model” in the form above.";
 
 /** What is sent: the form's repository and options, and never a task. The request is the earlier plan's own, word for word. */
 export function replanRequest(form: PlanForm): ReplanRequest {

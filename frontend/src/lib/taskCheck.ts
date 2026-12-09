@@ -41,6 +41,16 @@ export const checkStatusLabel = (status: TaskCheckItemStatus): string => (status
 /** "Could not run" is neither a pass nor a failure: it is grey, so a check that never ran is never mistaken for one that passed. */
 export const statusTone = (status: TaskCheckItemStatus): "ok" | "bad" | "muted" => (status === "passed" ? "ok" : status === "failed" ? "bad" : "muted");
 
+/**
+ * Whether what a tool printed was cut, in words (slice BB task 5). The server keeps only the END of a long output and puts "..." in front of it (`check_parse.clean_output`: "..." and exactly
+ * `limit` characters, the limit the preview states). Only that exact shape is called cut: a project's own leading dots, or a length that is right without them, are not, and an unknown limit
+ * says nothing, so the page never claims a cut it cannot show.
+ */
+export function outputCutNote(output: string, limit: number | undefined): string | null {
+  if (!limit || !output.startsWith("...") || output.length !== limit + 3) return null;
+  return `Only the last ${limit.toLocaleString("en-US")} characters are shown: whatever the tool printed before that was cut off.`;
+}
+
 /** Why a check cannot be made yet, or null. The server checks all of this again: this says why before anyone clicks. */
 export function canCheck(run: Pick<TaskRun, "status" | "proposed">): string | null {
   if (run.status === "working") return "This run is still going. Wait for it to pause or end, then check its change.";

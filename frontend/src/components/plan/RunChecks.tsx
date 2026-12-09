@@ -34,7 +34,7 @@ export function RunChecksChoice({ checks, repoGiven }: { checks: RunChecksChoice
               Read what this project offers
             </Button>
             {!repoGiven && <p className="text-xs text-muted">Give the folder or link above first.</p>}
-            {checks.stale && <p className="text-xs text-warn">The folder in the box has changed since this was read. Read it again before starting.</p>}
+            <div role="status">{checks.stale && <p className="text-xs text-warn">The folder in the box has changed since this was read. Read it again before starting.</p>}</div>
           </div>
           {checks.asking && (
             <p role="status" className="flex items-center gap-2 text-muted">

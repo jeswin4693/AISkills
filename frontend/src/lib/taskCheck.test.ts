@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   LIMITS_SENTENCE, NONE, OUTCOME_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence, notOfferedLine,
-  offerKey, offerLabel, outcomeTone, pollAfterCheck, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
+  offerKey, offerLabel, outcomeTone, outputCutNote, pollAfterCheck, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
 } from "./taskCheck";
 import type { TaskCheck, TaskCheckInstall, TaskCheckOffer, TaskCheckOutcome, TaskCheckPreview } from "./types";
 
@@ -325,5 +325,32 @@ describe("a check in the list", () => {
     const line = checkLine(item({ status: "done", outcome: "" }));
     expect(line).toMatch(/did not finish/i);
     expect(line).not.toMatch(/undefined/);
+  });
+});
+
+// Slice BB task 5 (smaller issue "AU": the box of what a tool printed gave no clear sign that the start of it was cut off). The server keeps only the END of a long output and puts "..." in front
+// (`check_parse.clean_output`: "..." plus exactly `limit` characters). Only that exact shape is called cut.
+describe("outputCutNote", () => {
+  const LIMIT = 4000;
+
+  it("says the start was cut off, and how much is kept, for the shape the server makes", () => {
+    const cut = "..." + "x".repeat(LIMIT);
+    expect(outputCutNote(cut, LIMIT)).toBe("Only the last 4,000 characters are shown: whatever the tool printed before that was cut off.");
+  });
+
+  it("says nothing about output that was not cut", () => {
+    expect(outputCutNote("x".repeat(LIMIT), LIMIT)).toBeNull(); // exactly the limit is not cut
+    expect(outputCutNote("short", LIMIT)).toBeNull();
+    expect(outputCutNote("", LIMIT)).toBeNull();
+  });
+
+  it("does not take a project's own leading dots for a cut: the length has to be the cut shape's too", () => {
+    expect(outputCutNote("...and then it failed", LIMIT)).toBeNull();
+    expect(outputCutNote("x".repeat(LIMIT + 3), LIMIT)).toBeNull(); // the right length with no dots in front
+  });
+
+  it("says nothing when the limit is not known: it never guesses", () => {
+    expect(outputCutNote("..." + "x".repeat(LIMIT), undefined)).toBeNull();
+    expect(outputCutNote("..." + "x".repeat(LIMIT), 0)).toBeNull();
   });
 });

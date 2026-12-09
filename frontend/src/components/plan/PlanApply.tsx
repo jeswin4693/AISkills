@@ -123,6 +123,13 @@ export function PlanApply({ run, refresh = 0, onChanged }: { run: TaskRun; refre
           </ul>
         </div>
 
+        {/* A read that fails AFTER the section already shows a change keeps what was shown (the server judges every action again), so the person is told it may be old. */}
+        {error && (
+          <Alert tone="bad" title="The change could not be read again">
+            {error} What is shown here may be out of date. Use &ldquo;Read the change again&rdquo; to try once more.
+          </Alert>
+        )}
+
         {/* The run's own verdict is section 8's, directly above: it is not repeated here. It says "Nothing was applied" and was true when the run ended, so once an apply holds the folder this says so. */}
         {!verdictShown(preview) && <p className="text-xs text-muted">The sentence about the run above was written when the run ended. This section says what your folder holds now.</p>}
 

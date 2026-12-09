@@ -188,7 +188,8 @@ export function PlanRun({ planId, repoHint }: { planId: string; repoHint: string
               <Button variant="primary" busy={starting} disabled={why !== null} onClick={() => void start()}>
                 Start the run
               </Button>
-              {why && <p className="text-xs text-muted">{why}</p>}
+              {/* A live region that is always on the page: the reason changes as boxes are ticked, and a screen reader says what changes inside a region that was already there. */}
+              <div role="status">{why && <p className="text-xs text-muted">{why}</p>}</div>
             </div>
             {startError && (
               <Alert tone="bad" title="The run could not be started" onDismiss={() => setStartError(null)}>

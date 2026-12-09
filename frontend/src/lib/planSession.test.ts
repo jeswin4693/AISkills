@@ -306,6 +306,25 @@ describe("planning again with my answers", () => {
     expect(replanBlocked(v, answered(v), { ...EMPTY_FORM, budget: "lots" })).toMatch(/budget/i);
   });
 
+  it("is blocked, in words, when no model is set up and the form would ask one (slice BB task 5)", () => {
+    const v = planned("");
+    expect(replanBlocked(v, answered(v), EMPTY_FORM, true)).toBe(
+      "No AI model is set up, and planning again asks one. Set one up in Settings, or tick “Don't use a model” in the form above.",
+    );
+  });
+
+  it("is not blocked for a missing model when the form says no model is used, or when nothing is known to be missing", () => {
+    const v = planned("");
+    expect(replanBlocked(v, answered(v), { ...EMPTY_FORM, noAi: true }, true)).toBeNull();
+    expect(replanBlocked(v, answered(v), EMPTY_FORM, false)).toBeNull();
+    expect(replanBlocked(v, answered(v), EMPTY_FORM)).toBeNull(); // the status could not be read: the server decides
+  });
+
+  it("says what is missing from the answers first, because that is the one the person can fix on this page", () => {
+    const v = planned("");
+    expect(replanBlocked(v, empty, EMPTY_FORM, true)).toBe("Answer at least one question first: there is nothing to plan again from.");
+  });
+
   it("is blocked by an answer that cannot be kept, which would otherwise be sent", () => {
     const v = planned("");
     expect(replanBlocked(v, { ...draftsOf(v), questions: { 0: "???" } }, EMPTY_FORM)).toMatch(/words/);

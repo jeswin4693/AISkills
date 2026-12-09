@@ -23,7 +23,7 @@ type Busy = "save" | "approve" | "reopen" | "reload" | "replan" | null;
  * setting and options of the page's form (`form`), because none of them is kept; the page does the request (`onReplan`) and shows the new plan.
  */
 export function PlanAnswers({
-  view, onView, onDirty, frozen = false, form, onReplan,
+  view, onView, onDirty, frozen = false, form, onReplan, modelMissing = false,
 }: {
   view: PlanSessionView;
   onView: (v: PlanSessionView) => void;
@@ -31,6 +31,8 @@ export function PlanAnswers({
   frozen?: boolean;
   form: PlanForm;
   onReplan: (id: string) => Promise<void>;
+  /** True only when the page read the model's status and no model is set up: planning again would ask one. */
+  modelMissing?: boolean;
 }) {
   const base = useId();
   const [drafts, setDrafts] = useState<Drafts>(() => draftsOf(view));
@@ -95,7 +97,7 @@ export function PlanAnswers({
 
   const reopen = () => run("reopen", async () => onView(await api.reopenPlan(view.id)));
 
-  const replanBlock = replanBlocked(view, drafts, form); // why the button is off, in words, or null
+  const replanBlock = replanBlocked(view, drafts, form, modelMissing); // why the button is off, in words, or null
   const replan = () =>
     run("replan", async () => {
       let current = view;

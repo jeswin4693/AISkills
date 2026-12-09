@@ -1873,6 +1873,10 @@ try {
     await loopInstall().check();
     await loopPackages().getByText(/A saved copy from \d{4}-\d{2}-\d{2} is used, so nothing is sent\./).waitFor();
     assert.equal(await loopConfirm().count(), 0, "a saved copy needs no confirmation: none is asked for");
+    // slice BB task 5: the new read also cleared the output confirmation (it was given for the project read before), so Start waits for it again
+    assert.ok(!(await outputTick().isChecked()), "a new read asks for the output confirmation again");
+    assert.ok(await startRun().isDisabled(), "and Start waits for it");
+    await outputTick().check();
     assert.ok(await startRun().isEnabled(), "so it can start with the output confirmation alone");
     await loopUnittest().check();
   });

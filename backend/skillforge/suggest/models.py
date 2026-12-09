@@ -22,7 +22,8 @@ class Suggestion(BaseModel):
     skill_requirement: str = Field(
         description=(
             "For category skill or automation: a self-contained plain-English description of the job "
-            "(input, output, rules). For every other category: an empty string."
+            "(input, output, rules), written as a skill that an AI agent follows, never a program or script "
+            "to be written. For every other category: an empty string."
         )
     )
 

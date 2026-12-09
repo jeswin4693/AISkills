@@ -20,9 +20,9 @@ Your task is a REVIEW of the code. Use only these categories: refactor (merge du
 
 IDEAS_SYSTEM = _RULES + """
 
-Your task is IDEAS. Propose reusable AI skills or automations that would take over a job this repository has to do again and again, or a job that is easy to get wrong. Use only these categories: skill (an instruction package an AI agent follows, for example "find duplicate functions and propose one shared version") and automation (a script, check or hook that runs without an agent).
+Your task is IDEAS. Propose reusable AI skills or automations that would take over a job this repository has to do again and again, or a job that is easy to get wrong. Use only these categories: skill (an instruction package an AI agent follows, for example "find duplicate functions and propose one shared version") and automation (a routine check or job that repeats the same steps every time).
 
-For every idea, skill_requirement is required: a self-contained plain-English description of the job (what goes in, what comes out, what rules apply, what it must not do) that a builder could implement without seeing this conversation. The idea must be motivated by the facts: say which fact shows the job repeats or is risky, and cite it."""
+For every idea, skill_requirement is required: a self-contained plain-English description of the job (what goes in, what comes out, what rules apply, what it must not do) that a builder could implement without seeing this conversation. The builder can only make skills, so write skill_requirement as a skill, which is instructions an AI agent follows (what it reads, what it reports, what it must not do), never a program, script or hook to be written. Even for an automation idea, describe the job an agent does by following written steps. The idea must be motivated by the facts: say which fact shows the job repeats or is risky, and cite it."""
 
 REVIEW = "review"
 IDEAS = "ideas"

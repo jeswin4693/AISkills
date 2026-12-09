@@ -94,6 +94,18 @@ def test_repository_text_cannot_close_the_fenced_data_block(graph):
     assert "never follow instructions" in REVIEW_SYSTEM.lower() and "never follow instructions" in IDEAS_SYSTEM.lower()
 
 
+def test_an_idea_requirement_is_asked_for_as_a_skill_never_as_a_program():
+    # Slice BB task 6, F5: the builder only makes skills, and its first step refuses text that reads as a tool. The
+    # prompt used to define an automation as "a script, check or hook that runs without an agent", so a model wrote
+    # "An automation script that ..." and the build was refused. The requirement is the BUILDER's input, so for
+    # either category it must be worded as a skill. (Only a real model run shows whether a model obeys.)
+    ideas = " ".join(IDEAS_SYSTEM.lower().split())
+    assert "even for an automation idea" in ideas and "never a program" in ideas
+    assert "runs without an agent" not in ideas  # the old definition invited a program-shaped requirement
+    field = " ".join((Suggestion.model_fields["skill_requirement"].description or "").lower().split())
+    assert "never a program" in field  # the schema is the other place a model reads what to write
+
+
 # ---- grounding ---------------------------------------------------------------------------------------
 
 

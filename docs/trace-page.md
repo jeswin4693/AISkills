@@ -1,0 +1,70 @@
+# "Do the task files line up?" on the Task Plan page (slice BF)
+
+The command `skillforge trace` ([traceability.md](traceability.md), slice AR) checks whether the four files an agent writes for an approved plan **refer to each other correctly**. Until now it was only a command and a script. This slice puts the **same checker** on the Task Plan page as section **12**, for an approved plan, so a person who works from the web page can see the answer. Design: [superpowers/specs/2026-12-09-trace-page-design.md](superpowers/specs/2026-12-09-trace-page-design.md).
+
+**It never says the work is right.** The page says whether the *references* line up (a requirement has a design, a task, a test found in the project and a reported result). Its headline is chosen by code from the checker's outcome code, and the checker's own "Not checked: ..." sentence is always on screen.
+
+## In plain words
+
+| Question | Answer |
+|---|---|
+| What is it? | A section on the Task Plan page (and a route behind it, `POST /api/plans/{id}/trace`) that reads the four files an agent wrote in your project (`01-requirements.md`, `02-design.md`, `03-tasks.md`, `test-results.md`) and lists each requirement with what it points at. |
+| Why is it needed? | An agent can leave a requirement with no task, or a task with no test, or name a test that does not exist. On the page you can see that in a second, the same way the command shows it, without opening a terminal. |
+| How does it work inside? | You give the project folder. The server takes everything else from the **approved plan**: the task folder is named after the plan's fingerprint (`task-` and 8 hex digits, the same name as the suite), and the list of allowed files is read from the suite's own `rules.md`. It then calls the checker **unchanged** (`trace_chain.check`, `as_json`), so the page and the command cannot disagree. |
+| Where is this used? | ERP example: "change request R1 is met by this change to the posting code (design), done in task T1, and proved by this named test, which the agent reports ran" is the chain an auditor asks for. The page shows that the chain is *there*, not that it is *true*. |
+| A tiny example | `R2` has a design and a task, but its task names a test that is not in the project. The page shows `R2` first, marked **Gap**, with the checker's sentence on what is missing, and the headline says "The chain has gaps: 1 of 2 requirements has a gap." |
+
+## What a person sees
+
+For an **approved** plan, under the run sections (after 11), **12. Do the task files line up?**
+
+- the sentence "Reads only: no model is asked, nothing is sent anywhere, and nothing is written, run or changed." and "This checks that the files point at each other, not that the work is right: ...";
+- a box for the **project folder** (filled from the folder the plan form had), and the button **Check the task files**. The button is off, with the reason said in a live region, until there is a folder that is not a link;
+- the result: a badge (Complete / Partial / Gaps / Not started / Unreadable) and one headline; the project's **name** (never its path) and where it read (`.skillforge/tasks/task-xxxxxxxx/`); the requirements, **gaps first** (up to 200, and how many are left out is said), each with its counts, its own problems and its tests (found or not, and what a result line reported); the problems of the chain as a whole; the tests a result line reported failed or not run (up to 30, the rest counted); **what did not run**; the test counts; and the checker's "Not checked" sentence;
+- when the box holds another folder than the one checked, a note says the result is for the folder checked before;
+- for a plan of tier 0 or 1 (no requirements phase, so its suite has no task files) the section says so and offers no form.
+
+## The headline, by outcome code
+
+| Outcome | Headline |
+|---|---|
+| `complete` | "The chain is complete: every requirement has a design, a task, a test found in the project and a reported result." |
+| `partial` | "No gap in the checks that ran, but N checks did not run: see below." (**never** "complete") |
+| `gaps` | "The chain has gaps: N of M requirements have a gap." |
+| `not_started` | "There is nothing to trace yet: the task files have not been written." |
+| `unreadable` | "A task file could not be read, so nothing could be traced." |
+| anything else | "The check gave an answer this page does not know, so it says nothing about the chain." (the answer is never echoed, and never green) |
+
+A test holds every headline against the words *safe, correct, right, works, tested, verified, proven, done, finished, good*.
+
+## The route
+
+`POST /api/plans/{id}/trace` with `{"folder": "<absolute path>"}` (a POST because the CORS policy allows only GET, POST and DELETE, and a path does not belong in a URL). In `conductor/trace_view.py` and `api/plan.py`.
+
+| Answer | When |
+|---|---|
+| 200 | the checker's JSON (`outcome`, `rows`, `problems`, `counts`, `notes`, `attention`, `not_checked`) plus `suite` (the task folder's name), `project` (the folder's **name**) and `checked` (whether the allowed list and the repository were given to the checker) |
+| 400, in words | a tier without a requirements phase; a record that no longer matches the plan; a folder that is empty, relative, a network path, a GitHub link (nothing is downloaded), not there or not a folder; a task folder that is a link or junction leading out of the project |
+| 409 | the plan is not approved |
+| 403 | the hosted version (a folder on the server is not the person's folder; the words say to use the local app or the command line) |
+| 404 | an id that is not there, or is another person's |
+| 422 | an empty or over-long folder text, or a field the route does not know |
+
+It asks **no model**, writes **nothing**, stores **nothing**, runs nothing, and needs no migration and no new library. The person's path is **never in an answer** (a test dumps the whole JSON and looks for the path as JSON writes it, with Windows' doubled backslashes). A task folder that does not exist yet is not an error: it is the outcome `not_started`.
+
+## Limits (said plainly)
+
+- **References, not truth**, exactly as in [traceability.md](traceability.md): "found" means a name that appears in a file, and "passed" is the agent's word.
+- One folder at a time, one button press: no live watching, nothing saved, no history of earlier checks.
+- It needs the files in the strict format the phase guides teach; another shape gets a gap whose message says what to write.
+- Not for tiers 0 and 1 (they have no requirements phase), and off in the hosted version.
+- The folder you give is the repository the named tests are looked up in. If the task files are in a project other than the plan's, the tests will be "not found" and the allowed list will not fit.
+
+## Tests
+
+- **Backend:** 6,422 passed / 24 skipped / 0 failed on Windows (6,373 before: **49 new**, `test_trace_view.py` 26 cases for the service and `test_trace_api.py` 23 for the route, parametrized tests counted per case), and 6,394 passed / 52 skipped / 0 failed on Linux git 2.47.3 (6,345 before: the same 49, none skipped). The 6 Linux warnings are a deprecation inside the installed FastAPI package, not this code. The tests build the four files exactly as the guides teach them, ask the service and the route, and also check that **the page and the command say the same thing** (the service's answer equals `trace_chain.as_json` for the same folder, allowed list and repository).
+- **Web:** 859 passed (803 before: **56 new**: 36 for the rules in `lib/taskTrace.test.ts` and 20 for `PlanTrace.test.tsx`, drawn in jsdom with only the server's answer replaced) and a clean typecheck.
+- **Browser:** **199 of 199** in real Edge (194 before: **5 new steps**) against the real server and the real checker: before an agent has written anything (nothing to trace, nothing created), a complete chain written as the guides teach, a task with no test (a gap, put first), a folder typed after a check and a folder the server refuses, and phone width with no sideways scroll. The steps write the four files and a test file into the project folder and remove them again in a `finally`, and the older steps that follow check the folder as it was.
+- **Deliberate breaks:** **81**. Backend 21: 19 caught first time, 2 weak tests of mine strengthened (a folder pasted with spaces round it, and the hosted refusal's own words: the test only looked for the word "hosted", which both messages hold), then all caught. Frontend 60 (35 in the rules, 25 in the component): 57 caught first time; 2 weak tests strengthened (a row that mixes a found test with one not looked up; a list of the chain's problems that another list's text had been hiding); 1 was **dead code** (a second "already busy" check behind a button that is already off while busy) and was deleted.
+- **A break in the real browser:** the page's API client was made to ask `/tracer` instead of `/trace`. The component tests cannot notice that (they replace the server's answer); the browser suite gave **194 passed, 5 failed**, and the five failures are exactly the five new steps. The file was restored, checked against its commit, and the page rebuilt.
+- **Not verified:** a real Claude Code agent writing the four files and the page reading them (the browser steps write the files by hand, in the format the guides teach; slice AR's two real-agent runs are the evidence that an agent follows that format); a screen reader; any browser but Edge; a GitHub-link project (refused in words, by design); no independent review of this slice.

@@ -126,6 +126,7 @@ def check_inside(root: Path, rel: str) -> Path:
     """The path of `rel` inside `root`, if it really is inside: no existing part of it is a link or a junction, and its real path stays in the folder. The file may not exist yet (an edit
     can name a new one). Any error from the operating system is a refusal, never a crash and never a pass."""
     parts = rel.split("/") if rel else []
+    named = f"'{rel}'" if rel else "The project folder"  # `rel` is plain here (see plain_relative), so it is safe to show; the sentence says WHICH path
     try:
         base = os.path.realpath(root)
         walked = base
@@ -137,10 +138,10 @@ def check_inside(root: Path, rel: str) -> Path:
                 raise Refused(f"'{rel}' goes through a link (a shortcut to somewhere else). Links are never followed.")
         target = os.path.realpath(os.path.join(base, *parts)) if parts else base
         if not _within(target, base):
-            raise Refused("That path is outside the project folder.")
+            raise Refused(f"{named} is outside the project folder.")
         real = os.path.relpath(target, base).replace("\\", "/")
     except (OSError, ValueError) as exc:
-        raise Refused("That path could not be checked, so it was not used.", policy=False) from exc
+        raise Refused(f"{named} could not be checked, so it was not used.", policy=False) from exc
     if real != ".":
         check_name(real)  # what the path REALLY is: Windows spells a long name a second way (ENV~1 for .env), and the rule on names must judge the real one
     return Path(base, *parts)
@@ -305,7 +306,7 @@ def check_edit(root: Path, rel: str, allowed: Sequence[str]) -> str:
     if not allowed:
         raise Refused("The approved plan names no file the work may change, so no edit is allowed. If the plan should allow one, the person has to reopen it.")
     if clean not in frozenset(allowed):
-        raise Refused(f"'{clean}' is not one of the {len(allowed)} files the plan allows changing (they are listed in <allowed_files>).")
+        raise Refused(f"'{clean}' is not one of the {len(allowed)} files the plan allows changing. Only a file on the plan's list of allowed files can be changed.")
     check_name(clean)
     check_inside(root, clean)
     return clean

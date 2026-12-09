@@ -144,6 +144,29 @@ def test_a_real_path_that_lands_outside_the_folder_is_refused_even_when_no_part_
         check_inside(root, "a.py")
 
 
+def test_the_two_refusals_about_where_a_path_really_is_name_the_file(repo, monkeypatch, tmp_path):
+    """Slice BB task 6 (slice AX review, Minor 4): "That path is outside the project folder" and "That path could not be checked" did not say WHICH path. The
+    name is safe to show: `rel` has been through `plain_relative` (no `..`, no ':', no control character), as the link sentence beside them already relies on."""
+    root = repo({"a.py": "x\n"})
+    real = os.path.realpath
+    elsewhere = str(tmp_path / "elsewhere" / "a.py")
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: elsewhere if str(p).endswith("a.py") else real(p, *a, **k))
+    with pytest.raises(Refused) as outside:
+        check_inside(root, "a.py")
+    assert "'a.py'" in str(outside.value) and "outside the project folder" in str(outside.value) and outside.value.policy is True
+
+    def fail(p, *a, **k):
+        if str(p).endswith("a.py"):
+            raise OSError("the system said no")
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(os.path, "realpath", fail)
+    with pytest.raises(Refused) as unchecked:
+        check_inside(root, "a.py")
+    assert "'a.py'" in str(unchecked.value) and "could not be checked" in str(unchecked.value) and unchecked.value.policy is False
+    assert "the system said no" not in str(unchecked.value)  # what the operating system said is never shown
+
+
 def test_a_path_inside_the_folder_is_accepted_and_may_not_exist_yet(repo):
     root = repo({"src/a.py": "x = 1\n"})
     assert check_inside(root, "src/a.py").name == "a.py"
@@ -244,6 +267,17 @@ def test_an_edit_is_allowed_only_on_an_exact_listed_path(repo):
     for rel in ("SRC/A.py", "src/b.py", "src", "src/a.py/", "src/c.py"):
         with pytest.raises(Refused):
             check_edit(root, rel, ["src/a.py"])
+
+
+def test_the_refusal_of_an_unlisted_file_says_which_one_and_uses_no_word_of_the_models_prompt(repo):
+    """Slice BB task 6 (slice AX review, Minor 4): the sentence pointed at `<allowed_files>`, the tag of the model's own prompt, which a person reading the steps cannot know."""
+    root = repo({"src/a.py": "x = 1\n", "src/b.py": "y = 2\n"})
+    with pytest.raises(Refused) as caught:
+        check_edit(root, "src/b.py", ["src/a.py"])
+    message = str(caught.value)
+    assert "'src/b.py'" in message and "files the plan allows changing" in message and "1 " in message  # the file, and how many are allowed
+    assert "<" not in message and ">" not in message and "allowed_files" not in message
+    assert caught.value.policy is True
 
 
 def test_a_plan_that_names_no_file_allows_no_edit(repo):

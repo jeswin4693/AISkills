@@ -25,6 +25,10 @@ it, headings are found with plain string operations (no regular expression can r
 not followed), and what is PRINTED is only a strict token (an id, a plain file name, a plain test name, a count) or a fixed sentence: never a title, a criterion or any other text of the
 files. Everything printed is plain ASCII, so a console that cannot encode a name cannot stop it.
 
+THE WORK AND THE ANSWER ARE BOUNDED TOO, because a hostile file is small and a list scanned once per item grows with the square of its size: a name is remembered in a set, never searched for
+in a list; at most 1,000 distinct tests are looked up in one task folder and at most 200 files are read from one design section or one task (what is over a limit is COUNTED and said, never
+looked up and never called found); a requirement lists at most 50 of its tests in the JSON; a list of problems that is cut says how many it left out.
+
 Exit code: 0 the chain is complete, 2 it has gaps, 3 no gap in the checks that ran but some checks did not run, 1 nothing to trace or a file cannot be read.
 """
 
@@ -46,6 +50,9 @@ MAX_REQUIREMENTS = 500
 MAX_ROWS_SHOWN = 200
 MAX_ATTENTION = 30
 MAX_LEVELS_UP = 8
+MAX_TESTS = 1000  # distinct tests looked up in one task folder
+MAX_FILES = 200  # files read from one design section, and from one task
+MAX_ROW_TESTS_SHOWN = 50  # tests a requirement lists in the JSON (all of them are still checked and counted)
 REQUIREMENTS, DESIGN, TASKS, RESULTS = "01-requirements.md", "02-design.md", "03-tasks.md", "test-results.md"
 NOT_CHECKED = (
     "Not checked: that a design meets its requirement, that a test tests its criterion (a found test is only a name that appears in its file), "
@@ -111,11 +118,24 @@ def plain_path(text: str) -> bool:
     return 0 < len(text) <= MAX_PATH and _PLAIN_PATH.fullmatch(text) is not None
 
 
+def long_path(path: str) -> str:
+    """The form Windows accepts for a path of 260 characters or more (the extended-length form: two backslashes, a question mark, a backslash, then the path): without it the system answers "no such file" for a file that is there, and a checker that believes that says
+    "nothing to trace" about a chain it never read. Other systems need nothing. Every place that asks the system about a path goes through this."""
+    if os.name != "nt" or not path:
+        return path
+    path = os.path.abspath(path)
+    if path.startswith("\\\\?\\"):
+        return path
+    if path.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + path[2:]
+    return "\\\\?\\" + path
+
+
 def read_lines(path: str, strict: bool = True) -> tuple[list[str] | None, str]:
     """(the lines, "") or (None, "missing" | "unreadable"). Only a regular file (a folder, a pipe or a device is never opened), up to 1 MB of UTF-8 (a leading byte order mark is dropped; with
     `strict` False a byte that is not UTF-8 is replaced, for the test files, where only names are looked for); every line is cut at 2,000 characters before anything else looks at it."""
     try:
-        mode = os.stat(path).st_mode
+        mode = os.stat(long_path(path)).st_mode
     except (FileNotFoundError, NotADirectoryError):
         return None, "missing"
     except (OSError, ValueError):
@@ -123,7 +143,7 @@ def read_lines(path: str, strict: bool = True) -> tuple[list[str] | None, str]:
     if not stat.S_ISREG(mode):
         return None, "unreadable"
     try:
-        with open(path, "rb") as handle:
+        with open(long_path(path), "rb") as handle:
             data = handle.read(MAX_BYTES + 1)
     except (OSError, ValueError):
         return None, "unreadable"
@@ -298,9 +318,10 @@ def parse_requirements(lines: list[str], report: Report) -> dict[str, int]:
     return found
 
 
-def parse_design(lines: list[str] | None) -> dict[str, tuple[list[str], int]]:
-    """{requirement id: (plain files, names that were not plain)} from the sections under a heading that STARTS with "Changes per requirement" (a number before it is fine)."""
-    out: dict[str, tuple[list[str], int]] = {}
+def parse_design(lines: list[str] | None) -> dict[str, tuple[list[str], int, bool]]:
+    """{requirement id: (plain files, names that were not plain, whether more than MAX_FILES files were named)} from the sections under a heading that STARTS with "Changes per requirement" (a number
+    before it is fine). A name is remembered in a set (a list searched once per name made 40,000 names take 10 seconds); the files over the limit are not kept, and the last item says so."""
+    out: dict[str, tuple[list[str], int, bool]] = {}
     if lines is None:
         return out
     marks = headings(lines)
@@ -308,12 +329,20 @@ def parse_design(lines: list[str] | None) -> dict[str, tuple[list[str], int]]:
         if not title.lower().lstrip("0123456789.) \t").startswith("changes per requirement"):
             continue
         for rid, body in sections(lines[index + 1:section_end(marks, position, len(lines))], "R"):
-            names, odd = out.get(rid, ([], 0))
+            names, odd, over = out.get(rid, ([], 0, False))
+            known = set(names)
             for line in body:
                 more, more_odd = file_tokens(line)
-                names = names + [n for n in more if n not in names]
                 odd += more_odd
-            out[rid] = (names, odd)
+                for name in more:
+                    if name in known:
+                        continue
+                    if len(names) >= MAX_FILES:
+                        over = True
+                        continue
+                    known.add(name)
+                    names.append(name)
+            out[rid] = (names, odd, over)
         break
     return out
 
@@ -332,6 +361,7 @@ class Task:
     odd_requirement: bool = False  # the Requirement line holds more than ids
     files: list[str] = field(default_factory=list)
     odd_files: int = 0
+    over_files: bool = False  # more than MAX_FILES files were named: the rest were not read
     tests: list[str] = field(default_factory=list)  # plain refs `path::name`
     odd_tests: int = 0
 
@@ -357,28 +387,38 @@ def parse_tasks(lines: list[str] | None, report: Report) -> list[Task]:
             continue
         seen.add(tid)  # (an id has at most three digits and a repeat is refused above, so there are at most 999 tasks: no other cap is needed)
         task = Task(tid)
+        wanted, named_files, named_tests = set(), set(), set()  # what the task already holds: a name is looked up in a set, never searched for in a list
         for line in body:
             match = _KEY_VALUE.match(line.lstrip(" \t>*_-"))
             if not match:
                 continue
             key, value = match.group(1).lower(), match.group(2)
             if key.startswith("requirement"):
-                task.requirements += [f"R{n}" for n in (m.group(1) for m in _REQ_TOKEN.finditer(value)) if f"R{n}" not in task.requirements]
+                for number in (m.group(1) for m in _REQ_TOKEN.finditer(value)):
+                    if f"R{number}" not in wanted:
+                        wanted.add(f"R{number}")
+                        task.requirements.append(f"R{number}")
                 leftover = re.sub(r"\band\b|[,;&/\s*_`]", "", _REQ_TOKEN.sub("", value), flags=re.IGNORECASE)
                 task.odd_requirement = task.odd_requirement or bool(leftover)
             elif key.startswith("file"):
                 for word in split_values(value):
                     name = normal_file(word)
-                    if plain_path(name):
-                        task.files.append(name)
-                    else:
+                    if not plain_path(name):
                         task.odd_files += 1
+                    elif name in named_files:
+                        continue
+                    elif len(task.files) >= MAX_FILES:
+                        task.over_files = True
+                    else:
+                        named_files.add(name)
+                        task.files.append(name)
             else:
                 for word in split_values(value):
                     ref = parse_test(word)
                     if ref is None:
                         task.odd_tests += 1
-                    elif ref not in task.tests:
+                    elif ref not in named_tests:
+                        named_tests.add(ref)
                         task.tests.append(ref)
         tasks.append(task)
     return tasks
@@ -398,6 +438,45 @@ def index_results(lines: list[str] | None) -> dict[str, list[str]]:
     return out
 
 
+def leads_out(path: str, root: str) -> bool:
+    """Whether the real place of `path` (every link followed) is NOT inside `root`, a real folder. A file that is not there has the place it would have, so it is inside. A system that cannot say
+    where a path really is gives the answer that reads nothing."""
+    try:
+        real = os.path.realpath(path)
+        return os.path.commonpath([os.path.normcase(real), os.path.normcase(root)]) != os.path.normcase(root)
+    except (OSError, ValueError):  # an unusual error, or another drive
+        return True
+
+
+class Problems:
+    """The problems of one requirement: at most `limit` sentences are kept and the rest are COUNTED, so the work and the memory stay bounded whatever a hostile file asks for and a cut list can say how
+    many it left out. The last place then holds the note, which counts the sentence it replaced."""
+
+    def __init__(self, limit: int) -> None:
+        self.items: list[str] = []
+        self.limit = limit
+        self.dropped = 0
+
+    def add(self, text: str) -> None:
+        if len(self.items) < self.limit:
+            self.items.append(text)
+        else:
+            self.dropped += 1
+
+    def finish(self) -> list[str]:
+        if self.dropped:
+            self.items[-1] = f"{self.dropped + 1} more problems are not listed"
+        return self.items
+
+
+def cut_problems(problems: list[str], limit: int) -> None:
+    """Keep `limit` places: the first ones, and a last one that says how many problems are not listed."""
+    if len(problems) > limit:
+        left = len(problems) - (limit - 1)
+        del problems[limit - 1:]
+        problems.append(f"{left} more problems are not listed")
+
+
 def look_up(ref: str, repo: str | None, root: str, cache: dict[str, set[str] | None]) -> tuple[bool | None, str]:
     """(found, why not): the test's file exists INSIDE the repository (a link out of it is not followed) and its name appears in it. Each file is read once."""
     if repo is None:
@@ -408,7 +487,7 @@ def look_up(ref: str, repo: str | None, root: str, cache: dict[str, set[str] | N
         inside = os.path.commonpath([real, root]) == root
     except ValueError:  # another drive
         inside = False
-    if not inside or not os.path.isfile(real):
+    if not inside or not os.path.isfile(long_path(real)):
         return False, "file"
     if real not in cache:
         lines, _why = read_lines(real, strict=False)
@@ -437,17 +516,19 @@ def check(folder: str | os.PathLike, allowed: list[str] | None = None, repo: str
         report.notes.append("whether the named tests exist: not checked (no repository was given)")
 
     texts: dict[str, list[str] | None] = {}
+    folder_real = os.path.realpath(folder)
     for name in (REQUIREMENTS, DESIGN, TASKS, RESULTS):
-        lines, why = read_lines(os.path.join(folder, name))
+        path = os.path.join(folder, name)
+        lines, why = (None, "unreadable") if leads_out(path, folder_real) else read_lines(path)  # a file that is a link to a place outside the task folder is not read
         texts[name] = lines
         if why == "unreadable":
-            report.problems.append(f"{name} cannot be read (it is a folder, is too big, or is not UTF-8 text)")
+            report.problems.append(f"{name} cannot be read (it is a folder, is too big, is not UTF-8 text, or is a link that leads out of the task folder)")
     if any("cannot be read" in p for p in report.problems):
         report.outcome = "unreadable"
         return report
     if texts[REQUIREMENTS] is None:
         report.outcome = "not_started"
-        report.problems.append(f"{REQUIREMENTS} does not exist yet, so there is nothing to trace (run this from the project folder, or give --folder)")
+        report.problems.append(f"{REQUIREMENTS} does not exist yet, so there is nothing to trace")
         return report
     for name in (DESIGN, TASKS, RESULTS):
         if texts[name] is None:
@@ -478,64 +559,81 @@ def check(folder: str | os.PathLike, allowed: list[str] | None = None, repo: str
             report.problems.append(f"{task.id} names a test that is not plain text or has no name (write `path/to/test_file.py::test_name`, several separated by commas)")
         if task.odd_files:
             report.problems.append(f"{task.id} names a file that is not plain text")
+        if task.over_files:
+            report.problems.append(f"{task.id} names more than {MAX_FILES} files (the rest were not read)")
         for name in task.files:
             if allowed_set is not None and name not in allowed_set:
                 report.problems.append(f"{task.id} names a file the plan does not allow: {name}")
 
     seen: dict[str, TestRef] = {}
+    left_out: set[str] = set()  # distinct tests over MAX_TESTS: counted and said, never looked up
     for rid, criteria in requirements.items():
         row = Row(rid, criteria)
         report.rows.append(row)
-        problems = row.problems
+        problems = Problems(MAX_ROW_PROBLEMS)
         if criteria == 0:
-            problems.append(f"has no criterion (a line such as '{rid}.1: what must be true' under its heading)")
+            problems.add(f"has no criterion (a line such as '{rid}.1: what must be true' under its heading)")
         if rid not in design:
-            problems.append(f"has no design section (a heading '### {rid}' under 'Changes per requirement')")
+            problems.add(f"has no design section (a heading '### {rid}' under 'Changes per requirement')")
         else:
-            row.design_files, odd = design[rid]
+            row.design_files, odd, over = design[rid]
             if not row.design_files and not odd:
-                problems.append("design section names no file (write each file in backticks, such as `src/util.py`)")
+                problems.add("design section names no file (write each file in backticks, such as `src/util.py`)")
             if odd:
-                problems.append("design names a file that is not plain text (write each file in backticks, such as `src/util.py`)")
+                problems.add("design names a file that is not plain text (write each file in backticks, such as `src/util.py`)")
+            if over:
+                problems.add(f"design names more than {MAX_FILES} files (the rest were not read)")
             for name in row.design_files:
                 if allowed_set is not None and name not in allowed_set:
-                    problems.append(f"design names a file the plan does not allow: {name}")
+                    problems.add(f"design names a file the plan does not allow: {name}")
         serving = [t for t in tasks if rid in t.requirements]
         row.tasks = [t.id for t in serving]
         if not serving:
-            problems.append("has no task (a heading '## T1: title' with 'Requirement: R1', 'File: path' and 'Test: path::name')")
+            problems.add("has no task (a heading '## T1: title' with 'Requirement: R1', 'File: path' and 'Test: path::name')")
+        listed: set[str] = set()  # the tests this requirement already lists (a set: a list searched once per test made 10,000 tests take seconds)
+        skipped = False
         for task in serving:
             if not task.tests and not task.odd_tests:
-                problems.append(f"task {task.id} has no test")
+                problems.add(f"task {task.id} has no test")
             if task.odd_tests:
-                problems.append(f"task {task.id} names a test that is not plain text or has no name (write `path/to/test_file.py::test_name`)")
+                problems.add(f"task {task.id} names a test that is not plain text or has no name (write `path/to/test_file.py::test_name`)")
             for ref in task.tests:
                 if ref not in seen:
+                    if len(seen) >= MAX_TESTS:
+                        left_out.add(ref)
+                        skipped = True
+                        continue
                     found, why = look_up(ref, repo_text, root, cache)
                     written = set(statuses.get(ref, []))
                     seen[ref] = TestRef(ref, found, "" if not written else next(iter(written)) if len(written) == 1 else "conflicting", why)
-                if seen[ref] not in row.tests:
+                if ref not in listed:
+                    listed.add(ref)
                     row.tests.append(seen[ref])
+        if skipped:
+            problems.add(f"some of its tests were not looked up (the limit is {MAX_TESTS:,} for one task folder)")
         for test in row.tests:
             path = test.ref.partition("::")[0]
             if test.found is False:
-                problems.append(
+                problems.add(
                     f"test {test.ref} not found in the repository" if test.why == "file"
                     else f"test {test.ref} cannot be read ({path} is too big)" if test.why == "unreadable"
                     else f"test {test.ref} name not found in {path}"
                 )
             if test.status == "conflicting":
-                problems.append(f"test {test.ref} has conflicting results reported in {RESULTS}")
+                problems.add(f"test {test.ref} has conflicting results reported in {RESULTS}")
             elif not test.status:
-                problems.append(f"test {test.ref} has no result reported in {RESULTS} (write `path::name: passed`, `failed` or `not run`)")
-        del problems[MAX_ROW_PROBLEMS:]
+                problems.add(f"test {test.ref} has no result reported in {RESULTS} (write `path::name: passed`, `failed` or `not run`)")
+        row.problems = problems.finish()
 
+    if left_out:
+        n = len(left_out)
+        report.problems.append(f"{n} named {'test is' if n == 1 else 'tests are'} over the limit of {MAX_TESTS:,} for one task folder and {'was' if n == 1 else 'were'} not looked up")
     for test in seen.values():
         key = "unreported" if test.status in ("", "conflicting") else "not run" if test.status in ("not run", "skipped") else test.status
         report.counts[key] += 1
         if test.status in ("failed", "not run", "skipped"):
             report.attention.append((test.ref, test.status))
-    del report.problems[MAX_PROBLEMS:]
+    cut_problems(report.problems, MAX_PROBLEMS)
     if report.problems or any(row.problems for row in report.rows) or not report.rows:
         report.outcome = "gaps"
     elif allowed is None or repo_text is None:
@@ -591,7 +689,8 @@ def as_json(report: Report) -> dict:
         "rows": [
             {
                 "id": r.id, "criteria": r.criteria, "design_files": r.design_files, "tasks": r.tasks, "traced": r.traced, "problems": r.problems,
-                "tests": [{"ref": t.ref, "found": t.found, "status": t.status} for t in r.tests],
+                "tests": [{"ref": t.ref, "found": t.found, "status": t.status} for t in r.tests[:MAX_ROW_TESTS_SHOWN]],
+                "tests_left_out": max(0, len(r.tests) - MAX_ROW_TESTS_SHOWN),  # every test is checked and counted; only the list written out is cut
             }
             for r in report.rows
         ],
@@ -641,6 +740,8 @@ def main(argv: list[str] | None = None) -> int:
     allowed = None if rules is None else read_allowed("\n".join(rules))
     report = check(folder, allowed, repo)
     print(render(report) if as_text else json.dumps(as_json(report), indent=2), end="" if as_text else "\n")
+    if as_text and report.outcome == "not_started":  # a hint only the command line can use: the page has no working folder
+        print("(run this from the project folder, or give --folder)")
     return EXIT[report.outcome]
 
 

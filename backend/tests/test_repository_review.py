@@ -60,7 +60,8 @@ def test_a_run_that_fails_because_the_folder_vanished_never_repeats_the_path(mak
 
 def test_network_paths_are_not_read(make):
     env = make([])
-    for p in (BS + BS + "server" + BS + "share" + BS + "repo", "//server/share/repo", BS + BS + "?" + BS + "C:" + BS + "x"):
+    mixed = ("/" + BS + "127.0.0.1" + BS + "share" + BS + "p", BS + "/127.0.0.1" + BS + "share" + BS + "p")  # Windows reads these as a share on another machine too, and asking about one contacts it
+    for p in (BS + BS + "server" + BS + "share" + BS + "repo", "//server/share/repo", BS + BS + "?" + BS + "C:" + BS + "x", *mixed):
         r = post(env, "/api/repos/analyze", path=p)
         assert r.status_code == 400 and "network" in r.json()["detail"].lower(), p
 

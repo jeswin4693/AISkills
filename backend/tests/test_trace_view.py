@@ -7,6 +7,7 @@ Offline: no model, no sandbox, nothing stored."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -130,7 +131,9 @@ def test_a_plan_whose_approval_does_not_match_it_is_refused_in_words(root):
 @pytest.mark.parametrize(
     "typed,words",
     [("", "absolute path"), ("   ", "absolute path"), ("relative/folder", "absolute path"), ("src", "absolute path"),
-     ("\\\\server\\share\\project", "Network paths"), ("//server/share/project", "Network paths")],
+     ("\\\\server\\share\\project", "Network paths"), ("//server/share/project", "Network paths"),
+     ("/\\127.0.0.1\\share\\p", "Network paths"), ("\\/127.0.0.1\\share\\p", "Network paths"), ("\\\\?\\UNC\\host\\share\\p", "Network paths"),
+     ("\\\\?\\C:\\code\\project", "usual way"), ("\\\\.\\pipe\\x", "usual way"), ('"relative/folder"', "absolute path"), ("\"" + "C:" + chr(92) + "x", "absolute path")],
 )
 def test_only_an_absolute_folder_on_this_computer_is_read(root, typed, words):
     """Each kind of refusal says its own thing (a network path is never opened: a break that removes the guard would reach out to a machine, so the WORDS are what the tests hold)."""
@@ -163,6 +166,87 @@ def test_spaces_around_what_was_typed_do_not_matter(root):
     assert trace(root, folder=f"  {root}\n")["outcome"] == "complete"
     with pytest.raises(TraceRefused, match="own project folder"):
         trace(root, folder="  https://github.com/acme/shop-api \t")
+
+
+@pytest.mark.parametrize("typed", ["/\\127.0.0.1\\share\\p", "\\/127.0.0.1\\share\\p", "//host/share/p", "\\\\?\\UNC\\host\\share\\p"])
+def test_a_network_path_in_any_slashes_is_refused_before_the_system_is_asked_about_it(root, monkeypatch, typed):
+    """Windows reads `/\\host\\share` as a share on another machine, and asking about it (`resolve`, `is_dir`) contacts that machine. The words are not enough: nothing may reach the file system first."""
+    import skillforge.conductor.trace_view as tv
+
+    def never(*_a, **_k):
+        pytest.fail("a network path must be refused before the system is asked about it")
+
+    monkeypatch.setattr(tv, "Path", never)
+    with pytest.raises(TraceRefused, match="Network paths"):
+        trace(root, folder=typed)
+
+
+@pytest.mark.parametrize("wrap", ['"{}"', "'{}'", ' "{}" '])
+def test_a_path_pasted_in_quotes_is_the_same_folder(root, wrap):
+    """Windows' "Copy as path" puts the path in double quotes: one matching pair is taken off, as a person would."""
+    write_chain(root)
+    assert trace(root, folder=wrap.format(root))["outcome"] == "complete"
+
+
+@pytest.mark.parametrize("wrap", ['"{}', '{}"', "'{}", "\"{}'", "'{}\""])
+def test_a_quote_on_one_side_only_or_two_different_quotes_are_not_taken_off(root, wrap):
+    with pytest.raises(TraceRefused, match="absolute path|Not a directory"):  # a quote at the front is not an absolute path; one at the end only is an absolute path that is no folder
+        trace(root, folder=wrap.format(root))
+
+
+def long_project(tmp_path: Path, length: int) -> tuple[Path, Path]:
+    """(the base to delete afterwards, a project folder whose own path is `length` characters long), made with the extended-length form that Windows accepts; the task files and the test file are inside it."""
+    from skillforge.conductor.suite_assets import trace_chain as tc
+
+    project = tmp_path / "x"
+    while len(str(project)) < length - 51:
+        project = project / ("d" * 50)
+    project = project / ("e" * (length - len(str(project)) - 1))
+    task = project / ".skillforge" / "tasks" / NAME
+    for folder in (task, project / "tests"):
+        os.makedirs(tc.long_path(str(folder)), exist_ok=True)
+    chain = {"01-requirements.md": REQUIREMENTS, "02-design.md": DESIGN, "03-tasks.md": TASKS, "test-results.md": RESULTS}
+    for name, text in chain.items():
+        Path(tc.long_path(str(task / name))).write_text(text, encoding="utf-8")
+    Path(tc.long_path(str(project / "tests" / "test_util.py"))).write_text(TEST_FILE, encoding="utf-8")
+    assert len(str(project)) == length
+    return tmp_path / "x", project
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the 259-character limit is Windows's")
+@pytest.mark.parametrize("length", [237, 280])
+def test_a_project_under_a_long_windows_path_is_read_and_never_called_not_started_or_not_a_folder(root, tmp_path, length):
+    """The reviewer's case: a project path of 237 characters is a folder, but its files are over the limit, so a plain `stat` said "no such file" and the page said "nothing to trace yet"; at 280 the folder itself was
+    "not a directory"."""
+    import shutil
+
+    from skillforge.conductor.suite_assets import trace_chain as tc
+
+    base, project = long_project(tmp_path, length)
+    try:
+        if os.path.exists(str(project / ".skillforge" / "tasks" / NAME / "01-requirements.md")):
+            pytest.skip("this machine reads long paths already (LongPathsEnabled), so the failure cannot be shown here")
+        out = trace(root, folder=str(project))
+        assert out["outcome"] == "complete", out["problems"]
+        assert out["project"] == project.name
+    finally:
+        shutil.rmtree(tc.long_path(str(base)), ignore_errors=True)
+
+
+def test_a_task_folder_the_system_cannot_examine_is_refused_in_words_not_a_crash(root, monkeypatch):
+    """An unusual error from `realpath` (a placeholder file that is not downloaded, a reparse point of another kind) must end as the same kind of refusal as every other bad folder, never a 500."""
+    write_chain(root)
+    real = os.path.realpath
+
+    def broken(path, *args, **kwargs):
+        if os.fspath(path).endswith(NAME):
+            raise OSError("the cloud file provider is not running")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os.path, "realpath", broken)
+    with pytest.raises(TraceRefused, match="could not be examined") as refused:
+        trace(root)
+    assert "cloud file provider" not in str(refused.value)  # what the system said is not repeated: it can hold a path
 
 
 def test_the_answer_never_holds_the_path_of_the_project(root):

@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from . import process
+from . import process, typed_paths
 from .models import TaskPlan
 from .suite import SuiteError, build_suite
 from .suite_assets import trace_chain
@@ -25,10 +25,13 @@ NO_CHAIN = "This plan's tier has no requirements phase, so its suite has no task
 NOT_A_FOLDER = "Not a directory on this computer: check the path."
 NOT_ABSOLUTE = "Give the folder of your project as an absolute path on this computer, such as C:" + chr(92) + "code" + chr(92) + "myproject."
 NETWORK = "Network paths are not read: use a folder on this computer (map the share to a drive letter first)."
+EXTENDED = (
+    "Write the folder the usual way, such as C:" + chr(92) + "code" + chr(92) + "myproject: a path that starts with two backslashes and a question mark or a dot is not read."
+)
+CANNOT_EXAMINE = "The task folder of this plan could not be examined, so nothing was read."
 LINK = "Give the folder of your own project on this computer: the task files are written in your own project folder, not in a GitHub copy."
 LEADS_OUT = "The task folder of this plan is not inside the project folder (a link leads out of it), so nothing was read."
 
-_NETWORK_PREFIXES = (chr(92) * 2, "//")  # a UNC path: opening it would reach out to another machine
 _LINK_PREFIXES = ("http://", "https://", "github.com/", "www.github.com/")
 
 
@@ -43,16 +46,18 @@ def has_chain(tier: int) -> bool:
 
 def _project(folder: object) -> Path:
     """The folder a person typed: absolute, on this computer, a directory. A GitHub link is refused in its own words, and nothing is downloaded: a link has no `.skillforge` folder."""
-    text = folder.strip() if isinstance(folder, str) else ""
+    text = typed_paths.unquoted(folder) if isinstance(folder, str) else ""  # one pair of quotes off, as Windows' "Copy as path" puts them
     if text.lower().startswith(_LINK_PREFIXES):
         raise TraceRefused(LINK)
-    if text.startswith(_NETWORK_PREFIXES):
+    if typed_paths.is_network_path(text):  # judged as TEXT, in any mix of slashes, before the system is asked about it: asking contacts the other machine
         raise TraceRefused(NETWORK)
+    if typed_paths.is_device_path(text):
+        raise TraceRefused(EXTENDED)
     try:
         if not text or not Path(text).is_absolute():
             raise TraceRefused(NOT_ABSOLUTE)
         project = Path(text).resolve()  # resolved, so `project\..` is named by the folder it is
-        if not project.is_dir():
+        if not os.path.isdir(trace_chain.long_path(str(project))):  # the long form: a folder under a path of 260 characters or more is a folder
             raise TraceRefused(NOT_A_FOLDER)
     except (OSError, ValueError) as exc:
         raise TraceRefused(NOT_A_FOLDER) from exc
@@ -78,7 +83,11 @@ def trace_project(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], fo
         raise TraceRefused(str(exc)) from exc
     project = _project(folder)
     task = project / ".skillforge" / "tasks" / suite.name
-    if not _inside(os.path.realpath(task), os.path.realpath(project)):  # a link or junction in `.skillforge` or `tasks` that leads somewhere else: nothing there is read
+    try:
+        inside = _inside(os.path.realpath(task), os.path.realpath(project))
+    except (OSError, ValueError) as exc:  # a placeholder file that is not downloaded, a reparse point of another kind: said in words, and what the system said is not repeated (it can hold a path)
+        raise TraceRefused(CANNOT_EXAMINE) from exc
+    if not inside:  # a link or junction in `.skillforge` or `tasks` that leads somewhere else: nothing there is read
         raise TraceRefused(LEADS_OUT)
     allowed = trace_chain.read_allowed(suite.files[f"skills/{suite.name}/files/rules.md"].decode("utf-8"))
     report = trace_chain.check(task, allowed, project)

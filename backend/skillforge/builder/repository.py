@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from ..conductor import typed_paths
 from ..evidence import EVIDENCE_FILE, MAX_REFS, collect, evidence_bytes, fit, safe
 from ..graph import callgraph, query
 from ..graph.architecture import architecture
@@ -21,7 +22,6 @@ from .errors import BadRequest, BuilderError
 EVIDENCE_KINDS = ("skill", "agent")  # text about code: an MCP server or a plugin makes no claims about a repository
 MAX_NODE_TEXT = 400
 BACKSLASH = chr(92)  # written this way so no tool can change it
-NETWORK_PREFIXES = (BACKSLASH * 2, "//")  # a UNC path: opening it would reach out to another machine
 
 
 def read_failure(exc: Exception) -> str:
@@ -57,7 +57,7 @@ def resolve_repo(path: object, *, fresh: bool = False, max_age: float | None = g
 
 def _check_folder(path: object) -> Path:
     text = path.strip() if isinstance(path, str) else ""
-    if text.startswith(NETWORK_PREFIXES):
+    if typed_paths.is_network_path(text) or typed_paths.is_device_path(text):  # judged as text, in any mix of slashes, before the system is asked: asking contacts the other machine
         raise BadRequest("Network paths are not read: use a folder on this computer (map the share to a drive letter first).")
     try:
         folder = Path(text).resolve() if text and Path(text).is_absolute() else None  # resolved, so `repo\..` is named by the folder it is

@@ -8,6 +8,9 @@ from ..graph import query
 from ..graph.model import RepoGraph
 
 
+MIN_LARGE_LINES = 40  # a function shorter than this is never called large, however it ranks in a small repository
+
+
 @dataclass
 class Fact:
     id: str  # "F1", "F2", ...
@@ -104,7 +107,8 @@ def collect_facts(g: RepoGraph, per_kind: int = 6) -> list[Fact]:
 
     big = sorted(
         (s_ for s_ in g.symbols.values()
-         if s_.kind in ("function", "method") and not g.files[s_.file].is_test),
+         if s_.kind in ("function", "method") and not g.files[s_.file].is_test
+         and s_.end_line - s_.line + 1 >= MIN_LARGE_LINES),  # the filter comes BEFORE the cut to `per_kind`
         key=lambda s_: (-s_.size, s_.id),
     )[:per_kind]
     for sym in big:

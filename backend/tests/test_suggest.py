@@ -6,7 +6,7 @@ import pytest
 
 from skillforge import cli
 from skillforge.providers import MockProvider, ProviderError
-from skillforge.suggest.facts import clean, collect_facts
+from skillforge.suggest.facts import MIN_LARGE_LINES, clean, collect_facts
 from skillforge.suggest.ground import ground
 from skillforge.suggest.models import Suggestion, SuggestionSet
 from skillforge.suggest.pipeline import suggest
@@ -42,7 +42,8 @@ def sug(**kw) -> Suggestion:
 def test_facts_cover_the_findings_and_every_fact_has_a_stable_id(g):
     facts = collect_facts(g)
     kinds = {f.kind for f in facts}
-    assert {"overview", "core", "duplicate", "dead_candidate", "untested_hub", "import_gap", "large_function"} <= kinds
+    assert {"overview", "core", "duplicate", "dead_candidate", "untested_hub", "import_gap"} <= kinds
+    assert "large_function" not in kinds  # every function here is a few lines: see the F4 tests below
     assert [f.id for f in facts] == [f"F{i}" for i in range(1, len(facts) + 1)]
     dup = next(f for f in facts if f.kind == "duplicate")
     assert set(dup.nodes) == {"a.py::normalize_a", "b.py::tidy"}
@@ -51,6 +52,31 @@ def test_facts_cover_the_findings_and_every_fact_has_a_stable_id(g):
     hub = next(f for f in facts if f.kind == "untested_hub")
     assert hub.nodes == ["core.py"]
     assert all(n in g.files or n in g.symbols for f in facts for n in f.nodes)  # facts cite real nodes only
+
+
+def _function_of(name: str, lines: int) -> str:
+    """A valid Python function that is exactly `lines` lines long (the def line plus `lines - 1` statements)."""
+    return f"def {name}():\n" + "    pass\n" * (lines - 1)
+
+
+def test_a_small_function_is_never_called_large(g):
+    # Slice BB task 6, F4: the biggest function of a tiny repository used to be reported as "is large: 6 lines".
+    # Every function in REPO is at most 6 lines, so no fact may call any of them large.
+    assert [f for f in collect_facts(g) if f.kind == "large_function"] == []
+
+
+def test_a_long_function_is_called_large_and_its_real_size_is_said(graph):
+    repo = graph({"big.py": _function_of("long_one", MIN_LARGE_LINES + 6) + "\n" + _function_of("short_one", 4)})
+    large = [f for f in collect_facts(repo) if f.kind == "large_function"]
+    assert [f.nodes for f in large] == [["big.py::long_one"]]  # the short one is not listed beside it
+    assert f"{MIN_LARGE_LINES + 6} lines" in large[0].summary
+
+
+def test_the_large_function_line_count_is_inclusive_at_the_edge(graph):
+    at_edge = graph({"a.py": _function_of("at_the_edge", MIN_LARGE_LINES)})
+    one_below = graph({"a.py": _function_of("one_below", MIN_LARGE_LINES - 1)})
+    assert [f.nodes for f in collect_facts(at_edge) if f.kind == "large_function"] == [["a.py::at_the_edge"]]
+    assert [f for f in collect_facts(one_below) if f.kind == "large_function"] == []
 
 
 def test_clean_makes_hostile_text_harmless():

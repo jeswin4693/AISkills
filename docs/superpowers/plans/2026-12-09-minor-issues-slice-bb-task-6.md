@@ -14,7 +14,7 @@ Task 6 of the local-first phase (slice BB) is the **decision** task: the first w
 
 ## Parked with task 5 (5): all five fixed in task 5 (the fifth only half)
 
-> **Update, the same day:** slice BB task 5 built the way to test a hook or a component, and these five were then fixed test-first: see [the task 5 record](2026-12-09-component-tests-slice-bb-task-5.md). The fifth (the output box's cut mark) is only half fixed: the page now says when the start of the output was cut, but not that the sandbox kept only the first 200,000 bytes.
+> **Update, the same day:** slice BB task 5 built the way to test a hook or a component, and these five were then fixed test-first: see [the task 5 record](2026-12-09-component-tests-slice-bb-task-5.md). The fifth (the output box's cut mark) was only half fixed then: the page said when the start of the output was cut, but not that the sandbox kept only the first 200,000 bytes. **Slice BD finished it** (see [its record](2026-12-09-sandbox-cut-slice-bd.md)).
 
 These are all **page** code: React hooks and components. The page has **no way to test a hook or a component** (no testing library, no `renderHook`; only plain functions in `frontend/src/lib/*.ts` have unit tests, and everything else is covered by the browser suite). Under the project's rule "no production code without a failing test first", a one-line change to a hook cannot be made honestly today. **Task 5 (the page's test safety net) is what unblocks them**, so they wait for it:
 
@@ -24,7 +24,7 @@ These are all **page** code: React hooks and components. The page has **no way t
 | AW | The "folder has changed, read it again" note and the reason Start is disabled are plain paragraphs, **not announced to a screen reader** | `role="status"` (or `aria-live`) on two paragraphs; first candidate if accessibility matters |
 | AO | The **Plan again** button does not check that a model is set up | The server refuses before anything is sent, so nothing is lost; the page could say so first |
 | AX | A **failed re-read of the preview** is silent when an older preview is already shown | The page should say the preview may be out of date |
-| AU | The check's output box has **no "cut" mark** of its own | The text is clipped to 4,000 characters; the page could say so |
+| AU | The check's output box has **no "cut" mark** of its own | The text is clipped to 4,000 characters; the page could say so. **Done later:** slice BB task 5 said the 4,000-character cut and slice BD said the sandbox's own 200,000-byte cut |
 
 ## Accepted as limits (18), and why
 

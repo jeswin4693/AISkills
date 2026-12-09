@@ -49,7 +49,7 @@ Shared sample data (a plan, a run, a preview, a kept check...) is in `src/test/f
 | 4 | A failed re-read of the apply preview was silent (AX) | An alert "The change could not be read again" with the server's words, saying what is shown may be out of date; it goes when a later read works |
 | 5 | The tool's output box had no "cut" mark (AU) | **Half fixed**, see below |
 
-**Fix 5 is partial, on purpose.** The server keeps only the last 4,000 characters of a tool's output and puts "..." in front. The page now says so in words, and recognises only that **exact shape** ("..." plus exactly the limit the preview states): a project's own leading dots are never taken for a cut, and an unknown limit says nothing. What is **not** fixed: the sandbox itself keeps only the first 200,000 bytes of a run. The server knows that per test run (`truncated`), but the check item does not carry it, so the page cannot say it. Showing it needs a server change in the checks module. It stays open in [check-the-change.md](../../check-the-change.md).
+**Fix 5 is partial, on purpose.** The server keeps only the last 4,000 characters of a tool's output and puts "..." in front. The page now says so in words, and recognises only that **exact shape** ("..." plus exactly the limit the preview states): a project's own leading dots are never taken for a cut, and an unknown limit says nothing. What was **not** fixed here: the sandbox itself keeps only the first 200,000 bytes of a run. The server knew that per test run (`truncated`), but the check item did not carry it, so the page could not say it. **Finished by slice BD** (2026-12-09, [the record](2026-12-09-sandbox-cut-slice-bd.md)): each check item now carries `output_cut` and the page says it; see [check-the-change.md](../../check-the-change.md).
 
 ## Proof the tests can fail (deliberate breaks)
 
@@ -79,4 +79,4 @@ Each break changes **one thing in the real source** so the page is wrong; the ma
 - **jsdom is not a real browser.** It has no layout, no scrolling and no styles, so "the page never scrolls sideways" and anything about looks stay with `npm run e2e`. A test that needs `scrollIntoView` gives itself one (the `PlanPage` test does).
 - **Few components are covered.** This task covers the places the open issues pointed at (seven components in `components/plan/` and one hook). Most components still have only the browser suite. The tooling is now there for each to get tests when it is changed.
 - **Nothing fails if the "components" project is removed from the config**: the tests would just stop being collected. A reviewer of the config should look for it.
-- **Fix 5 is half done** (above).
+- ~~**Fix 5 is half done** (above).~~ Finished by slice BD (the server's own cut is now said too).

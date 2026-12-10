@@ -78,7 +78,7 @@ That is **one model, one toy task, two runs**: it shows an agent can follow the 
 - **Untestable here:** a chain file that is a named pipe or a device is refused by checking it is a regular file, but opening a folder fails anyway on both systems, so that check is only exercised by a pipe, which this machine cannot make; a deliberate break of it survived and is recorded as an equivalent.
 - The rule ledger's ids are also `R1, R2` (in `rules.md`); the checker reads only the four chain files and never `rules.md` for ids.
 - A task folder with no files says "does not exist yet, so there is nothing to trace"; the command also prints "(run this from the project folder, or give --folder)" after its text (never into `--json`, and never on the page, which has no working folder).
-- Tier 0 has nothing to line up, and a tier 1's results have their own mode, `--results` ([trace-results.md](trace-results.md)); a UTF-16 file (PowerShell 5.1 `>`) is "unreadable" with a correct message. The script and the command were the only surface until slice BF, which shows the same answer on the Task Plan page (section 12) and through `POST /api/plans/{id}/trace`: [trace-page.md](trace-page.md).
+- Tier 0 has nothing to line up, and a tier 1's results have their own mode, `--results` ([trace-results.md](trace-results.md)); a UTF-16 file (PowerShell 5.1 `>`) is "unreadable" with a correct message. The script and the command were the only surface until slice BF, which shows the same answer on the Task Plan page (section 12) and through `POST /api/plans/{id}/trace`: [trace-page.md](trace-page.md); since slice BL the page shows a tier 1 plan's results check there too.
 
 ## What it costs in tokens
 

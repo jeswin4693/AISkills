@@ -83,7 +83,7 @@ That is **one model, one toy task, one run**: it shows an agent can follow the l
 - **A "found" test is a name that appears in its file** (a name in a comment or a string counts), as in the chain.
 - **It reads a strict format.** `FAILED tests/x.py::test_a - assert ...` (pytest's short summary, the status **before** the name) is not a result line; the guide teaches `path::name: failed`.
 - **Tier 0 is not covered:** its `verify.md` is free text (Check / Expected / Result) that names no test, so there is nothing to line up, and the checker says nothing rather than faking something.
-- **The Task Plan page does not show it yet.** Section 12 and `POST /api/plans/{id}/trace` still answer only for tiers with a requirements phase (slice BF); a page for tier 1 results is a later slice (it needs a different row shape).
+- **The Task Plan page shows it since slice BL.** Section 12 and `POST /api/plans/{id}/trace` answer for a tier 1 plan with this check (a list of the tests the file names instead of requirement rows): [trace-page.md](trace-page.md). Until then the page said a tier 1 plan had "no task files".
 - **Two tests need a symbolic link** (a results file that is a link out of the task folder, and a test file that is a link out of the repository): this development account cannot make one, so they are skipped here and run in the Linux pass ([linux-tests.md](linux-tests.md)). The folder-junction test runs here.
 - A **piece glued to a non-ASCII character** is "not plain" in this mode; in the chain mode the same text has always been read as the fragment, because the chain never prints it. Not changed.
 

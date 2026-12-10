@@ -1,4 +1,4 @@
-# "Do the task files line up?" on the Task Plan page (slice BF)
+# "Do the task files line up?" on the Task Plan page (slice BF; a small fix's results since slice BL)
 
 The command `skillforge trace` ([traceability.md](traceability.md), slice AR) checks whether the four files an agent writes for an approved plan **refer to each other correctly**. Until now it was only a command and a script. This slice puts the **same checker** on the Task Plan page as section **12**, for an approved plan, so a person who works from the web page can see the answer. Design: [superpowers/specs/2026-12-09-trace-page-design.md](superpowers/specs/2026-12-09-trace-page-design.md).
 
@@ -24,7 +24,7 @@ For an **approved** plan, under the run sections (after 11), **12. Do the task f
 - a **complete** chain in which a test was reported failed or not run has an **amber** badge and says how many in its headline;
 - a requirement with more than 50 tests lists the first 50, says in its own line how many are not listed (every test is still checked and counted: the number of tests on the line is the true number);
 - when the box holds another folder than the one checked, a note says the result is for the folder checked before;
-- for a plan of tier 0 or 1 the section says so and offers no form. That was written when neither tier had a file to check; since slice BK a tier 1 task writes `test-results.md`, which `skillforge trace --results` checks ([trace-results.md](trace-results.md)), so the page's sentence "no task files" is not exact for tier 1 and the page does not show that check yet (a later slice).
+- for a plan of **tier 0** the section says so ("This plan's tier has no requirements phase and no test phase, so its suite has nothing to trace.") and offers no form; for a plan of **tier 1** (a small fix) it checks the one file such a task writes, `test-results.md`: see [A small fix](#a-small-fix-the-results-check-on-the-page-slice-bl) below. (Until slice BL the section said a tier 1 plan had "no task files", which stopped being exact when slice BK gave it `skillforge trace --results` ([trace-results.md](trace-results.md)).)
 
 ## The headline, by outcome code
 
@@ -45,8 +45,8 @@ A test holds every headline against the words *safe, correct, right, works, test
 
 | Answer | When |
 |---|---|
-| 200 | the checker's JSON (`outcome`, `rows`, `problems`, `counts`, `notes`, `attention`, `not_checked`) plus `suite` (the task folder's name), `project` (the folder's **name**) and `checked` (whether the allowed list and the repository were given to the checker) |
-| 400, in words | a tier without a requirements phase; a record that no longer matches the plan; a folder that is empty, relative, a network path in **any mix of slashes** (judged as text, before anything is asked of the system, because asking about `/\\host\share` makes Windows contact the host), a path in the `\\?\` or `\\.\` form (its own words: write the folder the usual way), a GitHub link (nothing is downloaded), not there or not a folder (a path **in quotes**, as Windows' "Copy as path" gives it, has one pair of quotes removed first); a task folder that is a link or junction leading out of the project |
+| 200 | the checker's JSON (`outcome`, `rows`, `problems`, `counts`, `notes`, `attention`, `not_checked`) plus `suite` (the task folder's name), `project` (the folder's **name**) and `checked` (whether the allowed list and the repository were given to the checker); every answer also has the checker's `mode`, and a small fix's has `tests` and `tests_left_out` in place of requirement rows (below) |
+| 400, in words | a tier with neither a requirements phase nor a test phase (tier 0); a record that no longer matches the plan; a folder that is empty, relative, a network path in **any mix of slashes** (judged as text, before anything is asked of the system, because asking about `/\\host\share` makes Windows contact the host), a path in the `\\?\` or `\\.\` form (its own words: write the folder the usual way), a GitHub link (nothing is downloaded), not there or not a folder (a path **in quotes**, as Windows' "Copy as path" gives it, has one pair of quotes removed first); a task folder that is a link or junction leading out of the project |
 | 409 | the plan is not approved |
 | 403 | the hosted version (a folder on the server is not the person's folder; the words say to use the local app or the command line) |
 | 404 | an id that is not there, or is another person's |
@@ -54,13 +54,61 @@ A test holds every headline against the words *safe, correct, right, works, test
 
 It asks **no model**, writes **nothing**, stores **nothing**, runs nothing, and needs no migration and no new library. The person's path is **never in an answer** (a test dumps the whole JSON and looks for the path as JSON writes it, with Windows' doubled backslashes). A task folder that does not exist yet is not an error: it is the outcome `not_started`.
 
+## A small fix: the results check on the page (slice BL)
+
+Slice BK gave a tier 1 task (a small fix) its own check, `trace_chain.py --results` and `skillforge trace <folder> --results` ([trace-results.md](trace-results.md)), because such a task writes only `test-results.md`. This slice puts that check on the **same section 12**, so a person who works from the web page sees it too. Design: [superpowers/specs/2026-12-10-trace-results-page-design.md](superpowers/specs/2026-12-10-trace-results-page-design.md); record: [superpowers/plans/2026-12-10-trace-results-page-slice-bl.md](superpowers/plans/2026-12-10-trace-results-page-slice-bl.md).
+
+| Question | Answer |
+|---|---|
+| What is it? | The same section and the same route, `POST /api/plans/{id}/trace`, for an approved plan of **tier 1**: it reads `test-results.md` in the task folder and lists each test the file names, whether it **exists in the project**, and what the result line says. |
+| Why is it needed? | The page still told a person that a tier 1 plan had "no task files", which was no longer true after slice BK, and offered nothing. |
+| How does it work inside? | `process.trace_mode(tier)` (slice BK) is the one rule: a requirements phase means the chain, only a test phase means the results check, neither means nothing. `trace_project` calls `trace_chain.check_results(task, project)` and `as_json` **unchanged**, so the page and `skillforge trace --results` cannot disagree. The page asks the same question and **draws what the answer's own `mode` says**, so the two cannot disagree about what was checked either. |
+| Where is this used? | ERP example: "the posting fix names `tests/test_posting.py::test_credit_note_rounding` and says it passed": the page shows that the test is really in the project and has one result, and says in words that it cannot tell whether that is the right test, whether it failed before the fix, or whether it was really run. |
+| A tiny example | The agent lists `test_gone`, which is not in the file. The page puts it first as "not found in the project", names the problem and says "The results have gaps: see the problems below." |
+
+**The mode is typed by the plan's tier, never guessed.** A tier 2 plan whose folder holds only `test-results.md` is still "nothing to trace" (a test holds it), and the command's hint about `--results` is for a person at a terminal, so it is never put into the page's answer.
+
+### What the page says for a small fix
+
+- The heading is **12. Do the test results line up?**, the box is **Project folder that holds the test results**, the button **Check the test results**, and it says it reads one file, `test-results.md`, and that it is the same check as the command `skillforge trace --results`. The scope sentence is its own: "This checks that the tests the file lists exist and have one result each, not that the fix is right: it cannot tell whether they are the right tests, whether they failed before the fix, or whether a reported result was really run." (The chain's sentence is about designs and requirements, which a small fix does not write.)
+- The answer has no requirement rows. It draws **the tests the file lists, problems first** (a test not found in the project, or one with two different results), at most 200 with the rest counted ("N more tests are not listed."), then the problems, the tests reported failed or not run, **what did not run**, the counts and the checker's own "Not checked" sentence.
+- **What did not run** does not list "the allowed files were not given": this check compares no file with the allowed list (its own last line says so), so the answer's `checked` has only `repository`. A missing `repository` flag is still a check that did not run.
+- Counts have no "no result" bucket: every listed test has a result line. What `unreported` holds in this mode is a test with two different results, and it is said as ", conflicting N" only when there is one.
+
+| Outcome | Headline |
+|---|---|
+| `complete` | "The results check is complete: at least one test is listed, each listed test is found in the project and has one reported result." With a test reported failed or not run, one more sentence ("But N tests were reported failed or not run: see below.") and an **amber** badge, as in the chain |
+| `partial` | "No gap in the checks that ran, but N checks did not run: see below." (never "complete") |
+| `gaps` | "The results have gaps: see the problems below." |
+| `not_started` | "There is nothing to check: no test-results.md was found in that folder. Either the agent has not written it yet, or this is not the folder it worked in." |
+| `unreadable` | "The file of test results could not be read, so nothing could be checked." |
+| anything else | "The check gave an answer this page does not know, so it says nothing about the results." |
+
+Only the word `results` makes an answer the results check: an answer with no `mode` (a server older than this slice) or any other word is drawn as a chain. A test holds every results headline against the words *safe, correct, right, works, tested, verified, proven, done, fixed, good*.
+
+### The route for a small fix
+
+| Answer | When |
+|---|---|
+| 200 | `mode: "results"`, `outcome`, `rows: []`, `tests` (`ref`, `found`, `status`), `tests_left_out`, `problems`, `counts`, `notes`, `attention`, `not_checked`, plus `suite`, `project` and `checked: {"repository": true}` |
+| 400, in words | tier 0: "This plan's tier has no requirements phase and no test phase, so its suite has nothing to trace." (it used to say "no task files", which was not exact for tier 1); the same refusals for the record, the folder and a task folder that leads out of the project as for the chain |
+
+Nothing else changed: no model, nothing written or stored, no migration, no new library, off in the hosted version, and the person's path is never in an answer.
+
+### Limits of the page's results check
+
+- Everything in [trace-results.md](trace-results.md): references, not truth; "found" is a name that appears in its file; a strict `path::name: passed` line format.
+- It asks about one folder at a time and keeps nothing.
+- The folder given is also the repository the listed tests are looked up in.
+- **Tests (slice BL):** backend 6,568 passed / 28 skipped / 0 failed on Windows (10 new: the service, the route, and the rule that the mode is never guessed), Linux git 6,538 passed / 58 skipped / 0 failed, web 947 (43 new: the rules, the component with only the server's answer replaced, and the page's own wiring from a plan's phases) and a clean typecheck, browser 210 of 210 in real Edge (6 new steps: a small fix is planned with no model and approved, nothing to check before the file is written, a complete result, a test that is not in the project and a failed test, phone width, and the plan deleted again). **44 deliberate breaks, all caught, none survived** (9 backend, 35 web) and one more in the real browser (the route gave a small fix the chain's check, and of the 210 steps 207 passed and exactly the three that show the results section failed). No independent review.
+
 ## Limits (said plainly)
 
 - **References, not truth**, exactly as in [traceability.md](traceability.md): "found" means a name that appears in a file, and "passed" is the agent's word.
 - One folder at a time, one button press: no live watching, nothing saved, no history of earlier checks.
 - **The work is bounded** (the files are an agent's): at most **1,000 named tests** are looked up for one task folder, at most **200 files** are read from one task or one design, 50 tests are written out for a row and 20 problems a row and 200 a report are kept. Every cut says how many were left out, and a test that was not looked up is never called found. See "The review" below.
 - It needs the files in the strict format the phase guides teach; another shape gets a gap whose message says what to write.
-- Not for tiers 0 and 1 (tier 1's results check is a command and a script for now), and off in the hosted version.
+- Tier 0 has nothing to check; tier 1's results check is on the page since slice BL (below). Off in the hosted version.
 - The folder you give is the repository the named tests are looked up in. If the task files are in a project other than the plan's, the tests will be "not found" and the allowed list will not fit.
 
 ## Tests

@@ -95,4 +95,4 @@ A real suite was made from a real plan of a toy repository (allowed: `src/util.p
 
 ## Not built
 
-Permission suggestions (`permissions` in settings), writing hooks into the person's settings and an approval marker: [task-conductor.md](task-conductor.md). (The budget, diff-size and test-failure stops are built as the runner's own stops, not as hooks; the requirement-to-test chain (C4) and the runner (C5) are built too: see [runner.md](runner.md), [check-loop.md](check-loop.md) and [traceability.md](traceability.md).)
+**Permission suggestions are built** (slice BM, [permission-suggestions.md](permission-suggestions.md): a data file of Claude Code `permissions` the person can copy; nothing applies it, and this hook is still the only thing in a suite that enforces anything). Writing hooks into the person's settings and an approval marker are not built: [task-conductor.md](task-conductor.md). (The budget, diff-size and test-failure stops are built as the runner's own stops, not as hooks; the requirement-to-test chain (C4) and the runner (C5) are built too: see [runner.md](runner.md), [check-loop.md](check-loop.md) and [traceability.md](traceability.md).)

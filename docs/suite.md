@@ -19,12 +19,12 @@ task-ab12cd34/                               the name is "task-" and the first 8
     files/token-plan.json                    the plan's token plan (DATA)
     files/suite.json                         the approval's fingerprint, the phases, and the SHA-256 of every other file
     scripts/token_plan.py                    a fixed script: prints the reading order, exits 2 at 80% of the budget
-    scripts/trace_chain.py                   (tiers 2 and 3 only, slice AR) a fixed script: checks that the requirements, design, tasks and test results the agent writes line up (docs/traceability.md)
+    scripts/trace_chain.py                   (tiers 1 to 3: slice AR for 2 and 3, slice BK for 1) a fixed script: checks that the requirements, design, tasks and test results the agent writes line up, or, for tier 1 with --results, that its listed tests exist and have one result (docs/traceability.md, docs/trace-results.md)
   skills/task-ab12cd34-design/SKILL.md       one skill per phase after the plan (7 for tier 2)
   skills/task-ab12cd34-requirements/SKILL.md ...
 ```
 
-**Since slice AR** a suite with a requirements phase (tiers 2 and 3) also ships `scripts/trace_chain.py`, and its phase guides teach the exact format of the four chain files so that script can read them: [traceability.md](traceability.md). That changes the wording of four guides (requirements, design, tasks, test) and adds a line to the entry skill, so the token numbers below grew a little (see traceability.md for the measured ones).
+**Since slice BK** a tier 1 suite ships the same script too, for its results check only ([trace-results.md](trace-results.md)); tier 0 ships none. **Since slice AR** a suite with a requirements phase (tiers 2 and 3) also ships `scripts/trace_chain.py`, and its phase guides teach the exact format of the four chain files so that script can read them: [traceability.md](traceability.md). That changes the wording of four guides (requirements, design, tasks, test) and adds a line to the entry skill, so the token numbers below grew a little (see traceability.md for the measured ones).
 
 The phases are those of the plan's tier ([task-conductor.md](task-conductor.md)): tier 0 has 3 phase skills, tier 1 has 5, tier 2 has 7 and tier 3 has 10. The **Plan** phase has no skill: its file, `00-plan.md`, is the approved plan itself.
 

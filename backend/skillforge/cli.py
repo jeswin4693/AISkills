@@ -688,7 +688,7 @@ def _run_languages(args: argparse.Namespace) -> int:
 
 def _run_trace(args: argparse.Namespace) -> int:
     """Slice AR (Task Conductor step C4): check that the files an agent wrote in a task folder form a chain of references (docs/traceability.md). Reads only; asks no model; the same file
-    a suite ships as `scripts/trace_chain.py`. Exit 0 the chain is complete, 2 it has gaps, 3 no gap in the checks that ran but some did not run (no `--suite` or no `--repo`), 1 nothing to
+    a suite ships as `scripts/trace_chain.py`. With `--results` (slice BK, docs/trace-results.md) it checks a small fix's test-results.md instead. Exit 0 the chain is complete, 2 it has gaps, 3 no gap in the checks that ran but some did not run (no `--suite` or no `--repo`), 1 nothing to
     trace, something cannot be read, or the command was typed wrongly."""
     from .conductor.suite_assets import trace_chain
 
@@ -700,6 +700,8 @@ def _run_trace(args: argparse.Namespace) -> int:
     folder = Path(args.folder)
     if not folder.is_dir():
         return refuse(f"{args.folder} is not a folder: give the task folder, such as .skillforge/tasks/task-ab12cd34.")
+    if args.results and args.suite:
+        return refuse("--suite is not used with --results: the results check does not compare files with the allowed list.")
     allowed = None
     if args.suite:
         found = sorted(Path(args.suite).glob("skills/*/files/rules.md"))
@@ -711,8 +713,10 @@ def _run_trace(args: argparse.Namespace) -> int:
         allowed = trace_chain.read_allowed("\n".join(lines))
     if args.repo and not Path(args.repo).is_dir():
         return refuse(f"{args.repo} is not a folder.")
-    report = trace_chain.check(folder, allowed, args.repo)
+    report = trace_chain.check_results(folder, args.repo) if args.results else trace_chain.check(folder, allowed, args.repo)
     print(json.dumps(trace_chain.as_json(report), indent=2) if args.json else trace_chain.render(report), end="\n" if args.json else "")
+    if not args.json and report.outcome == "not_started" and trace_chain.results_only(folder):
+        print(trace_chain.RESULTS_HINT)  # a hint, never a guess: the mode changes only when the person asks for it
     return trace_chain.EXIT[report.outcome]
 
 
@@ -1197,12 +1201,17 @@ def _parser() -> argparse.ArgumentParser:
     tr = area.add_parser(
         "trace",
         help="check that a task folder's requirements, design, tasks and test results form a chain of references (reads only; says nothing about whether the work is right). "
-        "Exit 0 complete, 2 gaps, 3 no gap in the checks that ran but some did not run (give --suite and --repo to run them all), 1 nothing to trace or a mistake",
+        "Exit 0 complete, 2 gaps, 3 no gap in the checks that ran but some did not run (give --suite and --repo to run them all), 1 nothing to trace or a mistake. "
+        "A small fix (tier 1) writes only test-results.md: check that with --results",
     )
     tr.add_argument("folder", help="the task folder, such as .skillforge/tasks/task-ab12cd34")
     tr.add_argument("--suite", metavar="FOLDER", help="the unpacked suite: its rules.md says which files the plan allows (without it that is not checked)")
     tr.add_argument("--repo", metavar="FOLDER", help="the repository the named tests are looked up in (without it that is not checked)")
     tr.add_argument("--json", action="store_true", help="print the report as JSON")
+    tr.add_argument(
+        "--results", action="store_true",
+        help="the results check for a small fix (tier 1): only test-results.md is read, and it asks that each listed test exists in --repo and has one result (never chosen by a guess; not used with --suite)",
+    )
 
     pl = area.add_parser("plan", help="plan a task before doing it: scope, size, process, rules, token use (reads and changes nothing)")
     pl.add_argument("prompt", nargs="?", help="the task, in your own words")

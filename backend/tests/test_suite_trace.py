@@ -1,7 +1,7 @@
 """Slice AR (Task Conductor step C4): the trace script inside a suite, and the guides that teach its format. Offline, no model.
 
 A suite with a requirements phase (tiers 2 and 3) ships `scripts/trace_chain.py`; the entry skill says to run it and what it does and does not tell; the guides for the four chain files state
-the exact format the script reads (the same strings the checker's own tests write). Tiers 0 and 1 have no requirements phase, so they get no script and no mention of one."""
+the exact format the script reads (the same strings the checker's own tests write). Tier 0 has neither a requirements nor a test phase, so it gets no script and no mention of one; tier 1 gets the same script for its results check only (slice BK, test_trace_results.py)."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ def test_a_suite_with_a_requirements_phase_ships_the_fixed_script_byte_for_byte(
     assert suite.files[SCRIPT] == normalise_newlines(Path(trace_chain.__file__).read_bytes())  # LF, the same on every machine; never filled in from a plan
 
 
-@pytest.mark.parametrize("tier", [0, 1])
+@pytest.mark.parametrize("tier", [0])
 def test_a_suite_with_no_requirements_phase_has_no_trace_script_and_does_not_mention_one(root, tier):
     suite = plain(plan_for(root, tier))
     assert SCRIPT not in suite.files and not [p for p in suite.files if "trace_chain" in p]

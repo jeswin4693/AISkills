@@ -6,6 +6,12 @@ and uses no network. Standard library only.
 
   python <skill folder>/scripts/trace_chain.py        from the project folder (or a folder below it): the task folder and the repository are found from there
   python .../trace_chain.py --folder DIR --rules FILE --repo DIR --json
+  python .../trace_chain.py --results                 the small check for a task with no requirements phase (a small fix): see "THE RESULTS CHECK" below
+
+THE RESULTS CHECK (`--results`, slice BK): a small fix writes no requirements, design or task list, only `test-results.md`, so there is no chain to line up. This mode reads that one file and
+asks only: is at least one test listed, does each listed test EXIST (its file is inside the repository and its name is in it) and does it have ONE result. A failed, not-run or skipped test is
+named and counted, never a gap. It is never chosen by a guess: a folder that holds only its results is "nothing to trace" without the option, so a feature task that skipped its requirements
+cannot pass on its results alone. It does not read `rules.md` (what the fix may change is not judged here) and says so in its last line.
 
 THE CHAIN, written in the strict format the phase guides teach:
   01-requirements.md   `## R1: title`, and its criteria as lines that START with `R1.1:` and then say something
@@ -58,6 +64,10 @@ NOT_CHECKED = (
     "Not checked: that a design meets its requirement, that a test tests its criterion (a found test is only a name that appears in its file), "
     "that the code does what the design says, that a reported 'passed' was really run."
 )
+NOT_CHECKED_RESULTS = (
+    "Not checked: that the listed tests are the right ones for the problem, that they failed before the fix, that the fix changes only the allowed files, "
+    "that the code does what the plan says, that a reported 'passed' was really run."
+)
 # One part of a path: plain characters, never "." or ".." as a whole part, never ending in a dot (the same rule as the scripts that print file names and the enforcement guard).
 _SEGMENT = r"(?!\.\.?(?:/|\Z))[A-Za-z0-9_.@+-]*[A-Za-z0-9_@+-]"
 _PLAIN_PATH = re.compile(_SEGMENT + "(?:/" + _SEGMENT + ")*")
@@ -109,6 +119,8 @@ class Report:
     counts: dict[str, int] = field(default_factory=lambda: {"passed": 0, "failed": 0, "not run": 0, "unreported": 0})
     notes: list[str] = field(default_factory=list)
     attention: list[tuple[str, str]] = field(default_factory=list)  # (test, status) of every test reported failed, not run or skipped
+    mode: str = "chain"  # "chain" (requirements to results) or "results" (the results check of a small fix, slice BK)
+    tests: list[TestRef] = field(default_factory=list)  # the results check's tests, in the order the file lists them (a chain keeps its tests in its rows)
 
 
 # ---- reading --------------------------------------------------------------------------------------------------------------------------------
@@ -424,9 +436,10 @@ def parse_tasks(lines: list[str] | None, report: Report) -> list[Task]:
     return tasks
 
 
-def index_results(lines: list[str] | None) -> dict[str, list[str]]:
-    """{test: the statuses written right after it} in ONE pass over the results. A test is `path::name` with nothing plain-looking before it (`other/tests/x.py::t` is another test)."""
-    out: dict[str, list[str]] = {}
+def result_matches(lines: list[str] | None):
+    """(the test as written with `/` for `\\` and no leading `./`, the status right after it, whether a character that is not ASCII stands right before it) for every result line, in the order
+    the file has them, in ONE pass. A test is `path::name` with nothing plain-looking before it (`other/tests/x.py::t` is another test). The last item is for the results check, which PRINTS every
+    test it finds: a name cut out of the middle of a longer word (`caf<e acute>/x.py::t`) is a piece of something else and is not the test it looks like."""
     for line in lines or []:
         for found in _RESULT_REF.finditer(line):
             status = _AFTER.match(line, found.end())
@@ -434,7 +447,14 @@ def index_results(lines: list[str] | None) -> dict[str, list[str]]:
                 ref = found.group(1).replace("\\", "/")
                 while ref.startswith("./"):
                     ref = ref[2:]
-                out.setdefault(ref, []).append(status.group(1).lower())
+                yield ref, status.group(1).lower(), found.start() > 0 and ord(line[found.start() - 1]) > 127
+
+
+def index_results(lines: list[str] | None) -> dict[str, list[str]]:
+    """{test: the statuses written right after it} in ONE pass over the results (the chain asks only about the tests its tasks name, so a piece cut out of a longer word cannot be one of them)."""
+    out: dict[str, list[str]] = {}
+    for ref, status, _glued in result_matches(lines):
+        out.setdefault(ref, []).append(status)
     return out
 
 
@@ -641,11 +661,97 @@ def check(folder: str | os.PathLike, allowed: list[str] | None = None, repo: str
     return report
 
 
+def check_results(folder: str | os.PathLike, repo: str | os.PathLike | None = None) -> Report:
+    """The results check of a task with no requirements phase (slice BK): read `test-results.md` in `folder` and ask whether at least one test is listed, whether each listed test EXISTS in `repo`
+    (None: not checked, and the most it can say is "partial") and whether each has ONE result. A failed, not-run or skipped test is named and counted, never a gap. The same reading rules as the
+    chain: a file is read only if it is a regular file inside the task folder, up to 1 MB of UTF-8, and only strict tokens are ever kept."""
+    folder = os.fspath(folder)
+    base = os.path.basename(os.path.normpath(folder))
+    report = Report(task=base if re.fullmatch(r"task-[0-9a-f]{8}", base) else "(task folder)", outcome="complete", mode="results")
+    repo_text = None if repo is None else os.fspath(repo)
+    if repo_text is None:
+        report.notes.append("whether the named tests exist: not checked (no repository was given)")
+    path = os.path.join(folder, RESULTS)
+    lines, why = (None, "unreadable") if leads_out(path, os.path.realpath(folder)) else read_lines(path)  # a link that leads out of the task folder is not read
+    if why == "unreadable":
+        report.outcome = "unreadable"
+        report.problems.append(f"{RESULTS} cannot be read (it is a folder, is too big, is not UTF-8 text, or is a link that leads out of the task folder)")
+        return report
+    if lines is None:
+        report.outcome = "not_started"
+        report.problems.append(f"{RESULTS} does not exist yet, so there is nothing to check")
+        return report
+
+    written: dict[str, set[str]] = {}  # {test: the statuses written right after it}, in the order the tests first appear: a name is remembered in a dict, never searched for in a list
+    odd = 0
+    for ref, status, glued in result_matches(clean(lines, fences=False)):  # real test output is pasted in a fence: read it
+        plain = None if glued else parse_test(ref)
+        if plain is None:
+            odd += 1
+        else:
+            written.setdefault(plain, set()).add(status)
+    root = os.path.realpath(repo_text) if repo_text is not None else ""
+    cache: dict[str, set[str] | None] = {}
+    left_out = 0  # distinct tests over MAX_TESTS: counted and said, never looked up
+    for ref, statuses in written.items():
+        if len(report.tests) >= MAX_TESTS:
+            left_out += 1
+            continue
+        found, reason = look_up(ref, repo_text, root, cache)
+        report.tests.append(TestRef(ref, found, next(iter(statuses)) if len(statuses) == 1 else "conflicting", reason))
+
+    if left_out:  # first, so that a long list of problems that is cut still shows it
+        report.problems.append(f"{left_out} named {'test is' if left_out == 1 else 'tests are'} over the limit of {MAX_TESTS:,} for one task folder and {'was' if left_out == 1 else 'were'} not looked up")
+    if odd:
+        report.problems.append(
+            f"{odd} test {'name is' if odd == 1 else 'names are'} not plain text and {'was' if odd == 1 else 'were'} not looked up (write each as `path/to/test_file.py::test_name: passed`)"
+        )
+    if not report.tests and not odd:
+        report.problems.append(f"no test is listed in {RESULTS} (one line for each, such as `tests/test_util.py::test_name: passed`, `failed` or `not run`)")
+    for test in report.tests:
+        test_file = test.ref.partition("::")[0]
+        if test.found is False:
+            report.problems.append(
+                f"test {test.ref} not found in the repository" if test.why == "file"
+                else f"test {test.ref} cannot be read ({test_file} is too big)" if test.why == "unreadable"
+                else f"test {test.ref} name not found in {test_file}"
+            )
+        if test.status == "conflicting":
+            report.problems.append(f"test {test.ref} has conflicting results reported in {RESULTS}")
+        key = "unreported" if test.status == "conflicting" else "not run" if test.status in ("not run", "skipped") else test.status
+        report.counts[key] += 1
+        if test.status in ("failed", "not run", "skipped"):
+            report.attention.append((test.ref, test.status))
+    cut_problems(report.problems, MAX_PROBLEMS)
+    if report.problems:
+        report.outcome = "gaps"
+    elif repo_text is None:
+        report.outcome = "partial"  # nothing wrong in what could be checked, but "complete" needs every check to have run
+    return report
+
+
+def results_only(folder: str | os.PathLike) -> bool:
+    """Whether `folder` holds `test-results.md` and none of the chain's other three files: what a small fix's task folder looks like. Only a hint for a person who forgot `--results`; it never
+    changes what a check says."""
+    folder = os.fspath(folder)
+    return os.path.lexists(long_path(os.path.join(folder, RESULTS))) and not any(os.path.lexists(long_path(os.path.join(folder, name))) for name in (REQUIREMENTS, DESIGN, TASKS))
+
+
+RESULTS_HINT = "(this folder holds only test-results.md, as a small fix's task folder does: to check that file, run this again with --results)"
+
+
 # ---- what it says ---------------------------------------------------------------------------------------------------------------------------
 
 
 def render(report: Report) -> str:
-    lines = [f"trace: {report.task}"]
+    results = report.mode == "results"
+    lines = [f"trace (results): {report.task}" if results else f"trace: {report.task}"]
+    if results:
+        for test in report.tests[:MAX_ROWS_SHOWN]:
+            found = "found not checked" if test.found is None else "found" if test.found else "not found"
+            lines.append(f"{test.ref}: {found}, {'conflicting results' if test.status == 'conflicting' else test.status}")
+        if len(report.tests) > MAX_ROWS_SHOWN:
+            lines.append(f"({len(report.tests) - MAX_ROWS_SHOWN} more tests are not shown)")
     for row in report.rows[:MAX_ROWS_SHOWN]:
         tests = row.tests
         found = "found not checked" if tests and all(t.found is None for t in tests) else f"found {sum(1 for t in tests if t.found)}"
@@ -658,7 +764,7 @@ def render(report: Report) -> str:
     if len(report.rows) > MAX_ROWS_SHOWN:
         lines.append(f"({len(report.rows) - MAX_ROWS_SHOWN} more requirements are not shown)")
     if report.problems:
-        lines.append("Problems of the chain:")
+        lines.append("Problems of the results:" if results else "Problems of the chain:")
         lines += [f"  - {problem}" for problem in report.problems]
     lines += [f"Reported failed or not run: {ref} ({status})" for ref, status in report.attention[:MAX_ATTENTION]]
     if len(report.attention) > MAX_ATTENTION:
@@ -667,14 +773,18 @@ def render(report: Report) -> str:
     c = report.counts
     did_not_run = len(report.notes)
     result = {
-        "complete": "chain complete",
+        "complete": "results check complete" if results else "chain complete",
         "partial": f"no gap in the checks that ran ({did_not_run} {'check' if did_not_run == 1 else 'checks'} did not run: see the notes)",
-        "gaps": "the chain has gaps",
-        "not_started": "nothing to trace",
+        "gaps": "the results have gaps" if results else "the chain has gaps",
+        "not_started": "nothing to check" if results else "nothing to trace",
         "unreadable": "a file cannot be read",
     }[report.outcome]
-    lines.append(f"Result: {result} (references only; tests reported: passed {c['passed']}, failed {c['failed']}, not run {c['not run']}, not reported {c['unreported']})")
-    lines.append(NOT_CHECKED)
+    if results:  # every test here has a result line, so "not reported" has no meaning: a test with two different results is the one thing left over
+        conflicting = f", conflicting {c['unreported']}" if c["unreported"] else ""
+        lines.append(f"Result: {result} (references only; tests reported: passed {c['passed']}, failed {c['failed']}, not run {c['not run']}{conflicting})")
+    else:
+        lines.append(f"Result: {result} (references only; tests reported: passed {c['passed']}, failed {c['failed']}, not run {c['not run']}, not reported {c['unreported']})")
+    lines.append(NOT_CHECKED_RESULTS if results else NOT_CHECKED)
     return "\n".join(_ascii(line) for line in lines) + "\n"
 
 
@@ -683,8 +793,17 @@ def _ascii(text: str) -> str:
 
 
 def as_json(report: Report) -> dict:
+    if report.mode == "results":
+        return {
+            "task": report.task, "mode": "results", "outcome": report.outcome, "rows": [],
+            "tests": [{"ref": t.ref, "found": t.found, "status": t.status} for t in report.tests[:MAX_ROWS_SHOWN]],
+            "tests_left_out": max(0, len(report.tests) - MAX_ROWS_SHOWN),  # every test is checked and counted; only the list written out is cut
+            "problems": report.problems, "counts": report.counts, "notes": report.notes, "not_checked": NOT_CHECKED_RESULTS,
+            "attention": [{"ref": ref, "status": status} for ref, status in report.attention],
+        }
     return {
         "task": report.task,
+        "mode": "chain",
         "outcome": report.outcome,
         "rows": [
             {
@@ -721,27 +840,41 @@ def main(argv: list[str] | None = None) -> int:
     name = os.path.basename(skill)
     options: dict[str, str | None] = {"--folder": None, "--rules": os.path.join(skill, "files", "rules.md"), "--repo": None}
     as_text = True
+    only_results = False
+    rules_given = False
     index = 0
     while index < len(args):
         flag = args[index]
         if flag == "--json":
             as_text = False
             index += 1
+        elif flag == "--results":
+            only_results = True
+            index += 1
         elif flag in options and index + 1 < len(args):
             options[flag] = args[index + 1]
+            rules_given = rules_given or flag == "--rules"
             index += 2
         else:
-            print("usage: trace_chain.py [--folder DIR] [--rules FILE] [--repo DIR] [--json]")
+            print("usage: trace_chain.py [--results] [--folder DIR] [--rules FILE] [--repo DIR] [--json]")
             return 1
+    if only_results and rules_given:  # the results check judges no file against the allowed list, so a list given to it would be silently ignored: say so instead
+        print("--rules is not used with --results: the results check does not compare files with the allowed list.")
+        return 1
     project = find_project(name)
     folder = options["--folder"] or os.path.join(project or os.getcwd(), ".skillforge", "tasks", name)
     repo = options["--repo"] or project or os.getcwd()
-    rules, _why = read_lines(options["--rules"] or "")
-    allowed = None if rules is None else read_allowed("\n".join(rules))
-    report = check(folder, allowed, repo)
+    if only_results:
+        report = check_results(folder, repo)
+    else:
+        rules, _why = read_lines(options["--rules"] or "")
+        allowed = None if rules is None else read_allowed("\n".join(rules))
+        report = check(folder, allowed, repo)
     print(render(report) if as_text else json.dumps(as_json(report), indent=2), end="" if as_text else "\n")
-    if as_text and report.outcome == "not_started":  # a hint only the command line can use: the page has no working folder
+    if as_text and report.outcome == "not_started":  # hints only the command line can use: the page has no working folder
         print("(run this from the project folder, or give --folder)")
+        if results_only(folder):  # (never true in results mode: there, "not started" means the results file is missing)
+            print(RESULTS_HINT)
     return EXIT[report.outcome]
 
 

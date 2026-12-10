@@ -57,6 +57,16 @@ def phases_for(tier: int) -> list[Phase]:
     return [Phase(**{**p.model_dump(), "approval": True}) for p in out]  # tier 3: a person approves every phase
 
 
+def trace_mode(tier: int) -> str | None:
+    """Which check of the task files a tier's suite ships, chosen from the PHASES the tier has and not from its number (slice BK, docs/trace-results.md):
+    `"chain"` when there is a requirements phase (requirements, design, tasks and test results can be lined up), `"results"` when there is only a test phase (the test results are all
+    there is to look at), `None` when neither file is ever written (tier 0: its verify.md names no test)."""
+    ids = {phase.id for phase in phases_for(tier)}
+    if "requirements" in ids:
+        return "chain"
+    return "results" if "test" in ids else None
+
+
 # (condition in plain words, lowest tier it applies to)
 STOP_TRIGGERS = [
     ("A question marked blocking is still unanswered.", 0),

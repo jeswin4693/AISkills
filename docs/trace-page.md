@@ -24,7 +24,7 @@ For an **approved** plan, under the run sections (after 11), **12. Do the task f
 - a **complete** chain in which a test was reported failed or not run has an **amber** badge and says how many in its headline;
 - a requirement with more than 50 tests lists the first 50, says in its own line how many are not listed (every test is still checked and counted: the number of tests on the line is the true number);
 - when the box holds another folder than the one checked, a note says the result is for the folder checked before;
-- for a plan of tier 0 or 1 (no requirements phase, so its suite has no task files) the section says so and offers no form.
+- for a plan of tier 0 or 1 the section says so and offers no form. That was written when neither tier had a file to check; since slice BK a tier 1 task writes `test-results.md`, which `skillforge trace --results` checks ([trace-results.md](trace-results.md)), so the page's sentence "no task files" is not exact for tier 1 and the page does not show that check yet (a later slice).
 
 ## The headline, by outcome code
 
@@ -60,7 +60,7 @@ It asks **no model**, writes **nothing**, stores **nothing**, runs nothing, and 
 - One folder at a time, one button press: no live watching, nothing saved, no history of earlier checks.
 - **The work is bounded** (the files are an agent's): at most **1,000 named tests** are looked up for one task folder, at most **200 files** are read from one task or one design, 50 tests are written out for a row and 20 problems a row and 200 a report are kept. Every cut says how many were left out, and a test that was not looked up is never called found. See "The review" below.
 - It needs the files in the strict format the phase guides teach; another shape gets a gap whose message says what to write.
-- Not for tiers 0 and 1 (they have no requirements phase), and off in the hosted version.
+- Not for tiers 0 and 1 (tier 1's results check is a command and a script for now), and off in the hosted version.
 - The folder you give is the repository the named tests are looked up in. If the task files are in a project other than the plan's, the tests will be "not found" and the allowed list will not fit.
 
 ## Tests

@@ -234,7 +234,13 @@ def _entry_skill(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[
                 "for work you have not done yet shows as not found, and the results file is still missing: that is expected. Before the report every gap is closed or told to the person, and so is "
                 "every test it lists as failed or not run."
             ]
-            if any(p.id == "requirements" for p, _ in skills)
+            if process.trace_mode(tier) == "chain"
+            else [
+                "- When you finish the test phase, and again before the report, run `python <this skill's folder>/scripts/trace_chain.py --results` from the project folder. It checks that "
+                "`test-results.md` lists at least one test, and that every test it lists exists in the project and has one result, not that anything is right. A test it lists as failed or "
+                "not run is named in the answer: tell the person about each one. Before the report every gap it names is closed or told to the person."
+            ]
+            if process.trace_mode(tier) == "results"
             else []
         ),
         "",
@@ -358,7 +364,7 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
         f"{top}/files/token-plan.json": _json(plan.token_plan.model_dump()).encode("utf-8"),
         f"{top}/scripts/token_plan.py": normalise_newlines((Path(__file__).parent / "suite_assets" / "token_plan.py").read_bytes()),
     }
-    if any(p.id == "requirements" for p, _ in skills):  # slice AR (step C4): a task with a requirements phase has a chain of references to check
+    if process.trace_mode(tier):  # slice AR (step C4): a task with a requirements phase has a chain of references to check; slice BK: a task with only a test phase has its results to check
         files[f"{top}/scripts/trace_chain.py"] = normalise_newlines((Path(__file__).parent / "suite_assets" / "trace_chain.py").read_bytes())
     for index, (phase, skill) in enumerate(skills, 1):
         files[f"skills/{skill}/SKILL.md"] = _phase_skill(name, index, len(skills), phase, hooks).encode("utf-8")

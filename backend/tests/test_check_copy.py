@@ -298,8 +298,8 @@ def test_offered_test_commands(tmp_path):
     put(both, "web/x.test.mjs")
     put(none, "src/app.py")
     assert offers(only_py) == [("", PYTEST), ("", PY)]
-    assert offers(only_js) == [("", NODE)]
-    assert offers(both) == [("", NODE), ("", PYTEST), ("", PY)]
+    assert offers(only_js) == [("", "node-jest"), ("", NODE), ("", "node-vitest")]  # `a.test.js` is a test for all three Node commands (names only: the project's packages decide later)
+    assert offers(both) == [("", "node-jest"), ("", NODE), ("", "node-vitest"), ("", PYTEST), ("", PY)]
     assert offers(none) == []
 
 
@@ -385,8 +385,8 @@ def test_a_folder_name_the_sandbox_would_refuse_is_not_offered_as_a_folder(tmp_p
     assert {folder for folder, _ in offers(tmp_path)} == {"", "ok-name_1.2"}
 
 
-def test_more_than_twelve_offers_are_cut_in_a_way_that_does_not_depend_on_the_order_files_were_made(tmp_path):
-    names = [f"p{n}" for n in range(8)]  # 8 folders and the root, two python commands each: 18 offers
+def test_more_than_twenty_offers_are_cut_in_a_way_that_does_not_depend_on_the_order_files_were_made(tmp_path):
+    names = [f"p{n}" for n in range(10)]  # 10 folders and the root, two python commands each: 22 offers
     first, second = tmp_path / "first", tmp_path / "second"
     for name in names:
         put(first, f"{name}/requirements.txt", "")
@@ -396,8 +396,8 @@ def test_more_than_twelve_offers_are_cut_in_a_way_that_does_not_depend_on_the_or
     for name in reversed(names):
         put(second, f"{name}/test_a.py")
         put(second, f"{name}/requirements.txt", "")
-    expected = [("", PYTEST), ("", PY), *[(n, c) for n in names[:5] for c in (PYTEST, PY)]]
-    assert len(expected) == 12 == check_copy.OFFERS_MAX
+    expected = [("", PYTEST), ("", PY), *[(n, c) for n in names[:9] for c in (PYTEST, PY)]]
+    assert len(expected) == 20 == check_copy.OFFERS_MAX
     assert offers(first) == expected and offers(second) == expected  # sorted by folder, then command, then cut
 
 

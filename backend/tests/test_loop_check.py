@@ -83,12 +83,22 @@ def test_a_path_that_does_not_look_like_a_test_is_not_one(rel):
     assert not is_test_path(rel)
 
 
-def test_offered_tests_is_unchanged_by_sharing_its_name_rules(tmp_path):
+def test_offered_tests_lists_every_command_a_folder_can_run_by_its_names(tmp_path):
     root = tmp_path / "proj"
     put(root, "test_a.py")
     put(root, "web/x.test.js")
     put(root, "web/package.json", "{}")
-    assert offered_tests(root) == [TestOffer("node-test", ""), TestOffer("python-pytest", ""), TestOffer("python-unittest", ""), TestOffer("node-test", "web")]
+    # sorted by folder, then command; `x.test.js` is a test for `node --test`, jest and vitest alike, and the project itself holds it below `web`
+    assert offered_tests(root) == [
+        TestOffer("node-jest", ""),
+        TestOffer("node-test", ""),
+        TestOffer("node-vitest", ""),
+        TestOffer("python-pytest", ""),
+        TestOffer("python-unittest", ""),
+        TestOffer("node-jest", "web"),
+        TestOffer("node-test", "web"),
+        TestOffer("node-vitest", "web"),
+    ]
 
 
 def test_changed_tests_lists_only_the_test_files_sorted():

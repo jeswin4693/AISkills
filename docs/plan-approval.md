@@ -85,7 +85,7 @@ After answering, the person can press **Plan again with my answers**: the same r
 
 `origin` is `{from, from_kept, answers_used, carried_questions, carried_assumptions}`, null for a plan made from the request alone. `from` is a plain id, not a foreign key (table `plan_sessions`, column `origin`, migration 0012), so deleting the earlier plan leaves the new one whole. A plan made again can be planned again, and a plan can be planned again more than once.
 
-`TaskPlan.earlier` (empty for every plan made from the request alone, including every plan kept before this slice) holds the question and the answer, verbatim, for each answer the plan was made from. The command line's `plan --json` therefore has one new key, `earlier: []`; the command takes no answers.
+`TaskPlan.earlier` (empty for every plan made from the request alone, including every plan kept before this slice) holds the question and the answer, verbatim, for each answer the plan was made from. The command line's `plan --json` therefore has one new key, `earlier: []`; the command took no answers when this slice was built (slice BJ added `plan --again`: [plan-again-cli.md](plan-again-cli.md)).
 
 ## What is kept, and what never is
 

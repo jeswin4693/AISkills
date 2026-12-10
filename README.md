@@ -249,6 +249,8 @@ files). It changes nothing and runs nothing ([docs/task-conductor.md](docs/task-
 cd backend
 python -m skillforge plan "Add a --json option to the library list command. Do not change other commands." --repo C:\path\to\repo
 python -m skillforge plan "..." --repo C:\path\to\repo --no-ai --type bugfix    # sends nothing to any model
+python -m skillforge plan "..." --repo C:\path\to\repo --json --save first.json   # keep the plan; answer its questions in answers.json,
+python -m skillforge plan --again first.json --answers answers.json --repo C:\path\to\repo   # then make it again from your answers
 ```
 
 ## Keep skills as versions
@@ -445,7 +447,7 @@ Answers used to change nothing the plan measured. Now **Plan again with my answe
 - **The folder is not kept, so it is given again.** The page uses the folder, the model setting and the options of the form above. A plan measured against a repository can only be planned again against one with the same name (a plan is never silently moved), and one that had none can be given one now, which is how the size gets measured after answering "Which files should change?".
 - **Refused before a model is asked:** no saved answer, the most plans kept, another repository. Unsaved typing is saved first. Off in the hosted version.
 - **Tests:** backend 4,225 passed / 4 skipped (56 new), web 575 (21 new) and a clean typecheck, browser **137 of 137** (3 new steps), **23 deliberate breaks, all caught**; **one independent review: no Critical, 4 Important fixed test-first (the tags that mark a block of the prompt could re-form after being removed; the answers of an earlier plan were lost in a chain of plans; carried answers were not marked as carried, so a plan could be approved with answers nobody typed on it; the rule-picking call never saw the answers), and of its 6 Minor 4 are left open and written into [the doc](docs/plan-approval.md) (a name found only in an answer is listed as named by the request, a question starting with `# ` can render as a heading, a link to the wrong GitHub repository is downloaded before it is refused, the button does not check that a model is set up)**.
-- **Limits:** an answer is recorded, not checked; carry-over is word for word; the folder and options are not kept (only the repository's name is checked); the command line's `plan` takes no answers. Details: [docs/plan-approval.md](docs/plan-approval.md).
+- **Limits:** an answer is recorded, not checked; carry-over is word for word; the folder and options are not kept (only the repository's name is checked); the command line's `plan` took no answers when this was built (it can now: [slice BJ](docs/plan-again-cli.md)). Details: [docs/plan-approval.md](docs/plan-approval.md).
 
 ## The suite for an approved plan (slice AP, Task Conductor step C2)
 
@@ -491,6 +493,24 @@ A built suite can be **kept in the plugin library** instead of only downloaded (
 - **Tests:** backend **6,484 passed / 26 skipped / 0 failed in 7 min 10 s** (23 new), Linux git **6,455 passed / 55 skipped / 0 failed**, web 904 (34 new) and a clean typecheck, browser **204 of 204** (5 new steps); **17 deliberate breaks of the route (all caught the first time) and 33 of the page (30 the first time; the 3 that survived were an untested client method, and writing its tests found a real defect: a validation 422 read as a save)**, and one in the real browser (the page saving without the hook was caught by exactly the step that guards it). No independent review: one route that hands the zip's bytes to the library's own import, and one button.
 - **Limits, plainly:** a saved suite has passed the suite's and the library's checks, which is not a statement that it is safe; only the owner's plugin library on this computer; no history beyond the library's versions; deleting the plan does not delete the plugin.
 - **Also found:** the full run showed a fourth test that depended on the clock (a zip stamped with the wall clock changed a folder named for its hash: [slice BI](docs/superpowers/plans/2026-12-09-flaky-test-slice-bi.md)); fixed with no product change.
+
+## Plan again from your answers, on the command line (slice BJ)
+
+`python -m skillforge plan` could print a plan's questions, but only the Task Plan page could take your answers ([slice AO](#planning-again-from-the-answers-slice-ao)). Now the command can too ([doc](docs/plan-again-cli.md), [the design](docs/superpowers/specs/2026-12-10-plan-again-cli-design.md)):
+
+```powershell
+cd backend
+python -m skillforge plan "..." --repo C:\path\to\repo --json --save first.json
+# write answers.json: {"<a question's words, as the plan printed them>": "<your answer>"}
+python -m skillforge plan --again first.json --answers answers.json --repo C:\path\to\repo
+```
+
+- **The page's own engine.** The command reads the saved plan and your answers, then calls the same functions as the page (`read_answers`, `earlier_pairs`, `make_plan`), so an answer means the same thing in both places. The request comes from the saved plan, so it cannot drift: give no task text.
+- **Answers are named by the question's words,** because a printed plan has no numbers. Capitals and spacing do not matter; nothing fuzzier is matched. A blank answer means none, and each answer is cleaned and limited like one typed on the page.
+- **Checked before anything is sent or downloaded.** Both files are size-limited and read as text, a plan file must really be a plan, and a refusal says what is wrong without repeating what a file held. A plan made for one repository is not moved to another or to none; the notice before a model is asked now says your answers go with the request.
+- **It keeps nothing.** No approval and no record: the saved JSON file is the record, and the new plan can be saved and made again. The printed plan ends with the answers it was made from, as the page shows them.
+- **Tests:** backend **6,520 passed / 26 skipped / 0 failed** (36 new), Linux git **6,491 passed / 55 skipped / 0 failed**; **34 deliberate breaks, all caught in the end** (one first survived because a test's expected sentence also sat inside another message; two were first anchored wrongly and did not run). One real run with Gemini: the first plan named only `post_invoice`; after an answer that mentioned `post_credit_note`, the second plan measured it too, and the sample project was unchanged. Web and browser suites were not run: no page or route changed. No independent review.
+- **Limits, plainly:** an answer is recorded, not checked; a plan file is trusted as it is (a question edited by hand is treated as that question); for a GitHub link a changed repository gives a different copy name, so the command refuses and says to make a new plan; options (`--type`, `--tier`, `--budget`, `--sensitive`, `--no-ai`) are given again, as on the page; approving a plan stays on the page.
 
 ## Run an approved plan, read-only (slice AS, Task Conductor step C5)
 

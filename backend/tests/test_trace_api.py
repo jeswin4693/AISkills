@@ -31,6 +31,14 @@ def approved_for(env, root, **options) -> dict:
     return done.json()
 
 
+def write_results(project, name: str) -> None:
+    task = project / ".skillforge" / "tasks" / name
+    task.mkdir(parents=True, exist_ok=True)
+    (project / "tests").mkdir(exist_ok=True)
+    (project / "tests" / "test_util.py").write_text(TEST_FILE, encoding="utf-8")
+    (task / "test-results.md").write_text(RESULTS, encoding="utf-8")
+
+
 def write_chain(project, name: str) -> None:
     task = project / ".skillforge" / "tasks" / name
     task.mkdir(parents=True, exist_ok=True)
@@ -104,13 +112,30 @@ def test_a_record_that_changed_after_the_approval_is_refused(make, root):
     assert r.status_code == 400 and "changed after it was approved" in r.json()["detail"]
 
 
-def test_a_plan_of_a_tier_with_no_requirements_phase_is_refused_in_words(make, root):
+def test_a_plan_of_tier_zero_has_nothing_to_trace_and_is_refused_in_words_that_are_true_for_it(make, root):
     env = make([])
     made = env.client.post("/api/plans", json={"task": "Fix a typo in the README of this project.", "repo": str(root), "no_ai": True, "kind": "docs"})
     doc = made.json()
+    assert doc["plan"]["tier"]["tier"] == 0
     assert env.client.post(f"/api/plans/{doc['id']}/approve", json={"rev": doc["rev"]}).status_code == 200
     r = trace(env, doc["id"], root)
-    assert r.status_code == 400 and "no requirements phase" in r.json()["detail"]
+    assert r.status_code == 400 and "no requirements phase and no test phase" in r.json()["detail"] and "task files" not in r.json()["detail"]
+
+
+def test_an_approved_plan_of_a_small_fix_gets_the_results_check(make, root):
+    """Tier 1 has no requirements phase and a test phase: the route answers with the checker's results mode, the one `skillforge trace --results` runs."""
+    env = make([])
+    doc = approved_for(env, root, kind="bugfix", tier=None)
+    assert doc["plan"]["tier"]["tier"] == 1
+    name = "task-" + doc["approval"]["fingerprint"][:8]
+    write_results(root, name)
+    asked = len(env.mock.calls)
+    r = trace(env, doc["id"], root)
+    body = r.json()
+    assert r.status_code == 200 and body["mode"] == "results" and body["outcome"] == "complete" and body["suite"] == name and body["rows"] == []
+    assert [t["found"] for t in body["tests"]] == [True, True] and body["checked"] == {"repository": True} and "not_checked" in body
+    assert len(env.mock.calls) == asked  # no model was asked
+    assert json.dumps(str(root))[1:-1] not in r.text and str(root) not in r.text
 
 
 @pytest.mark.parametrize("pid", ["0" * 32, "nope", "../etc", "G" * 32])

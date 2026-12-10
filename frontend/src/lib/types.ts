@@ -1059,6 +1059,9 @@ export interface SuiteSaveResult extends ImportResult {
 
 // ---- the requirement-to-test chain of an approved plan's task files (slice BF; the checker is slice AR's `trace_chain.py`, unchanged) ----
 
+/** Which check the answer is of (slice BL): the four files of a feature (`chain`), or the one file of a small fix (`results`). The plan's tier chooses; an answer with no mode is a chain. */
+export type TraceMode = "chain" | "results";
+
 /** `complete`: every reference lines up; `partial`: no gap in the checks that ran, but a check did not run (never shown as complete); `gaps`; `not_started`: no task files yet; `unreadable`: a file could not be read. */
 export type TraceOutcome = "complete" | "partial" | "gaps" | "not_started" | "unreadable";
 
@@ -1085,8 +1088,14 @@ export interface TraceRow {
 export interface TaskTraceView {
   /** The task folder's name (`task-` and eight hex digits) or the words "(task folder)": never a path. */
   task: string;
+  /** Absent from a server older than slice BL: read as a chain. */
+  mode?: TraceMode;
   outcome: TraceOutcome;
+  /** The requirements of a chain; always empty for the results check. */
   rows: TraceRow[];
+  /** The tests the results file lists (the results check only; at most 200, the rest counted in `tests_left_out`). */
+  tests?: TraceTest[];
+  tests_left_out?: number;
   /** Problems of the chain as a whole (a file missing, a result line that names no task). */
   problems: string[];
   counts: { passed: number; failed: number; "not run": number; unreported: number };
@@ -1100,8 +1109,8 @@ export interface TaskTraceView {
   suite: string;
   /** The project folder's NAME only, never its path. */
   project: string;
-  /** Whether the plan's allowed-files list and the project as the repository were given to the checker. */
-  checked: { allowed_files: boolean; repository: boolean };
+  /** Whether the plan's allowed-files list and the project as the repository were given to the checker. The results check takes no allowed-files list, so it sends no such key. */
+  checked: { allowed_files?: boolean; repository: boolean };
 }
 
 // ---- the guide: how a project works, read from its README and docs (every quote checked by code) ----

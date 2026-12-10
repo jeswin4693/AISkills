@@ -7,7 +7,7 @@ import { api } from "@/lib/api";
 import { buildPlanRequest, EMPTY_FORM, formProblem, KINDS, MAX_BUDGET, sentSummary, taskProblem, type PlanForm } from "@/lib/plan";
 import { replanRequest } from "@/lib/planSession";
 import { loadRemembered } from "@/lib/repository";
-import { hasChain } from "@/lib/taskTrace";
+import { traceMode } from "@/lib/taskTrace";
 import type { PlanSessionView } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
 import { KeptPlans } from "./KeptPlans";
@@ -319,7 +319,7 @@ export function PlanPage() {
                 {view.status === "approved" && view.approval && <PlanSuite key={`${view.id}:${view.approval.fingerprint}`} planId={view.id} />}
                 {view.status === "approved" && view.approval && <PlanRun key={`run:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} />}
                 {view.status === "approved" && view.approval && (
-                  <PlanTrace key={`trace:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} chain={hasChain(view.plan.phases)} />
+                  <PlanTrace key={`trace:${view.id}:${view.approval.fingerprint}`} planId={view.id} repoHint={form.repo} mode={traceMode(view.plan.phases)} />
                 )}
               </Card>
             </>

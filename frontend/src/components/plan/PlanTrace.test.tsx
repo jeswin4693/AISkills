@@ -1,8 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "@/lib/api";
-import { NO_CHAIN, READS_ONLY, SCOPE } from "@/lib/taskTrace";
-import { sampleTrace, sampleTraceRow } from "@/test/fixtures";
+import { NOTHING_TO_TRACE, READS_ONLY, SCOPE, SCOPE_RESULTS } from "@/lib/taskTrace";
+import { sampleResults, sampleTrace, sampleTraceRow } from "@/test/fixtures";
 import { PlanTrace } from "./PlanTrace";
 
 // Slice BF. Only the server's answer is replaced (`api.traceTask`); the component and every rule it uses are the real ones.
@@ -53,20 +53,29 @@ describe("before a check", () => {
   });
 });
 
-describe("a plan whose tier has no requirements phase", () => {
-  it("gets the heading and the reason, and no folder box and no button: its suite has no task files to read", () => {
-    render(<PlanTrace planId="p" repoHint="C:/proj" chain={false} />);
+describe("a plan whose tier has nothing to trace", () => {
+  it("gets the heading and the reason, and no folder box and no button: it has no requirements phase and no test phase", () => {
+    render(<PlanTrace planId="p" repoHint="C:/proj" mode={null} />);
     expect(screen.getByRole("heading", { name: "12. Do the task files line up?" })).toBeTruthy();
-    expect(screen.getByText(NO_CHAIN)).toBeTruthy();
+    expect(screen.getByText(NOTHING_TO_TRACE)).toBeTruthy();
     expect(screen.queryByLabelText(FOLDER)).toBeNull();
     expect(screen.queryByRole("button", { name: BUTTON })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check the test results" })).toBeNull();
   });
 
-  it("is the default for a plan that has one: the box and the button are there", () => {
-    render(<PlanTrace planId="p" repoHint="C:/proj" chain />);
-    expect(box().value).toBe("C:/proj");
-    expect(button()).toBeTruthy();
-    expect(screen.queryByText(NO_CHAIN)).toBeNull();
+  it("is not what a plan with a chain or a results check gets: the box and the button are there", () => {
+    for (const [mode, label, name] of [["chain", FOLDER, BUTTON], ["results", "Project folder that holds the test results", "Check the test results"]] as const) {
+      const { unmount } = render(<PlanTrace planId="p" repoHint="C:/proj" mode={mode} />);
+      expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe("C:/proj");
+      expect(screen.getByRole("button", { name })).toBeTruthy();
+      expect(screen.queryByText(NOTHING_TO_TRACE)).toBeNull();
+      unmount();
+    }
+  });
+
+  it("is a chain when no mode is given", () => {
+    render(<PlanTrace planId="p" repoHint="C:/proj" />);
+    expect(screen.getByRole("heading", { name: "12. Do the task files line up?" })).toBeTruthy();
   });
 });
 
@@ -263,7 +272,7 @@ describe("after a check", () => {
 
   it("says the server's own words when it refuses, and shows no result from before", async () => {
     await checked();
-    vi.spyOn(api, "traceTask").mockRejectedValue(new Error("This plan's tier has no requirements phase, so its suite has no task files to trace."));
+    vi.spyOn(api, "traceTask").mockRejectedValue(new Error(NOTHING_TO_TRACE));
     fireEvent.click(button());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The task files could not be checked");
@@ -276,3 +285,208 @@ describe("after a check", () => {
     await screen.findByTestId("trace-headline");
   });
 });
+
+// ---- a small fix (tier 1): the results check, slice BL ------------------------------------------------------------------------------------
+
+const RESULTS_BOX = "Project folder that holds the test results";
+const RESULTS_BUTTON = "Check the test results";
+const resultsButton = () => screen.getByRole("button", { name: RESULTS_BUTTON }) as HTMLButtonElement;
+/** The tests the results file lists, in the order drawn: only the list's own items. */
+const listed = (): HTMLElement[] => Array.from(screen.getByRole("list", { name: "Tests the results file lists" }).children) as HTMLElement[];
+
+async function checkedResults(view = sampleResults(), repoHint = "C:/proj") {
+  const spy = vi.spyOn(api, "traceTask").mockResolvedValue(view);
+  const utils = render(<PlanTrace planId="p" repoHint={repoHint} mode="results" />);
+  fireEvent.click(resultsButton());
+  await screen.findByTestId("trace-headline");
+  return { spy, ...utils };
+}
+
+describe("a small fix: before a check", () => {
+  it("is section 12 with its own words, starts from the folder the plan form had, and says what it reads and what it does not do", () => {
+    render(<PlanTrace planId="p" repoHint="C:/proj" mode="results" />);
+    expect(screen.getByRole("heading", { name: "12. Do the test results line up?" })).toBeTruthy();
+    expect((screen.getByLabelText(RESULTS_BOX) as HTMLInputElement).value).toBe("C:/proj");
+    expect(screen.getByText(READS_ONLY)).toBeTruthy();
+    expect(screen.getByText(SCOPE_RESULTS)).toBeTruthy();
+    expect(screen.queryByText(SCOPE)).toBeNull(); // the chain's sentence is about designs and requirements, which a small fix does not write
+    expect(screen.getByText(/test-results\.md/)).toBeTruthy();
+    expect(screen.getByText("skillforge trace --results")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/four files/);
+  });
+
+  it("keeps the button off, and says why, until there is a folder that is not a link", () => {
+    render(<PlanTrace planId="p" repoHint="" mode="results" />);
+    expect(resultsButton().disabled).toBe(true);
+    expect(spoken()).toContain("Give the project folder the task files are in.");
+    fireEvent.change(screen.getByLabelText(RESULTS_BOX), { target: { value: "C:/proj" } });
+    expect(resultsButton().disabled).toBe(false);
+  });
+
+  it("asks the same route as the chain does, with the plan's id and the folder as typed", async () => {
+    const spy = vi.spyOn(api, "traceTask").mockResolvedValue(sampleResults());
+    render(<PlanTrace planId="plan-7" repoHint="" mode="results" />);
+    fireEvent.change(screen.getByLabelText(RESULTS_BOX), { target: { value: "  C:/proj  " } });
+    fireEvent.click(resultsButton());
+    await screen.findByTestId("trace-headline");
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy).toHaveBeenCalledWith("plan-7", "C:/proj");
+  });
+});
+
+describe("a small fix: the result", () => {
+  it("says the results check is complete, lists each test, and always says what it does not check", async () => {
+    await checkedResults();
+    expect(screen.getByTestId("trace-headline").textContent).toBe("The results check is complete: at least one test is listed, each listed test is found in the project and has one reported result.");
+    expect(listed().map((li) => li.textContent)).toEqual(["tests/test_util.py::test_one: found in the project, reported passed", "tests/test_util.py::test_two: found in the project, reported passed"]);
+    expect(screen.getByText("Tests reported: passed 2, failed 0, not run 0.")).toBeTruthy();
+    expect(screen.getByText("Not checked: that these are the right tests.")).toBeTruthy();
+    expect(screen.getAllByText(SCOPE_RESULTS).length).toBeGreaterThan(0);
+    expect(screen.getByText("It reads .skillforge/tasks/task-0123abcd/test-results.md in your project.")).toBeTruthy();
+    expect(screen.getByText(/Folder checked:/).textContent).toContain("shop");
+  });
+
+  it("draws no requirements and no chain, and no line about files that were not compared with the allowed list", async () => {
+    await checkedResults();
+    expect(screen.queryByRole("list", { name: "Requirements" })).toBeNull();
+    expect(screen.queryByRole("list", { name: "What did not run" })).toBeNull(); // everything this check does ran: the allowed list is not part of it
+    expect(screen.queryByText(/allowed files/)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Problems of the chain" })).toBeNull();
+  });
+
+  it("puts a test that is not in the project first, with the problem the checker named, and a red badge", async () => {
+    const view = sampleResults({
+      outcome: "gaps",
+      tests: [
+        { ref: "tests/test_util.py::test_one", found: true, status: "passed" },
+        { ref: "tests/test_util.py::test_gone", found: false, status: "passed" },
+      ],
+      problems: ["test tests/test_util.py::test_gone name not found in tests/test_util.py"],
+    });
+    await checkedResults(view);
+    expect(screen.getByTestId("trace-headline").textContent).toBe("The results have gaps: see the problems below.");
+    expect(listed()[0].textContent).toContain("test_gone: not found in the project");
+    expect(listed()[1].textContent).toContain("test_one: found in the project");
+    const problems = screen.getByRole("list", { name: "Problems of the results" });
+    expect(within(problems).getByText("test tests/test_util.py::test_gone name not found in tests/test_util.py")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Problems of the results" })).toBeTruthy();
+    expect((screen.getByTestId("trace-headline").previousElementSibling as HTMLElement).className).toContain("bad");
+  });
+
+  it("names a test that was reported failed, draws the badge amber, and says so in the headline", async () => {
+    const view = sampleResults({
+      tests: [{ ref: "tests/test_util.py::test_one", found: true, status: "failed" }],
+      counts: { passed: 0, failed: 1, "not run": 0, unreported: 0 },
+      attention: [{ ref: "tests/test_util.py::test_one", status: "failed" }],
+    });
+    await checkedResults(view);
+    const badge = screen.getByTestId("trace-headline").previousElementSibling as HTMLElement;
+    expect(badge.textContent).toBe("Complete");
+    expect(badge.className).toContain("warn"); // never green beside a failed test
+    expect(screen.getByTestId("trace-headline").textContent).toContain("1 test was reported failed or not run: see below.");
+    expect(within(screen.getByRole("list", { name: "Reported failed or not run" })).getByText("tests/test_util.py::test_one (failed)")).toBeTruthy();
+  });
+
+  it("keeps a complete result with nothing failed green", async () => {
+    await checkedResults();
+    expect((screen.getByTestId("trace-headline").previousElementSibling as HTMLElement).className).toContain("ok");
+  });
+
+  it("says a test with two different results has conflicting results, and counts it so", async () => {
+    const view = sampleResults({
+      outcome: "gaps",
+      tests: [{ ref: "tests/test_util.py::test_one", found: true, status: "conflicting" }],
+      counts: { passed: 0, failed: 0, "not run": 0, unreported: 1 },
+      problems: ["test tests/test_util.py::test_one has conflicting results reported in test-results.md"],
+    });
+    await checkedResults(view);
+    expect(listed()[0].textContent).toBe("tests/test_util.py::test_one: found in the project, reported conflicting results");
+    expect(screen.getByText("Tests reported: passed 0, failed 0, not run 0, conflicting 1.")).toBeTruthy();
+  });
+
+  it("says nothing was found when there is no results file yet, with no list of tests", async () => {
+    await checkedResults(sampleResults({ outcome: "not_started", tests: [], problems: ["test-results.md does not exist yet, so there is nothing to check"], counts: { passed: 0, failed: 0, "not run": 0, unreported: 0 } }));
+    expect(screen.getByTestId("trace-headline").textContent).toMatch(/^There is nothing to check: no test-results\.md was found in that folder/);
+    expect(screen.getByTestId("trace-headline").textContent).toMatch(/not the folder/);
+    expect(screen.queryByRole("list", { name: "Tests the results file lists" })).toBeNull();
+  });
+
+  it("says a file that cannot be read could not be, and calls the check neither complete nor empty", async () => {
+    await checkedResults(sampleResults({ outcome: "unreadable", tests: [], problems: ["test-results.md cannot be read (it is a folder, is too big, is not UTF-8 text, or is a link that leads out of the task folder)"] }));
+    expect(screen.getByTestId("trace-headline").textContent).toBe("The file of test results could not be read, so nothing could be checked.");
+    expect(screen.getByText(/test-results\.md cannot be read/)).toBeTruthy();
+  });
+
+  it("shows what did not run, and never calls a result with a check that did not run complete", async () => {
+    await checkedResults(sampleResults({ outcome: "partial", notes: ["whether the named tests exist: not checked (no repository was given)"], tests: [{ ref: "tests/test_util.py::test_one", found: null, status: "passed" }] }));
+    expect(screen.getByTestId("trace-headline").textContent).toBe("No gap in the checks that ran, but 1 check did not run: see below.");
+    expect(within(screen.getByRole("list", { name: "What did not run" })).getByText(/not checked \(no repository was given\)/)).toBeTruthy();
+    expect(listed()[0].textContent).toContain("not looked up"); // never "not found" for a name that was not looked up
+  });
+
+  it("says the project was not given as the repository when the answer says so, even when the notes are empty", async () => {
+    await checkedResults(sampleResults({ checked: { repository: false } }));
+    expect(within(screen.getByRole("list", { name: "What did not run" })).getByText(/project was not given as the repository/)).toBeTruthy();
+  });
+
+  it("says how many tests are left out of a long list, and shows the tests with a problem first", async () => {
+    const tests = Array.from({ length: 200 }, (_, i) => ({ ref: `tests/t.py::case_${i}`, found: i !== 199, status: "passed" }));
+    await checkedResults(sampleResults({ outcome: "gaps", tests, tests_left_out: 12 }));
+    expect(listed()).toHaveLength(200);
+    expect(listed()[0].textContent).toContain("case_199: not found in the project");
+    expect(screen.getByText("12 more tests are not listed.")).toBeTruthy();
+  });
+
+  it("says nothing about more tests when none was left out, and not even an empty paragraph", async () => {
+    await checkedResults();
+    expect(screen.queryByText(/more tests? (is|are) not listed/)).toBeNull();
+  });
+
+  it("draws everything an agent wrote as plain text, never as markup", async () => {
+    const hostile = "<img src=x onerror=alert(1)>";
+    const { container } = await checkedResults(
+      sampleResults({ outcome: "gaps", tests: [{ ref: "<script>x</script>", found: null, status: hostile }], problems: [hostile], notes: [hostile], project: "<b>shop</b>", suite: hostile, attention: [{ ref: hostile, status: "failed" }] }),
+    );
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.textContent).toContain(hostile);
+    expect(container.textContent).toContain("<b>shop</b>");
+    expect(container.textContent).toContain("(task folder)");
+  });
+
+  it("says the result is for the folder checked before once the box holds another, and shows the server's own words when it refuses", async () => {
+    await checkedResults();
+    fireEvent.change(screen.getByLabelText(RESULTS_BOX), { target: { value: "C:/other" } });
+    expect(spoken().join(" ")).toMatch(/for the folder you checked before/);
+    vi.spyOn(api, "traceTask").mockRejectedValue(new Error(NOTHING_TO_TRACE));
+    fireEvent.click(resultsButton());
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("could not be checked");
+    expect(alert.textContent).toContain("nothing to trace");
+    expect(screen.queryByTestId("trace-headline")).toBeNull();
+  });
+});
+
+describe("what is drawn follows the answer's own mode", () => {
+  it("draws a results answer as the results check even when the section was told it is a chain (and a chain answer as a chain)", async () => {
+    vi.spyOn(api, "traceTask").mockResolvedValue(sampleResults());
+    render(<PlanTrace planId="p" repoHint="C:/proj" mode="chain" />);
+    fireEvent.click(button());
+    await screen.findByTestId("trace-headline");
+    expect(screen.getByTestId("trace-headline").textContent).toMatch(/^The results check is complete/);
+    expect(screen.getByRole("list", { name: "Tests the results file lists" })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Requirements" })).toBeNull();
+  });
+
+  it("draws a chain answer as a chain even when the section was told it is a results check", async () => {
+    vi.spyOn(api, "traceTask").mockResolvedValue(sampleTrace());
+    render(<PlanTrace planId="p" repoHint="C:/proj" mode="results" />);
+    fireEvent.click(resultsButton());
+    await screen.findByTestId("trace-headline");
+    expect(screen.getByTestId("trace-headline").textContent).toMatch(/^The chain is complete/);
+    expect(requirements()).toHaveLength(2);
+    expect(screen.queryByRole("list", { name: "Tests the results file lists" })).toBeNull();
+  });
+});
+

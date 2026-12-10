@@ -195,9 +195,10 @@ def plans_router() -> APIRouter:
     @r.post("/plans/{pid}/trace")
     async def trace(pid: str, body: TraceBody, request: Request) -> dict:
         """Do the task files an agent wrote line up? (slice BF, docs/trace-page.md) For an approved plan and the folder of the project it was worked in: the checker of slice AR, given the
-        plan's allowed files and the project as the repository, and what it says, unchanged. 409 while the plan is not approved; 400 when its record changed, its tier has no requirements
-        phase, or the folder cannot be read (the words never carry the path). A POST because a path does not belong in a URL. Reads only: no model, nothing run, stored or written.
-        Off in the hosted version: it reads a folder on the server."""
+        plan's allowed files and the project as the repository, and what it says, unchanged. A small fix (tier 1) has no requirements phase and gets the checker's results check on its
+        `test-results.md` instead (slice BL, docs/trace-page.md); the PLAN'S TIER chooses, the answer's `mode` says which. 409 while the plan is not approved; 400 when its record
+        changed, its tier has neither a requirements phase nor a test phase, or the folder cannot be read (the words never carry the path). A POST because a path does not belong in a URL.
+        Reads only: no model, nothing run, stored or written. Off in the hosted version: it reads a folder on the server."""
         _off(request, TRACE_HOSTED_OFF)
         builder, user = get_builder(request.app), user_id(request)
 

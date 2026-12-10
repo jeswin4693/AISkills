@@ -1,4 +1,4 @@
-import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckItem, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview, TaskTraceView, TraceRow } from "@/lib/types";
+import type { PlanSessionView, PlanTokens, TaskApply, TaskApplyPreview, TaskCheck, TaskCheckItem, TaskCheckPreview, TaskPlan, TaskRun, TaskRunPreview, TaskTraceView, TraceRow, TraceTest } from "@/lib/types";
 
 // Sample data for the component tests (slice BB task 5). The shapes are the ones the logic tests already build for themselves (`plan.test.ts`, `taskRun.test.ts`, `applyChange.test.ts`);
 // they are copied here so a component test can ask for "a plan" and change only the one thing it is about. Each function takes the fields to change.
@@ -36,6 +36,18 @@ export function sampleTrace(over: Partial<TaskTraceView> = {}): TaskTraceView {
   return {
     task: "task-0123abcd", outcome: "complete", rows: [sampleTraceRow("R1"), sampleTraceRow("R2")], problems: [], counts: { passed: 2, failed: 0, "not run": 0, unreported: 0 }, notes: [],
     not_checked: "Not checked: that a design meets its requirement.", attention: [], suite: "task-0123abcd", project: "shop", checked: { allowed_files: true, repository: true }, ...over,
+  };
+}
+
+/** What the checker answers for a small fix's `test-results.md` when every listed test exists and has one result (the results mode: no requirement rows, a list of tests). */
+export function sampleResults(over: Partial<TaskTraceView> = {}): TaskTraceView {
+  const tests: TraceTest[] = [
+    { ref: "tests/test_util.py::test_one", found: true, status: "passed" },
+    { ref: "tests/test_util.py::test_two", found: true, status: "passed" },
+  ];
+  return {
+    task: "task-0123abcd", mode: "results", outcome: "complete", rows: [], tests, tests_left_out: 0, problems: [], counts: { passed: 2, failed: 0, "not run": 0, unreported: 0 }, notes: [],
+    not_checked: "Not checked: that these are the right tests.", attention: [], suite: "task-0123abcd", project: "shop", checked: { repository: true }, ...over,
   };
 }
 

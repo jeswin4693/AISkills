@@ -16,7 +16,8 @@ from test_trace_chain import DESIGN, REQUIREMENTS, RESULTS, TASKS, TEST_FILE
 from test_trace_review import link_folder
 
 from skillforge.conductor.approval import Answers, render_approved
-from skillforge.conductor.trace_view import TraceRefused, has_chain, trace_project
+from skillforge.conductor.suite_assets import trace_chain as tc
+from skillforge.conductor.trace_view import TraceRefused, trace_project
 
 
 def given(plan):
@@ -38,6 +39,18 @@ def write_chain(project: Path, **files: str | None) -> Path:
     for name, text in chain.items():
         if text is not None:
             (task / name).write_text(text, encoding="utf-8")
+    return task
+
+
+def write_results(project: Path, results: str = RESULTS, **others: str) -> Path:
+    """The task folder of a small fix (tier 1): `test-results.md` and, if asked, other files by their names, and the test file the results name."""
+    task = project / ".skillforge" / "tasks" / NAME
+    task.mkdir(parents=True, exist_ok=True)
+    (project / "tests").mkdir(exist_ok=True)
+    (project / "tests" / "test_util.py").write_text(TEST_FILE, encoding="utf-8")
+    (task / "test-results.md").write_text(results, encoding="utf-8")
+    for name, text in others.items():
+        (task / name).write_text(text, encoding="utf-8")
     return task
 
 
@@ -107,15 +120,19 @@ def test_the_project_is_the_repository_the_named_tests_are_looked_up_in(root):
 # ---- which plans have files to trace --------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tier,has", [(0, False), (1, False), (2, True), (3, True)])
-def test_only_a_tier_with_a_requirements_phase_has_task_files_to_trace(root, tier, has):
-    assert has_chain(tier) is has
+@pytest.mark.parametrize("tier,mode", [(1, "results"), (2, "chain"), (3, "chain")])
+def test_the_tier_decides_which_check_is_made_and_the_answer_says_which(root, tier, mode):
     write_chain(root)
-    if has:
-        assert trace(root, tier)["outcome"] in {"complete", "gaps", "not_started"}
-    else:
-        with pytest.raises(TraceRefused, match="no requirements phase"):
-            trace(root, tier)
+    out = trace(root, tier)
+    assert out["mode"] == mode and out["outcome"] in {"complete", "gaps", "not_started"}
+
+
+def test_a_plan_of_tier_zero_has_nothing_to_trace_and_is_told_so_in_words_that_are_true_for_it(root):
+    """Tier 0 has neither a requirements phase nor a test phase. The words once said it had "no task files", which stopped being exact for tier 1 in slice BK."""
+    write_chain(root)
+    with pytest.raises(TraceRefused, match="no requirements phase and no test phase") as refused:
+        trace(root, 0)
+    assert "task files" not in str(refused.value)
 
 
 def test_a_plan_whose_approval_does_not_match_it_is_refused_in_words(root):
@@ -123,6 +140,76 @@ def test_a_plan_whose_approval_does_not_match_it_is_refused_in_words(root):
     plan, markdown, approval = given(plan)
     with pytest.raises(TraceRefused, match="tier"):
         trace_project(plan, markdown, {**approval, "tier": 1}, str(root))
+
+
+# ---- a small fix (tier 1): the results check (slice BL) ----------------------------------------------------------------------------
+
+
+def test_the_results_of_a_small_fix_are_checked_and_every_check_ran(root):
+    write_results(root)
+    out = trace(root, 1)
+    assert out["mode"] == "results" and out["outcome"] == "complete" and out["rows"] == [] and out["problems"] == [] and out["notes"] == []
+    assert out["tests"] == [{"ref": "tests/test_util.py::test_json_flag", "found": True, "status": "passed"}, {"ref": "tests/test_util.py::test_other_commands_unchanged", "found": True, "status": "passed"}]
+    assert out["counts"] == {"passed": 2, "failed": 0, "not run": 0, "unreported": 0} and out["suite"] == NAME and out["project"] == root.name
+    assert out["checked"] == {"repository": True}  # no allowed-files key: this check does not compare files with the allowed list, so a "did not run" line for it would be untrue
+
+
+def test_the_page_and_the_command_say_the_same_thing_for_the_results_too(root):
+    """The checker is called unchanged: what `skillforge trace --results` gives as JSON for the same folder and repository is what the page is given."""
+    task = write_results(root)
+    plan, markdown, approval = given(plan_for(root, 1))
+    expected = tc.as_json(tc.check_results(task, root))
+    out = trace_project(plan, markdown, approval, str(root))
+    assert {k: out[k] for k in expected} == expected and expected["mode"] == "results"
+
+
+def test_a_small_fix_with_no_results_file_yet_is_nothing_to_check_not_an_error_and_not_a_pass(root):
+    out = trace(root, 1)
+    assert out["mode"] == "results" and out["outcome"] == "not_started" and out["tests"] == [] and out["suite"] == NAME
+
+
+def test_a_test_the_results_name_that_is_not_in_the_project_is_a_gap(root):
+    write_results(root, RESULTS.replace("test_json_flag", "test_no_such_thing"))
+    out = trace(root, 1)
+    assert out["outcome"] == "gaps" and [t["found"] for t in out["tests"]] == [False, True]
+    assert any("test_no_such_thing" in p for p in out["problems"])
+
+
+def test_a_test_reported_failed_is_named_and_is_not_a_gap(root):
+    write_results(root, RESULTS.replace("test_json_flag: passed", "test_json_flag: failed"))
+    out = trace(root, 1)
+    assert out["outcome"] == "complete" and out["problems"] == [] and out["counts"]["failed"] == 1
+    assert out["attention"] == [{"ref": "tests/test_util.py::test_json_flag", "status": "failed"}]
+
+
+def test_a_small_fix_is_judged_by_its_results_file_alone(root):
+    """The chain's files are not read for tier 1: a requirements file that is not even text changes nothing, and the folder is not called a chain."""
+    task = write_results(root)
+    (task / "01-requirements.md").write_bytes(b"\xff\xfe\x00\x00 not utf-8 \x80")
+    out = trace(root, 1)
+    assert out["mode"] == "results" and out["outcome"] == "complete"
+
+
+def test_the_mode_is_never_guessed_a_feature_folder_with_only_its_results_is_nothing_to_trace(root):
+    """A tier 2 agent that skipped its requirements, design and tasks must not pass on its results alone, and the command's hint about `--results` is not mixed into the page's answer."""
+    write_results(root)
+    out = trace(root, 2)
+    assert out["mode"] == "chain" and out["outcome"] == "not_started" and out["rows"] == []
+    assert "holds only test-results.md" not in json.dumps(out) and "tests" not in out
+
+
+def test_the_answer_for_a_small_fix_never_holds_the_path_of_the_project(root):
+    write_results(root)
+    dumped = json.dumps(trace(root, 1))
+    assert json.dumps(str(root))[1:-1] not in dumped and str(root) not in dumped and json.dumps(str(root.parent))[1:-1] not in dumped
+
+
+def test_a_task_folder_that_leads_out_of_the_project_is_refused_for_a_small_fix_too(root, tmp_path):
+    outside = tmp_path / "elsewhere"
+    write_results(outside)
+    link_folder(root / ".skillforge", outside / ".skillforge")
+    with pytest.raises(TraceRefused, match="inside"):
+        trace(root, 1)
 
 
 # ---- the folder the person typed -------------------------------------------------------------------------------------------------

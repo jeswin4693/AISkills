@@ -5,37 +5,41 @@ import { Field } from "@/components/SkillVersionPicker";
 import { api } from "@/lib/api";
 import {
   MAX_ATTENTION_SHOWN,
-  NO_CHAIN,
+  NOTHING_TO_TRACE,
   READS_ONLY,
-  SCOPE,
   attentionLine,
   countsLine,
   folderIssue,
   headline,
+  modeText,
   moreAttentionNote,
+  moreListedTestsNote,
   moreRowsNote,
   moreTestsNote,
   notRunLines,
+  orderTests,
   outcomeLabel,
   outcomeTone,
   rowLine,
+  scopeText,
   shown,
   staleNote,
   testLine,
   whereItReads,
 } from "@/lib/taskTrace";
-import type { TaskTraceView } from "@/lib/types";
+import type { TaskTraceView, TraceMode } from "@/lib/types";
 import { Alert, Badge, Button } from "../ui";
 
 const INPUT = "block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm";
 
 /**
- * Do the task files an agent wrote line up (slice BF, Task Conductor step C4 on a page)? The suite of an approved plan tells an agent to write four files in `.skillforge/tasks/<task>/` of the
- * project: requirements, design, tasks and test results. This asks the SAME checker the command `skillforge trace` runs, for the folder the person gives, and shows what it says.
+ * Do the task files an agent wrote line up (slice BF, Task Conductor step C4 on a page)? The suite of an approved plan tells an agent to write files in `.skillforge/tasks/<task>/` of the
+ * project: for a feature the requirements, design, tasks and test results (`mode` "chain"), for a small fix only the test results (`mode` "results", slice BL). This asks the SAME checker the
+ * command `skillforge trace` runs (with `--results` for a small fix), for the folder the person gives, and shows what it says. A plan whose tier has neither (`mode` null) is told so.
  * It reads files on this computer and nothing else: no model is asked, nothing is sent anywhere, nothing is written or run. What it says is that the references line up, never that the work is
- * right; every sentence above the details is chosen by code from the checker's outcome code, and what an agent wrote is drawn as plain text.
+ * right; every sentence above the details is chosen by code from the checker's outcome code, and what an agent wrote is drawn as plain text. What is drawn follows the ANSWER's own mode.
  */
-export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; repoHint: string; chain?: boolean }) {
+export function PlanTrace({ planId, repoHint, mode = "chain" }: { planId: string; repoHint: string; mode?: TraceMode | null }) {
   const [folder, setFolder] = useState(repoHint);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -60,31 +64,34 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
   const issue = folderIssue(folder);
   const stale = staleNote(result?.for ?? null, folder);
   const view = result?.view ?? null;
+  const results = view?.mode === "results"; // only the word `results` makes it the results check: any other answer is a chain
   const rows = view ? shown(view.rows) : { rows: [], hidden: 0 };
+  const tests = view && results ? orderTests(view.tests ?? []) : [];
   const attention = view ? view.attention.slice(0, MAX_ATTENTION_SHOWN) : [];
   const notRun = view ? notRunLines(view) : [];
 
-  // A tier without a requirements phase makes a suite with no task files: say so, and offer nothing that could only be refused.
-  if (!chain) {
+  // A tier with neither a requirements phase nor a test phase has nothing to trace: say so, and offer nothing that could only be refused.
+  if (mode === null) {
+    const text = modeText("chain");
     return (
-      <section id="trace" aria-label="The task files" className="space-y-2 border-t border-border pt-5">
-        <h3 className="text-base font-semibold">12. Do the task files line up?</h3>
-        <p className="text-sm text-muted">{NO_CHAIN}</p>
+      <section id="trace" aria-label={text.region} className="space-y-2 border-t border-border pt-5">
+        <h3 className="text-base font-semibold">{text.heading}</h3>
+        <p className="text-sm text-muted">{NOTHING_TO_TRACE}</p>
       </section>
     );
   }
 
+  const text = modeText(mode);
   return (
-    <section id="trace" aria-label="The task files" className="space-y-4 border-t border-border pt-5">
-      <h3 className="text-base font-semibold">12. Do the task files line up?</h3>
+    <section id="trace" aria-label={text.region} className="space-y-4 border-t border-border pt-5">
+      <h3 className="text-base font-semibold">{text.heading}</h3>
       <p className="text-sm text-muted">
-        An agent that follows the suite writes four files in your project, in a folder named after this approved plan: the requirements, the design, the tasks and the test results. This looks at them and
-        says whether each requirement points at a design, a task, a test and a result. It is the same check as the command <span className="font-mono">skillforge trace</span>.
+        {text.intro} It is the same check as the command <span className="font-mono">{text.command}</span>.
       </p>
       <p className="text-sm text-muted">{READS_ONLY}</p>
-      <p className="text-sm text-muted">{SCOPE}</p>
+      <p className="text-sm text-muted">{scopeText(mode)}</p>
 
-      <Field label="Project folder that holds the task files">
+      <Field label={text.label}>
         {(id) => (
           <input
             id={id}
@@ -103,7 +110,7 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
         {issue ?? ""}
       </p>
       <Button variant="primary" onClick={() => void check()} busy={busy} disabled={issue !== null}>
-        Check the task files
+        {text.button}
       </Button>
       <p role="status" aria-live="polite" className="text-sm text-warn">
         {stale ?? ""}
@@ -132,7 +139,21 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
           <p className="text-xs text-muted">
             Folder checked: <span className="font-medium">{view.project}</span>
           </p>
-          <p className="text-xs text-muted">{whereItReads(view.suite)}</p>
+          <p className="text-xs text-muted">{whereItReads(view.suite, results ? "results" : "chain")}</p>
+
+          {results && tests.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="font-medium">The tests the results file lists, problems first</h4>
+              <ul aria-label="Tests the results file lists" className="divide-y divide-border rounded-md border border-border font-mono text-xs">
+                {tests.map((t, i) => (
+                  <li key={i} className={`break-all px-3 py-2 ${t.found === false || t.status === "conflicting" ? "text-bad" : "text-muted"}`}>
+                    {testLine(t)}
+                  </li>
+                ))}
+              </ul>
+              {moreListedTestsNote(view.tests_left_out) && <p className="text-muted">{moreListedTestsNote(view.tests_left_out)}</p>}
+            </div>
+          )}
 
           {rows.rows.length > 0 && (
             <div className="space-y-1.5">
@@ -173,8 +194,8 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
 
           {view.problems.length > 0 && (
             <div className="space-y-1.5">
-              <h4 className="font-medium">Problems of the chain</h4>
-              <ul aria-label="Problems of the chain" className="list-disc space-y-0.5 pl-6">
+              <h4 className="font-medium">{results ? "Problems of the results" : "Problems of the chain"}</h4>
+              <ul aria-label={results ? "Problems of the results" : "Problems of the chain"} className="list-disc space-y-0.5 pl-6">
                 {view.problems.map((p, i) => (
                   <li key={i} className="break-words">
                     {p}
@@ -211,7 +232,7 @@ export function PlanTrace({ planId, repoHint, chain = true }: { planId: string; 
             </div>
           )}
 
-          <p>{countsLine(view.counts)}</p>
+          <p>{countsLine(view.counts, results ? "results" : "chain")}</p>
           <p className="text-muted break-words">{view.not_checked}</p>
         </div>
       )}

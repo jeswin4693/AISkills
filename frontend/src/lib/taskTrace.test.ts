@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TraceOutcome, TraceRow, TraceTest } from "./types";
+import type { TraceMode, TraceOutcome, TraceRow, TraceTest } from "./types";
 import {
   MAX_ATTENTION_SHOWN,
   MAX_ROWS_SHOWN,
@@ -11,9 +11,14 @@ import {
   moreRowsNote,
   moreTestsNote,
   folderIssue,
-  hasChain,
+  traceMode,
   headline,
-  NO_CHAIN,
+  NOTHING_TO_TRACE,
+  SCOPE_RESULTS,
+  modeText,
+  moreListedTestsNote,
+  orderTests,
+  scopeText,
   notRunLines,
   orderRows,
   outcomeLabel,
@@ -99,6 +104,61 @@ describe("headline", () => {
   });
 });
 
+describe("headline of the results check", () => {
+  const results = (outcome: TraceOutcome, over: Partial<{ notes: string[]; attention: unknown[] }> = {}) => headline({ mode: "results", outcome, rows: [], notes: [], ...over });
+
+  it("is chosen by the outcome code, never claims the fix is right, safe, tested or done, and says complete only for `complete`", () => {
+    for (const outcome of OUTCOMES) {
+      const text = results(outcome, { notes: ["one check did not run"] });
+      expect(text, `${outcome}: ${text}`).not.toMatch(CLAIMS);
+      expect(text.length).toBeGreaterThan(10);
+      expect(/complete/i.test(text), `${outcome}: ${text}`).toBe(outcome === "complete");
+    }
+  });
+
+  it("is about the results, not about a chain or a requirement", () => {
+    for (const outcome of OUTCOMES) expect(results(outcome, { notes: ["n"] }), outcome).not.toMatch(/chain|requirement/i);
+    expect(results("complete")).toBe("The results check is complete: at least one test is listed, each listed test is found in the project and has one reported result.");
+    expect(results("gaps")).toBe("The results have gaps: see the problems below.");
+    expect(results("unreadable")).toBe("The file of test results could not be read, so nothing could be checked.");
+  });
+
+  it("says a folder with no results file may be the wrong folder", () => {
+    const text = results("not_started");
+    expect(text).toMatch(/^There is nothing to check: no test-results\.md was found in that folder/);
+    expect(text).toMatch(/not the folder/);
+    expect(text).not.toMatch(/have not been written/);
+  });
+
+  it("says so, in the same line, when the results are complete but tests were reported failed or not run", () => {
+    const one = results("complete", { attention: [{ ref: "t.py::a", status: "failed" }] });
+    expect(one).toContain("1 test was reported failed or not run: see below.");
+    expect(results("complete", { attention: [{}, {}] })).toContain("2 tests were reported failed or not run: see below.");
+    expect(results("complete", { attention: [] })).not.toMatch(/reported failed/);
+    expect(one).not.toMatch(CLAIMS);
+  });
+
+  it("counts the checks that did not run when partial, and never calls it complete", () => {
+    expect(results("partial", { notes: ["a"] })).toBe("No gap in the checks that ran, but 1 check did not run: see below.");
+    expect(results("partial", { notes: ["a", "b"] })).toContain("2 checks did not run");
+    expect(results("partial")).not.toMatch(/complete|\b0 checks\b/);
+  });
+
+  it("does not echo an outcome it does not know, and does not call it complete", () => {
+    const text = results("<b>complete</b>" as TraceOutcome);
+    expect(text).not.toContain("<b>");
+    expect(text).not.toMatch(/complete/i);
+    expect(text).toMatch(/does not know/);
+    expect(text).not.toMatch(/chain/i);
+  });
+
+  it("treats an answer with no mode, or a mode it does not know, as a chain: only the word `results` makes it the results check", () => {
+    for (const mode of [undefined, "chain", "RESULTS", "results ", "<b>results</b>"]) {
+      expect(headline({ mode: mode as TraceMode, outcome: "gaps", rows: [], notes: [] }), String(mode)).toMatch(/^The chain has gaps/);
+    }
+  });
+});
+
 describe("outcomeTone", () => {
   it("is green only for complete, amber for partial, red for gaps and an unreadable file, and quiet for not started", () => {
     expect(outcomeTone("complete")).toBe("ok");
@@ -133,18 +193,63 @@ describe("outcomeLabel", () => {
   });
 });
 
-describe("hasChain", () => {
-  it("is true only when the plan's phases include the requirements phase, by its exact id", () => {
-    expect(hasChain([{ id: "discovery" }, { id: "requirements" }, { id: "design" }])).toBe(true);
-    expect(hasChain([{ id: "discovery" }, { id: "build" }])).toBe(false);
-    expect(hasChain([])).toBe(false);
-    expect(hasChain([{ id: "Requirements" }, { id: "requirements-review" }])).toBe(false);
+describe("traceMode", () => {
+  it("is the chain when the plan's phases include the requirements phase, by its exact id", () => {
+    expect(traceMode([{ id: "discovery" }, { id: "requirements" }, { id: "design" }])).toBe("chain");
+    expect(traceMode([{ id: "Requirements" }, { id: "requirements-review" }])).toBeNull();
   });
 
-  it("has words for a plan without one: the tier makes no task files, and the sentence claims nothing else", () => {
-    expect(NO_CHAIN).toMatch(/no requirements phase/);
-    expect(NO_CHAIN).toMatch(/no task files to trace/);
-    expect(NO_CHAIN).not.toMatch(CLAIMS);
+  it("is the results check when there is a test phase and no requirements phase: a small fix", () => {
+    expect(traceMode([{ id: "intake" }, { id: "reproduce" }, { id: "fix" }, { id: "test" }, { id: "review" }, { id: "report" }])).toBe("results");
+    expect(traceMode([{ id: "Test" }, { id: "testing" }, { id: "tests" }])).toBeNull();
+  });
+
+  it("prefers the chain when both phases are there (a feature has a test phase too)", () => {
+    expect(traceMode([{ id: "requirements" }, { id: "design" }, { id: "tasks" }, { id: "implement" }, { id: "test" }])).toBe("chain");
+  });
+
+  it("is nothing for a plan with neither: a trivial change, and an empty list", () => {
+    expect(traceMode([{ id: "intake" }, { id: "change" }, { id: "verify" }, { id: "report" }])).toBeNull();
+    expect(traceMode([])).toBeNull();
+  });
+
+  it("has words for a plan with nothing to trace: true for it, and claiming nothing else", () => {
+    expect(NOTHING_TO_TRACE).toBe("This plan's tier has no requirements phase and no test phase, so its suite has nothing to trace.");
+    expect(NOTHING_TO_TRACE).not.toMatch(CLAIMS);
+    expect(NOTHING_TO_TRACE).not.toMatch(/task files/); // a small fix has one, so the old sentence ("no task files to trace") was not exact for it
+  });
+});
+
+describe("what each mode says about itself", () => {
+  const modes: TraceMode[] = ["chain", "results"];
+
+  it("keeps the chain's own words and gives the results check its own, both numbered 12", () => {
+    expect(modeText("chain")).toMatchObject({ heading: "12. Do the task files line up?", button: "Check the task files", label: "Project folder that holds the task files", command: "skillforge trace" });
+    expect(modeText("results")).toMatchObject({
+      heading: "12. Do the test results line up?",
+      button: "Check the test results",
+      label: "Project folder that holds the test results",
+      command: "skillforge trace --results",
+    });
+  });
+
+  it("claims nothing about the work in any sentence, and names the file or files read", () => {
+    for (const mode of modes) {
+      const t = modeText(mode);
+      for (const sentence of [t.heading, t.button, t.label, t.intro, t.region]) expect(sentence, `${mode}: ${sentence}`).not.toMatch(CLAIMS);
+    }
+    expect(modeText("results").intro).toContain("test-results.md");
+    expect(modeText("results").intro).not.toMatch(/requirement|design/i);
+    expect(modeText("chain").intro).toMatch(/requirements/);
+  });
+
+  it("says in the results check's scope that the tests may be the wrong ones, that a fix is not judged and that a result is the agent's word", () => {
+    expect(scopeText("chain")).toBe(SCOPE);
+    expect(scopeText("results")).toBe(SCOPE_RESULTS);
+    expect(SCOPE_RESULTS).toMatch(/not that the fix is right/);
+    expect(SCOPE_RESULTS).toMatch(/right tests/);
+    expect(SCOPE_RESULTS).toMatch(/failed before the fix/);
+    expect(SCOPE_RESULTS).toMatch(/really run/);
   });
 });
 
@@ -242,7 +347,33 @@ describe("testLine", () => {
     expect(testLine(test())).toBe("tests/test_a.py::test_one: found in the project, reported passed");
     expect(testLine(test({ found: false, status: "" }))).toBe("tests/test_a.py::test_one: not found in the project, no result reported");
     expect(testLine(test({ found: null, status: "failed" }))).toBe("tests/test_a.py::test_one: not looked up, reported failed");
-    expect(testLine(test({ status: "conflicting" }))).toContain("reported conflicting");
+    expect(testLine(test({ status: "conflicting" }))).toBe("tests/test_a.py::test_one: found in the project, reported conflicting results");
+  });
+});
+
+describe("the tests of the results check", () => {
+  it("puts the tests with a problem first (not found, or two different results) and keeps the original order inside each group", () => {
+    const tests = [test({ ref: "a" }), test({ ref: "b", found: false }), test({ ref: "c" }), test({ ref: "d", status: "conflicting" }), test({ ref: "e", found: null })];
+    expect(orderTests(tests).map((t) => t.ref)).toEqual(["b", "d", "a", "c", "e"]); // a test that was not looked up is not a gap here: the notes say the check did not run
+  });
+
+  it("does not change the list it is given", () => {
+    const tests = [test({ ref: "a" }), test({ ref: "b", found: false })];
+    orderTests(tests);
+    expect(tests.map((t) => t.ref)).toEqual(["a", "b"]);
+  });
+
+  it("says how many tests the list leaves out, and nothing when none is", () => {
+    expect(moreListedTestsNote(0)).toBeNull();
+    expect(moreListedTestsNote(undefined)).toBeNull();
+    expect(moreListedTestsNote(1)).toBe("1 more test is not listed.");
+    expect(moreListedTestsNote(7)).toBe("7 more tests are not listed.");
+  });
+
+  it("counts what the results reported, with no bucket for a missing result, and a conflicting count only when there is one", () => {
+    expect(countsLine({ passed: 4, failed: 1, "not run": 2, unreported: 0 }, "results")).toBe("Tests reported: passed 4, failed 1, not run 2.");
+    expect(countsLine({ passed: 4, failed: 1, "not run": 2, unreported: 3 }, "results")).toBe("Tests reported: passed 4, failed 1, not run 2, conflicting 3.");
+    expect(countsLine({ passed: 4, failed: 1, "not run": 2, unreported: 3 })).toBe("Tests reported: passed 4, failed 1, not run 2, no result 3."); // the chain's line is as it was
   });
 });
 
@@ -299,6 +430,18 @@ describe("notRunLines", () => {
     expect(both.join(" ")).toMatch(/project/i);
   });
 
+  it("does not list the allowed files for the results check: it never compares files with them, and says so in its own last line", () => {
+    expect(notRunLines({ mode: "results", notes: [], checked: { repository: true } })).toEqual([]);
+    expect(notRunLines({ mode: "results", notes: ["n"], checked: { repository: true } })).toEqual(["n"]);
+  });
+
+  it("still says the project was not given to the results check as the repository", () => {
+    const lines = notRunLines({ mode: "results", notes: [], checked: { repository: false } });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/project was not given as the repository/);
+    expect(notRunLines({ mode: "results", notes: [], checked: {} })).toHaveLength(1); // a missing flag is a check that did not run
+  });
+
   it("only a real true counts as given: a missing flag is a check that did not run", () => {
     expect(notRunLines({ notes: [], checked: {} as { allowed_files: boolean; repository: boolean } })).toHaveLength(2);
   });
@@ -325,6 +468,13 @@ describe("taskFolder and whereItReads", () => {
     const text = whereItReads("task-0123abcd");
     expect(text).toContain(".skillforge/tasks/task-0123abcd/");
     for (const name of ["01-requirements.md", "02-design.md", "03-tasks.md", "test-results.md"]) expect(text).toContain(name);
+  });
+
+  it("names only test-results.md for the results check, and not the chain's other three files", () => {
+    const text = whereItReads("task-0123abcd", "results");
+    expect(text).toBe("It reads .skillforge/tasks/task-0123abcd/test-results.md in your project.");
+    for (const name of ["01-requirements.md", "02-design.md", "03-tasks.md"]) expect(text).not.toContain(name);
+    expect(whereItReads("<img src=x>", "results")).toContain("(task folder)");
   });
 
   it("does not put an odd folder name in a sentence", () => {

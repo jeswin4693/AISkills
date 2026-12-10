@@ -1,9 +1,12 @@
-"""The requirement-to-test chain of an APPROVED plan, for a project folder (slice BF, docs/trace-page.md).
+"""The requirement-to-test chain of an APPROVED plan, for a project folder (slice BF, docs/trace-page.md), and a small fix's test results (slice BL, docs/trace-page.md).
 
 Slice AR made a checker, `suite_assets/trace_chain.py`, that says whether the files an agent wrote in `.skillforge/tasks/<suite name>/` REFERENCE each other correctly. Until now it was a command and
 a script. This module is what the page's section and `POST /api/plans/{id}/trace` call: for an approved plan and a project folder it finds the task folder, gives the checker the allowed files
 the suite's own `rules.md` lists and the project as the repository the named tests are looked up in, and returns what the checker says, UNCHANGED, so the page and `skillforge trace` cannot
 disagree.
+
+Which check is made is decided by the plan's TIER, never by what the folder holds: `process.trace_mode(tier)` says "chain" (a tier with a requirements phase: the four files), "results" (a tier
+with only a test phase, a small fix: `test-results.md`, slice BK's `check_results`) or None (nothing to check). A feature folder that holds only its results is "nothing to trace", not a pass.
 
 Reads only. No model, no sandbox, no program is started, nothing is written or stored. The files are an agent's (untrusted); the checker prints only strict tokens (ids, plain file and test
 names, counts, fixed sentences), and this module adds nothing that is not made of the suite's own name and the project folder's NAME (its path is never in an answer).
@@ -21,7 +24,7 @@ from .models import TaskPlan
 from .suite import SuiteError, build_suite
 from .suite_assets import trace_chain
 
-NO_CHAIN = "This plan's tier has no requirements phase, so its suite has no task files to trace."
+NOTHING_TO_TRACE = "This plan's tier has no requirements phase and no test phase, so its suite has nothing to trace."
 NOT_A_FOLDER = "Not a directory on this computer: check the path."
 NOT_ABSOLUTE = "Give the folder of your project as an absolute path on this computer, such as C:" + chr(92) + "code" + chr(92) + "myproject."
 NETWORK = "Network paths are not read: use a folder on this computer (map the share to a drive letter first)."
@@ -37,11 +40,6 @@ _LINK_PREFIXES = ("http://", "https://", "github.com/", "www.github.com/")
 
 class TraceRefused(Exception):
     """The trace cannot be made from what was given: said in words, never a traceback."""
-
-
-def has_chain(tier: int) -> bool:
-    """Whether a tier's suite has a requirements phase, which is what a chain of references is about (the suite ships the trace script on the same test)."""
-    return any(phase.id == "requirements" for phase in process.phases_for(tier))
 
 
 def _project(folder: object) -> Path:
@@ -73,10 +71,12 @@ def _inside(inner: str, outer: str) -> bool:
 
 
 def trace_project(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], folder: object) -> dict[str, Any]:
-    """What the checker says about the task files of an approved plan in `folder`, as the checker's own JSON plus `suite` (the task folder's name, made of the approval's fingerprint),
-    `project` (the project folder's NAME) and `checked` (which inputs the checker was given: here always both, so the outcome is never `partial` for want of an input)."""
-    if not has_chain(plan.tier.tier):
-        raise TraceRefused(NO_CHAIN)
+    """What the checker says about the task files of an approved plan in `folder`, as the checker's own JSON (its `mode` says which check was made) plus `suite` (the task folder's name, made of
+    the approval's fingerprint), `project` (the project folder's NAME) and `checked` (which inputs the checker was given: always every input the check takes, so the outcome is never `partial`
+    for want of one). The results check takes no allowed-files list, so its `checked` has no such key rather than a false one: a "did not run" line for it would be untrue."""
+    mode = process.trace_mode(plan.tier.tier)
+    if mode is None:
+        raise TraceRefused(NOTHING_TO_TRACE)
     try:
         suite = build_suite(plan, markdown, approval)
     except SuiteError as exc:
@@ -89,8 +89,12 @@ def trace_project(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], fo
         raise TraceRefused(CANNOT_EXAMINE) from exc
     if not inside:  # a link or junction in `.skillforge` or `tasks` that leads somewhere else: nothing there is read
         raise TraceRefused(LEADS_OUT)
-    allowed = trace_chain.read_allowed(suite.files[f"skills/{suite.name}/files/rules.md"].decode("utf-8"))
-    report = trace_chain.check(task, allowed, project)
-    answer = trace_chain.as_json(report)
-    answer.update({"suite": suite.name, "project": project.name or "project", "checked": {"allowed_files": True, "repository": True}})
+    if mode == "results":
+        answer = trace_chain.as_json(trace_chain.check_results(task, project))
+        checked = {"repository": True}
+    else:
+        allowed = trace_chain.read_allowed(suite.files[f"skills/{suite.name}/files/rules.md"].decode("utf-8"))
+        answer = trace_chain.as_json(trace_chain.check(task, allowed, project))
+        checked = {"allowed_files": True, "repository": True}
+    answer.update({"suite": suite.name, "project": project.name or "project", "checked": checked})
     return answer

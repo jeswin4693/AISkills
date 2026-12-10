@@ -2374,6 +2374,101 @@ try {
     await page.getByText("None yet. The plan you make below will appear here.").waitFor();
     assert.equal(await page.getByRole("heading", { name: "Task plan", level: 2 }).count(), 0, "a deleted plan must leave the page");
   });
+  // Slice BL: a small fix (tier 1) has no requirements phase but has a test phase, so the same section 12 checks ITS one file, test-results.md, through the real route and the same checker as
+  // `skillforge trace --results`. A plan made with no model has no question to answer, so it can be approved at once. The file and the test it names are written into the project folder here and
+  // taken away again in `finally`, and the plan is deleted, so the steps that follow find the page as it was.
+  const SMALL_TASK = "Make `route` in `api/routes.py` stop failing when the tax is empty. Do not change anything in pricing.";
+  const smallBox = () => page.getByRole("region", { name: "The test results" });
+  const smallHeadline = () => smallBox().getByTestId("trace-headline");
+  const smallFolderBox = () => smallBox().getByLabel("Project folder that holds the test results");
+  const smallCheck = () => smallBox().getByRole("button", { name: "Check the test results" });
+  const smallTests = () => smallBox().getByRole("list", { name: "Tests the results file lists" }).locator(":scope > li");
+  const smallTestFile = path.join(mapDir, "tests", "test_small_fix.py");
+  const smallHadTests = fs.existsSync(path.join(mapDir, "tests"));
+  let smallTask = "";
+  const putResults = (text) => {
+    fs.mkdirSync(smallTask, { recursive: true });
+    fs.writeFileSync(path.join(smallTask, "test-results.md"), text);
+  };
+  const SMALL_RESULTS = "# Test results\n\n## Command\npytest tests/test_small_fix.py\n\n## Result\ntests/test_small_fix.py::test_empty_tax: passed\ntests/test_small_fix.py::test_route_still_answers: passed\n\n## Not run\nnone\n";
+  try {
+    await step("a small fix is planned with no model and approved: its section 12 is about the test results, with its own words and command, and no requirements", async () => {
+      await page.getByLabel("What should be done?").fill(SMALL_TASK);
+      await page.getByLabel("Folder or GitHub link (optional)").fill(mapDir);
+      await page.getByLabel("Don't use a model (plan from facts only)").check();
+      if (!(await page.getByLabel("Kind of task").isVisible())) await page.locator("summary", { hasText: /^Options$/ }).click(); // the options are folded away until asked for
+      await page.getByLabel("Kind of task").selectOption("bugfix");
+      await page.getByRole("button", { name: "Plan it" }).click();
+      await page.getByRole("heading", { name: "Task plan", level: 2 }).waitFor();
+      await page.getByText(/^Tier 1: /).waitFor();
+      await approveButton().click();
+      await answers().getByText("Approved", { exact: true }).waitFor();
+      await smallBox().getByRole("heading", { name: "12. Do the test results line up?" }).waitFor();
+      // the suite is not built for this plan, so the task folder's name is made as the server makes it: `task-` and the first eight digits of the approval's fingerprint, which the page shows
+      const approved = await answers().getByText(/^Approved on .+\. Tier 1\. Fingerprint [0-9a-f]{12}…/).innerText();
+      smallTask = path.join(mapDir, ".skillforge", "tasks", "task-" + /Fingerprint ([0-9a-f]{12})/.exec(approved)[1].slice(0, 8));
+      assert.equal(await smallFolderBox().inputValue(), mapDir, "the folder the plan was made from is offered");
+      await smallBox().getByText("skillforge trace --results", { exact: true }).waitFor();
+      await smallBox().getByText(/^This checks that the tests the file lists exist and have one result each, not that the fix is right/).waitFor();
+      assert.equal(await page.getByRole("region", { name: "The task files" }).count(), 0, "a small fix is not offered the chain");
+      assert.equal(await page.getByText("This plan's tier has no requirements phase, so its suite has no task files to trace.").count(), 0, "the old sentence, which is not true of a small fix, is gone");
+      await shot(page, "34zc-plan-trace-small-fix");
+    });
+    fs.mkdirSync(path.dirname(smallTestFile), { recursive: true });
+    fs.writeFileSync(smallTestFile, "def test_empty_tax():\n    pass\n\n\ndef test_route_still_answers():\n    pass\n");
+    await step("before an agent has written test-results.md there is nothing to check, the checker's own sentence is there, and nothing is created", async () => {
+      await smallCheck().click();
+      await smallHeadline().waitFor();
+      assert.equal(await smallHeadline().innerText(), "There is nothing to check: no test-results.md was found in that folder. Either the agent has not written it yet, or this is not the folder it worked in.");
+      assert.equal(await smallBox().getByRole("list", { name: "Tests the results file lists" }).count(), 0, "no file means no tests to list");
+      await smallBox().getByText(/^Not checked: that the listed tests are the right ones for the problem/).waitFor();
+      assert.equal(fs.existsSync(path.join(mapDir, ".skillforge")), false, "looking must never create the task folder");
+    });
+    await step("with test-results.md written as the guide teaches it the results check is complete: each test is listed, the headline claims only that references line up, and no path is shown", async () => {
+      putResults(SMALL_RESULTS);
+      await smallCheck().click();
+      await smallHeadline().filter({ hasText: /^The results check is complete/ }).waitFor();
+      assert.equal(await smallTests().count(), 2);
+      assert.equal(await smallBox().getByRole("list", { name: "Requirements" }).count(), 0, "there are no requirements to list");
+      await smallBox().getByText("Tests reported: passed 2, failed 0, not run 0.").waitFor();
+      assert.equal(await smallBox().getByText(/allowed files were not given/).count(), 0, "the results check compares no file with the allowed list, so it does not say it did not");
+      assert.ok(!/\b(safe|correct|right|works?|tested|verified|done|proven)\b/i.test(await smallHeadline().innerText()), "the headline never claims the fix is right");
+      const text = await smallBox().innerText();
+      assert.ok(text.includes(`.skillforge/tasks/${path.basename(smallTask)}/test-results.md`) && text.includes(path.basename(mapDir)), "it says where it read and which project, by name");
+      assert.ok(!text.includes(scratch), "the page must not show the folder's path");
+      await shot(page, "34zd-plan-trace-small-fix-complete");
+    });
+    await step("a test the file names that is not in the project is a gap: it is put first, the problem is named, and a failed test is named and drawn amber, never as a gap", async () => {
+      putResults(SMALL_RESULTS.replace("test_empty_tax: passed", "test_gone: passed"));
+      await smallCheck().click();
+      await smallHeadline().filter({ hasText: "The results have gaps: see the problems below." }).waitFor();
+      const first = await smallTests().first().innerText();
+      assert.ok(first.includes("test_gone") && first.includes("not found in the project"), "the test with a problem comes first");
+      await smallBox().getByRole("list", { name: "Problems of the results" }).getByText(/test_gone name not found in tests\/test_small_fix\.py/).waitFor();
+      putResults(SMALL_RESULTS.replace("test_empty_tax: passed", "test_empty_tax: failed"));
+      await smallCheck().click();
+      await smallHeadline().filter({ hasText: /^The results check is complete.* But 1 test was reported failed or not run: see below\.$/ }).waitFor();
+      await smallBox().getByRole("list", { name: "Reported failed or not run" }).getByText("tests/test_small_fix.py::test_empty_tax (failed)").waitFor();
+      await shot(page, "34ze-plan-trace-small-fix-failed");
+    });
+    await step("the check of a small fix never makes the page scroll sideways at phone width", async () => {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      assert.ok(overflow <= 1, `the check of a small fix makes the page scroll sideways by ${overflow}px`);
+      await page.setViewportSize({ width: 1280, height: 900 });
+    });
+  } finally {
+    fs.rmSync(path.join(mapDir, ".skillforge"), { recursive: true, force: true });
+    fs.rmSync(smallTestFile, { force: true });
+    if (!smallHadTests) fs.rmSync(path.join(mapDir, "tests"), { recursive: true, force: true });
+  }
+  await step("the small fix's plan is deleted again, so the page is as it was", async () => {
+    await keptList().getByRole("listitem").first().getByRole("button", { name: "Delete" }).click();
+    await keptList().getByRole("listitem").first().getByRole("button", { name: "Yes, delete it" }).click();
+    await page.getByText("None yet. The plan you make below will appear here.").waitFor();
+    assert.equal(await page.getByRole("heading", { name: "Task plan", level: 2 }).count(), 0, "a deleted plan must leave the page");
+  });
   await step("back on the Repository page the map's repository is read again, which is where the guide's steps begin", async () => {
     await page.goto(UI + "/repository");
     await folderBox().fill(mapDir);

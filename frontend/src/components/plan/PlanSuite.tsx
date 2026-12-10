@@ -5,7 +5,7 @@ import { useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { withKindParam } from "@/lib/kind";
 import {
-  GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, SAVE_BUTTON, SAVE_TEXT, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline,
+  GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, RECORDER_NOTE, SAVE_BUTTON, SAVE_TEXT, approvalWords, checksHeadline, downloadBlocked, groupFiles, hasApprovalWords, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline,
   tokensText,
 } from "@/lib/suite";
 import type { SuiteSaveResult, SuiteView } from "@/lib/types";
@@ -129,11 +129,18 @@ export function PlanSuite({ planId }: { planId: string }) {
             {hookState(suite, withHook)}
           </p>
           {suite.guard && (
-            <div aria-label="The hook" className="rounded-md border border-border p-3">
+            <div role="group" aria-label="The hook" className="rounded-md border border-border p-3">
               <h4 className="font-medium">{suite.guard.title}</h4>
               <p className="mt-1 text-muted break-words">{suite.guard.summary}</p>
               <p className="mt-1 text-muted">It runs on the computer where you load the suite, with your permissions. Read its files below before you do.</p>
               <p className="mt-1 text-muted">{GUARD_READ_FIRST}</p>
+            </div>
+          )}
+          {suite.recorder && (
+            <div role="group" aria-label="The approval recorder" className="rounded-md border border-border p-3">
+              <h4 className="font-medium">{suite.recorder.title}</h4>
+              <p className="mt-1 text-muted break-words">{suite.recorder.summary}</p>
+              <p className="mt-1 text-muted">{RECORDER_NOTE}</p>
             </div>
           )}
 
@@ -143,7 +150,7 @@ export function PlanSuite({ planId }: { planId: string }) {
               <table aria-label="The phases of the suite" className="mt-1 w-full min-w-[30rem] border-collapse">
                 <thead>
                   <tr>
-                    {["#", "Skill", "Reads", "Writes", "Person approves"].map((h) => (
+                    {["#", "Skill", "Reads", "Writes", "Person approves", ...(hasApprovalWords(suite) ? ["Words to type"] : [])].map((h) => (
                       <th key={h} scope="col" className="border-b border-border px-2 py-1.5 text-left font-medium">
                         {h}
                       </th>
@@ -158,6 +165,11 @@ export function PlanSuite({ planId }: { planId: string }) {
                       <td className="border-b border-border px-2 py-1.5 align-top break-words">{p.reads}</td>
                       <td className="border-b border-border px-2 py-1.5 align-top break-words">{p.writes}</td>
                       <td className="border-b border-border px-2 py-1.5 align-top">{p.approval ? "yes" : "no"}</td>
+                      {hasApprovalWords(suite) && (
+                        <td aria-label={approvalWords(suite, p.id) === null ? "no words to type" : undefined} className="border-b border-border px-2 py-1.5 align-top font-mono break-all">
+                          {approvalWords(suite, p.id) ?? "—"}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

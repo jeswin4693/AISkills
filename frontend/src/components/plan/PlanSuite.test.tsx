@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "@/lib/api";
 import { COPY_LABEL, PERMISSIONS_TITLE } from "@/lib/permissions";
-import { SAVE_BUTTON, SAVE_TEXT } from "@/lib/suite";
+import { RECORDER_NOTE, SAVE_BUTTON, SAVE_TEXT } from "@/lib/suite";
 import type { SuitePermissions, SuiteSaveResult, SuiteView } from "@/lib/types";
 import { PlanSuite } from "./PlanSuite";
 
@@ -17,13 +17,13 @@ const NAME = "task-ab12cd34";
 function suite(over: Partial<SuiteView> = {}): SuiteView {
   return {
     name: NAME, files: [{ path: ".claude-plugin/plugin.json", role: "manifest", size: 40, tokens: 10, text: "{}" }], phases: [], left_out: 0, skills_tokens: 900,
-    checks: [{ name: "the plugin check", status: "passed", detail: "" }], hooks: false, guard: null, permissions: null, ...over,
+    checks: [{ name: "the plugin check", status: "passed", detail: "" }], hooks: false, guard: null, recorder: null, approval_words: {}, permissions: null, ...over,
   };
 }
 
 function result(over: Partial<SuiteSaveResult> = {}): SuiteSaveResult {
   const version = { name: NAME, version: 1, tag: "v1", created_at: "", content_hash: "", files: {}, source_kind: "saved", source_label: "", note: "", skill_version: "", checks: [] };
-  return { refused: false, created: true, name: NAME, version, previous: null, checks: [], changes: [], risk: null, suite: NAME, hooks: false, ...over };
+  return { refused: false, created: true, name: NAME, version, previous: null, checks: [], changes: [], risk: null, suite: NAME, hooks: false, approvals: false, ...over };
 }
 
 const saveButton = () => screen.getByRole("button", { name: SAVE_BUTTON }) as HTMLButtonElement;
@@ -208,6 +208,62 @@ describe("a built suite", () => {
     await screen.findByText(/The suite could not be saved/);
     fireEvent.click(screen.getByRole("button", { name: "Build it again" }));
     await waitFor(() => expect(screen.queryByText(/The suite could not be saved/)).toBeNull());
+  });
+});
+
+describe("the approval recorder (slice BN)", () => {
+  const phase = (id: string, approval: boolean, file: string) => ({ id, title: id, skill: `${NAME}-${id}`, reads: "00-plan.md", writes: file || "the code", gate: "done", approval, file });
+  const phases = [phase("requirements", false, "01-requirements.md"), phase("design", true, "02-design.md"), phase("implement", true, "")];
+  const guard = { title: "Keep an approved task to its allowed files", summary: "Stops a file change that is not allowed." };
+  const recorder = { title: "Record the person's approval of a phase", summary: "Writes a marker. It is not a signature." };
+  const withRecorder = (over: Partial<SuiteView> = {}) =>
+    suite({ hooks: true, phases, guard, recorder, approval_words: { design: `approve ${NAME} design`, implement: `approve ${NAME} implement` }, ...over });
+
+  it("is shown beside the guard, with what it keeps and what it is not, and its own words say it is not a signature", async () => {
+    await built(withRecorder());
+    const block = screen.getByLabelText("The approval recorder");
+    expect(block.textContent).toContain(recorder.title);
+    expect(block.textContent).toContain(recorder.summary);
+    expect(block.textContent).toContain(RECORDER_NOTE);
+    expect(screen.getByLabelText("The hook").textContent).toContain(guard.title); // the guard keeps its own block
+  });
+
+  it("names both hook blocks as groups, so a screen reader announces them", async () => {
+    await built(withRecorder());
+    expect(screen.getByRole("group", { name: "The hook" }).textContent).toContain(guard.title);
+    expect(screen.getByRole("group", { name: "The approval recorder" }).textContent).toContain(recorder.title);
+  });
+
+  it("gives the exact words to type next to each phase the person approves, and a dash for a phase they do not", async () => {
+    await built(withRecorder());
+    expect(screen.getByRole("columnheader", { name: "Words to type" })).toBeTruthy();
+    const rows = within(screen.getByRole("table", { name: "The phases of the suite" })).getAllByRole("row");
+    const cells = (row: HTMLElement) => within(row).getAllByRole("cell").map((c) => c.textContent);
+    expect(cells(rows[1]).at(-1)).toBe("—"); // requirements: nobody approves it
+    const dash = within(rows[1]).getAllByRole("cell").at(-1)!;
+    expect(dash.getAttribute("aria-label")).toBe("no words to type"); // a screen reader says that instead of reading a dash
+    expect(within(rows[2]).getAllByRole("cell").at(-1)!.getAttribute("aria-label")).toBeNull(); // a real phrase is read as it is
+    expect(cells(rows[2]).at(-1)).toBe(`approve ${NAME} design`);
+    expect(cells(rows[3]).at(-1)).toBe(`approve ${NAME} implement`); // a phase that writes code is approved too
+  });
+
+  it("is not there for a suite with only the guard, or with no hook: no block and no column", async () => {
+    await built(suite({ hooks: true, phases, guard }));
+    expect(screen.queryByLabelText("The approval recorder")).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Words to type" })).toBeNull();
+  });
+
+  it("draws everything the server wrote as plain text: words that look like markup stay text", async () => {
+    const hostile = '<img src=x onerror="document.title=1"> approve';
+    const { container } = await built(withRecorder({ recorder: { title: hostile, summary: hostile }, approval_words: { design: hostile } }));
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getAllByText(hostile, { exact: false }).length).toBeGreaterThan(0);
+  });
+
+  it("says which suite is on screen in the plural when it carries both hooks", async () => {
+    await built(withRecorder());
+    fireEvent.click(screen.getByLabelText(/Include the enforcement hook/)); // the box now matches the suite that was built with the hooks
+    expect(screen.getByText("This suite carries the enforcement hooks.")).toBeTruthy();
   });
 });
 

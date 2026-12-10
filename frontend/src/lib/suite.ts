@@ -54,7 +54,16 @@ export const HOOK_CHOICE_TEXT =
   "A hook is a small program that Claude Code runs on your computer, with your permissions, each time Claude is about to change a file. This one stops a change to a file that is not on the plan's " +
   "allowed list, and a phase file written before the earlier ones exist, but only in a project where the task folder exists. It needs Python on your PATH (without it, file changes are blocked until you fix that, " +
   "on Claude Code 2.1.295 or newer; an older version lets the change through without a word). Open Claude Code in the folder the plan was made for. " +
-  "It does not see shell commands or any other tool, so it is not a security boundary. This page installs nothing and changes none of your settings: the hook runs only if you load the suite.";
+  "It does not see shell commands or any other tool, so it is not a security boundary. This page installs nothing and changes none of your settings: the hook runs only if you load the suite. " +
+  "If the plan has phases you approve (a feature or a complex task), the suite also carries a second hook that records your approval of a phase when you type exactly approve <task> <phase>. " +
+  "The first hook then also holds back the later phase files and the plan's allowed files until you have typed that approval. " +
+  "The second hook reads every prompt you send while the suite is loaded, acts only on those exact words, and keeps nothing but the marker file it writes. That marker is a record, not a signature.";
+
+/** Said under the second hook of a built suite (slice BN): what it does with a prompt, what it writes, and what it is not. The server's own summary is shown above it. */
+export const RECORDER_NOTE =
+  "It runs on the computer where you load the suite, with your permissions, on every prompt you send: it does nothing unless the whole prompt is exactly the words in the table below for a phase you approve. " +
+  "Then it writes one small file in the task folder (the phase, the fingerprint of the file you approved, the time). A command Claude runs in the shell can write the same file, so it is a record, not a signature. " +
+  "It never blocks what you type.";
 
 /** Said under a built suite that carries the hook: the list is longer than the approved plan's own text, and the task folder keeps the hook on until it is deleted. */
 export const GUARD_READ_FIRST =
@@ -63,7 +72,9 @@ export const GUARD_READ_FIRST =
 
 /** The one line under a built suite that says which choice it was made with, and what changing the box now does. */
 export function hookState(view: SuiteView, boxChecked: boolean): string {
-  if (view.hooks === boxChecked) return view.hooks ? "This suite carries the enforcement hook." : "This suite has no hook: it is guidance only.";
+  if (view.hooks === boxChecked) {
+    return view.hooks ? `This suite carries the enforcement ${view.recorder ? "hooks" : "hook"}.` : "This suite has no hook: it is guidance only.";
+  }
   return boxChecked
     ? "You ticked the hook after building: build it again to see the suite with it. The download is still the suite shown here, without it."
     : "You cleared the hook after building: build it again to see the suite without it. The download is still the suite shown here, with it.";
@@ -84,7 +95,21 @@ export function tokensText(tokens: number): string {
 
 export function suiteHeadline(view: SuiteView): string {
   const skills = `${plural(view.phases.length, "phase skill")} and an entry skill, ${tokensText(view.skills_tokens)} in all. Each is read only when its phase runs. Token numbers are estimates.`;
-  return view.hooks ? `${skills} It also carries one hook that guards file changes.` : skills;
+  if (!view.hooks) return skills;
+  return view.recorder
+    ? `${skills} It also carries two hooks: one guards file changes and one records your approval of a phase.`
+    : `${skills} It also carries one hook that guards file changes.`;
+}
+
+/** The words that approve one phase, as the server wrote them (it is the one place that makes them), or null for a phase nobody approves or a suite with no recorder. */
+export function approvalWords(view: SuiteView, phaseId: string): string | null {
+  const words = view.approval_words;
+  return words && Object.prototype.hasOwnProperty.call(words, phaseId) ? words[phaseId] : null;
+}
+
+/** Whether the table of phases gets its "Words to type" column. */
+export function hasApprovalWords(view: SuiteView): boolean {
+  return Boolean(view.recorder) && Object.keys(view.approval_words ?? {}).length > 0;
 }
 
 export function leftOutText(count: number): string {
@@ -143,6 +168,12 @@ export function savedMessage(r: SuiteSaveResult): SavedMessage {
   if (r.previous && r.changes.length > 0) notes.push(`${plural(r.changes.length, "file")} changed since ${r.previous}.`);
   const risk = riskNote(r.risk, r.previous);
   if (risk) notes.push(risk);
-  if (r.hooks) notes.push("This version carries the enforcement hook, which runs on the computer where the suite is loaded.");
+  if (r.hooks) {
+    notes.push(
+      r.approvals
+        ? "This version carries the enforcement hook and the approval recorder, which run on the computer where the suite is loaded."
+        : "This version carries the enforcement hook, which runs on the computer where the suite is loaded.",
+    );
+  }
   return { tone: "ok", title: `Saved '${name}'${as} in the plugin library.`, notes };
 }

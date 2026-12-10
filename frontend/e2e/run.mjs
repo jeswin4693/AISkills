@@ -1026,8 +1026,8 @@ try {
     await hookBox().check();
     await suiteBox().getByText(/You ticked the hook after building: build it again/).waitFor(); // the page says the suite on screen is not the one the box now describes
     await suiteBox().getByRole("button", { name: "Build it again" }).click();
-    await suiteBox().getByText("This suite carries the enforcement hook.").waitFor();
-    await suiteBox().getByText(/It also carries one hook that guards file changes\./).waitFor();
+    await suiteBox().getByText("This suite carries the enforcement hooks.").waitFor(); // slice BN: this plan is tier 2, so it has phases the person approves and a second hook
+    await suiteBox().getByText(/It also carries two hooks: one guards file changes and one records your approval of a phase\./).waitFor();
     const guard = suiteBox().getByLabel("The hook");
     await guard.getByText(/does not see shell commands/).waitFor();
     const hookFiles = suiteBox().getByRole("list", { name: /^Hook \(a program Claude Code runs/ });
@@ -1047,25 +1047,67 @@ try {
     assert.ok(!/\bsafe\b/i.test(text) && !text.includes(scratch), "a suite with a hook is never called safe, and shows no folder path");
     await shot(page, "34z-plan-suite-hook");
   });
+  // Slice BN (Task Conductor step C3, third part): this plan has phases the person approves (design, review), so with the hook ticked the suite also carries the approval recorder.
+  await step("the approval recorder: the page says what it reads and writes and that it is a record and not a signature, lists its file, and shows the exact words to type for each phase the person approves and for no other", async () => {
+    const name = await suiteName();
+    const recorder = suiteBox().getByLabel("The approval recorder");
+    await recorder.getByText(/on every prompt you send/).waitFor();
+    await recorder.getByText(/a record, not a signature/).waitFor();
+    await recorder.getByText(/It never blocks what you type\./).waitFor();
+    const hookFiles = suiteBox().getByRole("list", { name: /^Hook \(a program Claude Code runs/ });
+    await hookFiles.getByRole("button", { name: /hooks\/record-approval\.py/ }).waitFor();
+    const table = suiteBox().getByRole("table", { name: "The phases of the suite" });
+    await table.getByRole("columnheader", { name: "Words to type" }).waitFor();
+    const approves = await table.locator("tbody tr td:nth-child(5)").allInnerTexts();
+    const words = await table.locator("tbody tr td:nth-child(6)").allInnerTexts();
+    assert.equal(words.length, approves.length, "every row has the column");
+    const typed = words.filter((w) => w !== "—");
+    assert.equal(typed.length, approves.filter((a) => a === "yes").length, "a phrase for every phase the person approves, and none for the others");
+    assert.deepEqual([...typed].sort(), [`approve ${name} design`, `approve ${name} review`], "the words are the fixed ones: the task's name and a phase id");
+    const text = await suiteBox().innerText();
+    assert.ok(!/\bsafe\b/i.test(text) && !/\bsigned\b/i.test(text.replace(/not a signature/g, "")) && !text.includes(scratch), "the recorder is never called safe or a signature, and the page shows no folder path");
+    await shot(page, "34z-plan-suite-recorder");
+  });
+  await step("the recorder's files say what they do: hooks.json runs it on every prompt and keeps the guard failing closed, the policy lists the phases and which need approval, and a phase the person approves tells the agent the exact words and that a change voids the approval", async () => {
+    const name = await suiteName();
+    await suiteBox().getByRole("button", { name: /hooks\/hooks\.json/ }).click();
+    const hooksFile = await openedFile().innerText();
+    assert.ok(hooksFile.includes("UserPromptSubmit") && hooksFile.includes("${CLAUDE_PLUGIN_ROOT}/hooks/record-approval.py") && hooksFile.includes('"--task"') && hooksFile.includes(`"${name}"`), "the hooks file runs the recorder for this task on the person's prompt");
+    assert.ok(hooksFile.includes('"onFailure": "block"') && hooksFile.includes("Write|Edit|NotebookEdit"), "the guard still fails closed");
+    await suiteBox().getByRole("button", { name: /hooks\/record-approval\.py/ }).click();
+    const script = await openedFile().innerText();
+    assert.ok(script.includes("UserPromptSubmit") && script.includes("approve") && script.includes("approvals"), "the recorder's own script can be read before it is loaded");
+    await suiteBox().getByRole("button", { name: /task-policy\.json/ }).click();
+    const policy = await openedFile().innerText();
+    assert.ok(policy.includes('"format": 2') && policy.includes('"phases"') && !policy.includes('"phase_files"'), "a plan with phases to approve has the policy that lists them");
+    await suiteBox().getByRole("button", { name: new RegExp(`${name}-design/SKILL\\.md`) }).click();
+    const design = await openedFile().innerText();
+    assert.ok(design.includes(`approve ${name} design`) && design.includes("Never type the words for the person") && design.includes("no longer counts"), "the design skill tells the agent the exact words and what voids the approval");
+    await suiteBox().getByRole("button", { name: new RegExp(`${name}-requirements/SKILL\\.md`) }).click();
+    const requirements = await openedFile().innerText();
+    assert.ok(!requirements.includes(`approve ${name} `), "a phase the person does not approve is told no words");
+  });
   await step("the zip is the suite that was looked at, not the box as it is now: clearing the box after building still downloads the hook, and building again without it does not", async () => {
     await hookBox().uncheck();
     await suiteBox().getByText(/You cleared the hook after building: build it again to see the suite without it\. The download is still the suite shown here, with it\./).waitFor();
     let asked = page.waitForRequest((r) => r.url().includes("suite.zip"));
     let [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
     assert.ok((await asked).url().includes("hooks=1"), "the zip asked for is the one built with the hook");
-    assert.ok(fs.readFileSync(await download.path()).toString("latin1").includes("hooks/enforce-task-files.py"), "the zip holds the hook's files");
+    const withHook = fs.readFileSync(await download.path()).toString("latin1");
+    assert.ok(withHook.includes("hooks/enforce-task-files.py") && withHook.includes("hooks/record-approval.py"), "the zip holds both hooks' files");
     await suiteBox().getByRole("button", { name: "Build it again" }).click();
     await suiteBox().getByText("This suite has no hook: it is guidance only.").waitFor();
     assert.equal(await suiteBox().getByLabel("The hook").count(), 0);
     asked = page.waitForRequest((r) => r.url().includes("suite.zip"));
     [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
     assert.ok(!(await asked).url().includes("hooks"), "built without the hook, the zip is asked for without it");
-    assert.ok(!fs.readFileSync(await download.path()).toString("latin1").includes("hooks/enforce-task-files.py"), "and holds no hook");
+    const withoutHook = fs.readFileSync(await download.path()).toString("latin1");
+    assert.ok(!withoutHook.includes("hooks/enforce-task-files.py") && !withoutHook.includes("hooks/record-approval.py") && !withoutHook.includes("hooks/hooks.json"), "and holds no hook, neither the guard nor the recorder");
   });
   await step("the suite with the hook never makes the page scroll sideways at phone width", async () => {
     await hookBox().check();
     await suiteBox().getByRole("button", { name: "Build it again" }).click();
-    await suiteBox().getByText("This suite carries the enforcement hook.").waitFor();
+    await suiteBox().getByText("This suite carries the enforcement hooks.").waitFor();
     await page.setViewportSize({ width: 390, height: 800 });
     await page.waitForTimeout(300);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -1080,7 +1122,7 @@ try {
     await suiteBox().getByText(`Saved '${name}' as v2, the next version after v1, in the plugin library.`).waitFor();
     await suiteBox().getByText(/^\d+ files? changed since v1\.$/).waitFor();
     await suiteBox().getByText(/Compared with v1, \d+ changes? makes? it riskier\./).waitFor();
-    await suiteBox().getByText("This version carries the enforcement hook, which runs on the computer where the suite is loaded.").waitFor();
+    await suiteBox().getByText("This version carries the enforcement hook and the approval recorder, which run on the computer where the suite is loaded.").waitFor();
     const after = await keptVersions(name); // the library lists the newest version first
     assert.equal(after.length, 2, "the second version is kept");
     const v1 = after.find((v) => v.version === 1);

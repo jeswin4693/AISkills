@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, SAVE_BUTTON, SAVE_TEXT, checkCounts, checksHeadline, downloadBlocked, groupFiles, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline, tokensText } from "./suite";
+import { GUARD_READ_FIRST, HOOK_CHOICE_LABEL, HOOK_CHOICE_TEXT, RECORDER_NOTE, SAVE_BUTTON, SAVE_TEXT, approvalWords, checkCounts, checksHeadline, downloadBlocked, groupFiles, hasApprovalWords, hookState, leftOutText, saveBlocked, savedMessage, statusLabel, suiteHeadline, tokensText } from "./suite";
 import type { RiskInfo, SuiteCheck, SuiteFile, SuiteSaveResult, SuiteView } from "./types";
 
 const check = (status: string, name = "a check"): SuiteCheck => ({ name, status, detail: "" });
 const file = (path: string, role: SuiteFile["role"], tokens = 100): SuiteFile => ({ path, role, size: tokens * 4, tokens, text: "x" });
 
 function view(over: Partial<SuiteView> = {}): SuiteView {
-  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], hooks: false, guard: null, permissions: null, ...over };
+  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], hooks: false, guard: null, recorder: null, approval_words: {}, permissions: null, ...over };
 }
 
 describe("the checks of a suite", () => {
@@ -149,11 +149,63 @@ describe("the choice of the hook", () => {
   });
 });
 
+// ---- the second hook, the recorder of the person's approvals (slice BN) ----
+
+const RECORDER = { title: "Record the person's approval of a phase", summary: "Notices when the person types exactly `approve <task> <phase>`. It is not a signature." };
+
+describe("a suite with the recorder of approvals", () => {
+  it("says it carries two hooks, one that guards and one that records, and a suite with only the guard still says one", () => {
+    const plain = suiteHeadline(view());
+    expect(suiteHeadline(view({ hooks: true, recorder: RECORDER }))).toBe(`${plain} It also carries two hooks: one guards file changes and one records your approval of a phase.`);
+    expect(suiteHeadline(view({ hooks: true }))).toBe(`${plain} It also carries one hook that guards file changes.`);
+  });
+
+  it("says which hooks the suite on screen carries, in the plural when there are two", () => {
+    expect(hookState(view({ hooks: true, recorder: RECORDER }), true)).toBe("This suite carries the enforcement hooks.");
+    expect(hookState(view({ hooks: true }), true)).toBe("This suite carries the enforcement hook.");
+    expect(hookState(view({ hooks: true, recorder: RECORDER }), false)).toContain("The download is still the suite shown here, with it.");
+  });
+
+  it("explains before anything is built that a second hook reads what you type and what it keeps", () => {
+    for (const words of ["approve <task> <phase>", "every prompt you send", "keeps nothing but", "not a signature"]) {
+      expect(HOOK_CHOICE_TEXT).toContain(words);
+    }
+    // the first hook changes too once there are phases to approve: it holds back the later phase files and the allowed files until the typed approval
+    expect(HOOK_CHOICE_TEXT).toContain("also holds back the later phase files and the plan's allowed files until you have typed");
+    expect(HOOK_CHOICE_TEXT.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
+  });
+
+  it("tells, under the recorder, what it does with a prompt, what it writes and what it is not", () => {
+    for (const words of ["does nothing unless", "writes one small file", "not a signature", "shell", "never blocks what you type"]) {
+      expect(RECORDER_NOTE).toContain(words);
+    }
+    expect(RECORDER_NOTE).toContain("in the table below"); // the words are in the phases table, which is drawn under this note
+    expect(RECORDER_NOTE).not.toContain("table above");
+    expect(RECORDER_NOTE.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
+  });
+
+  it("gives the words the server wrote for a phase the person approves, and nothing for another phase or when there is no recorder", () => {
+    const withWords = view({ hooks: true, recorder: RECORDER, approval_words: { design: "approve task-ab12cd34 design" } });
+    expect(approvalWords(withWords, "design")).toBe("approve task-ab12cd34 design");
+    expect(approvalWords(withWords, "tasks")).toBeNull();
+    expect(approvalWords(view(), "design")).toBeNull();
+    expect(hasApprovalWords(withWords)).toBe(true);
+    expect(hasApprovalWords(view())).toBe(false);
+    expect(hasApprovalWords(view({ approval_words: { design: "approve task-ab12cd34 design" } }))).toBe(false); // words without a recorder (nothing would record them) are not a column
+  });
+
+  it("does not take a name from the object's prototype for a phase", () => {
+    const words = view({ hooks: true, recorder: RECORDER, approval_words: { design: "approve task-ab12cd34 design" } });
+    expect(approvalWords(words, "constructor")).toBeNull();
+    expect(approvalWords(words, "toString")).toBeNull();
+  });
+});
+
 // ---- saving a suite to the plugin library (slice BH) ----
 
 function saved(over: Partial<SuiteSaveResult> = {}): SuiteSaveResult {
   const version = { name: "task-ab12cd34", version: 1, tag: "v1", created_at: "", content_hash: "", files: {}, source_kind: "saved", source_label: "", note: "", skill_version: "", checks: [] };
-  return { refused: false, created: true, name: "task-ab12cd34", version, previous: null, checks: [], changes: [], risk: null, suite: "task-ab12cd34", hooks: false, ...over };
+  return { refused: false, created: true, name: "task-ab12cd34", version, previous: null, checks: [], changes: [], risk: null, suite: "task-ab12cd34", hooks: false, approvals: false, ...over };
 }
 
 const risk = (level: RiskInfo["level"], riskier = 0, look = 0): RiskInfo => ({ older: "v1", newer: "v2", level, counts: { riskier, look, safer: 0 }, changes: [], note: "" });
@@ -191,6 +243,12 @@ describe("what a save says happened", () => {
   it("says when what was saved carries the hook, and what that means", () => {
     const m = savedMessage(saved({ hooks: true }));
     expect(m.notes).toEqual(["This version carries the enforcement hook, which runs on the computer where the suite is loaded."]);
+  });
+
+  it("says when it also carries the approval recorder, and that both run where the suite is loaded (slice BN)", () => {
+    const m = savedMessage(saved({ hooks: true, approvals: true }));
+    expect(m.notes).toEqual(["This version carries the enforcement hook and the approval recorder, which run on the computer where the suite is loaded."]);
+    expect(savedMessage(saved({ hooks: false, approvals: true })).notes).toEqual([]); // the recorder never exists without the hook: a stray flag says nothing
   });
 
   it("calls a later version the next one after its predecessor and counts the files that changed, in the singular too", () => {

@@ -1049,6 +1049,10 @@ export interface SuiteView {
   hooks: boolean;
   /** What the hook is, in the server's words (including what it does not see); null when the suite has none. */
   guard: { title: string; summary: string } | null;
+  /** The second hook (slice BN), which records the person's approval of a phase; null when the suite has none (no hook, or a task with no phase to approve). */
+  recorder: { title: string; summary: string } | null;
+  /** The exact words that approve each phase the person approves, by the phase's id, as the server wrote them into the skills; empty when the suite has no recorder. */
+  approval_words: Record<string, string>;
   /** The permission suggestion of the suite (slice BM); null only if the suite holds none. */
   permissions: SuitePermissions | null;
 }
@@ -1068,6 +1072,8 @@ export interface SuitePermissions {
 export interface SuiteSaveResult extends ImportResult {
   suite: string;
   hooks: boolean;
+  /** Whether the kept version also carries the recorder of the person's approvals (slice BN); never true without the hook. */
+  approvals: boolean;
 }
 
 // ---- the requirement-to-test chain of an approved plan's task files (slice BF; the checker is slice AR's `trace_chain.py`, unchanged) ----

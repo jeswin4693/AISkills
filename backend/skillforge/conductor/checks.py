@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -35,7 +36,7 @@ from ..sandbox.docker import SAFE_SEGMENT, bounded_run
 from ..sandbox.images import RUNNERS
 from .actions import FILE_MAX_BYTES, Proposal, Refused, patch_text, plain_relative
 from .check_copy import left_out_of_the_copy, make_copy, stale_files, write_proposals
-from .check_parse import SuiteResult, clean_output, parse_pytest, parse_tap, parse_unittest
+from .check_parse import SuiteResult, clean_output, missing_module, parse_jest_json, parse_pytest, parse_tap, parse_unittest, says_no_tests
 from .deps import edits_dependencies
 
 if TYPE_CHECKING:
@@ -74,6 +75,10 @@ class SuiteCommand:
     parse: Callable[[str], SuiteResult]
     no_tests: str  # what to say when it finds nothing to run
     kind: str  # which packages it needs installed: "python" or "node"
+    # True when the command prints a JSON report as the last line of STANDARD OUTPUT (slice BO: jest and vitest). `parse` is then given standard output only, so a line a test wrote to standard error
+    # can never be taken for the report; what a report cannot say is read from standard error by `_run_suite`; and the output shown to a person is standard error (the runner's own human report) when
+    # there is any, because the JSON is for programs.
+    json_report: bool = False
 
 
 SUITES: dict[str, SuiteCommand] = {
@@ -90,9 +95,51 @@ SUITES: dict[str, SuiteCommand] = {
     "node-test": SuiteCommand(
         "node-test", "Node's test runner (node --test)", NODE_IMAGE, ("node", "--test", "--test-reporter=tap"), parse_tap, "Node's test runner found no tests.", "node",
     ),
+    # jest and vitest (slice BO, docs/js-test-runners.md). Started by their real files, because the packages are mounted from a cache copy that holds no links (`node_modules/.bin/jest` is one). The
+    # arguments were settled by running them in the locked box: no snapshot is written (`--ci`), one process (`--runInBand`; the box has 512 MB), no watchman, no coverage (a project's config may turn
+    # it on and it writes a folder), and `--forceExit` so a test that leaves a handle open does not hold the run, and the report with it, until the time limit.
+    "node-jest": SuiteCommand(
+        "node-jest", "jest (jest --ci --json)", NODE_IMAGE,
+        ("node", "/node_modules/jest/bin/jest.js", "--ci", "--json", "--runInBand", "--watchman=false", "--coverage=false", "--forceExit"),
+        parse_jest_json, "jest found no tests.", "node", json_report=True,
+    ),
+    "node-vitest": SuiteCommand(
+        "node-vitest", "vitest (vitest run --reporter=json)", NODE_IMAGE,
+        ("node", "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--no-color", "--no-file-parallelism", "--coverage.enabled=false", "--configLoader=runner"),
+        parse_jest_json, "vitest found no tests.", "node", json_report=True,
+    ),
 }
 TEST_CHOICES = ("none", *SUITES)
 TEST_LABELS = {"none": "Do not run tests", **{k: v.label for k, v in SUITES.items()}}
+
+RUNNER_PACKAGE = {"node-jest": "jest", "node-vitest": "vitest"}  # the package each of these commands needs among the project's OWN packages: the check never adds one the project did not list
+VITEST_FIRST = (3, 1)  # the first vitest that accepts `--configLoader=runner`, without which vite writes a file next to node_modules, which is read-only in the box (3.0.9 and 2.x refuse the option)
+VITEST_NEXT_MAJOR = 5  # from vitest 5 the JSON reporter writes into the project's own folder (`.vitest/json`), read-only in the box: it crashes and prints no report
+_VERSION_START = re.compile(r"(\d+)\.(\d+)")
+
+
+def runner_problem(command: str, runners: tuple[tuple[str, str], ...]) -> str:
+    """Why the version of this command's runner that the project locks cannot be run in the test box, in a sentence, or `""` when it can (or when the command has no such rule). Only `node-vitest`
+    has one: 3.1 up to 4.x, measured in the real box (see docs/js-test-runners.md). jest has none: it was measured at 29.7 and 30.5, and any other version whose report cannot be read ends as
+    "could not run", which is never a pass. `runners` is `InstallPlan.node_runners`: (name, exact version) pairs a reader has already checked, so a version that is not digits and dots is
+    refused here and not guessed at. A runner missing from the list is the caller's to report (it is "not among the project's packages"), not a version problem."""
+    if command != "node-vitest":
+        return ""
+    version = dict(runners).get("vitest")
+    if version is None:
+        return ""
+    found = _VERSION_START.match(version)
+    if found is None:
+        return "The version of vitest could not be read."
+    major, minor = int(found.group(1)), int(found.group(2))
+    if (major, minor) < VITEST_FIRST:
+        return f"vitest {version} is older than {VITEST_FIRST[0]}.{VITEST_FIRST[1]}, the first version that can start in the read-only test box (it needs the option --configLoader=runner)."
+    if major >= VITEST_NEXT_MAJOR:
+        return (
+            f"vitest {version} is newer than {VITEST_NEXT_MAJOR - 1}.x: from version {VITEST_NEXT_MAJOR} it writes its report into the project's own folder, "
+            "which is read-only in the test box, so it cannot run here."
+        )
+    return ""
 
 
 # ---- the sandbox -----------------------------------------------------------------------------------------------------------------------------
@@ -376,8 +423,20 @@ def _run_suite(runner: CheckRunner, suite: SuiteCommand, folder: Path, where: _W
         result = runner(suite.image, folder, list(suite.argv), TEST_LIMITS, mounts=where.mounts, env=where.env, workdir=where.workdir)
     except SandboxUnavailable as exc:
         return None, str(exc)
-    text = f"{result.stdout}\n{result.stderr}"  # unittest writes to standard error and node to standard output
-    return _Ran(result.exit_code, result.timed_out, result.truncated, suite.parse(text), clean_output(text)), ""
+    if suite.json_report:
+        read = suite.parse(result.stdout)  # the report is the last line of standard output: nothing on standard error is ever taken for it
+        if not read.parsed:
+            # What there is no report to say (measured in the box): jest prints NO report when it finds no tests, only a line on standard error, and a config that cannot load prints its
+            # complaint there too. Only when there is no report: when there is one, a module is named by the failed file's own message, not by any line a test printed.
+            if says_no_tests(result.stderr):
+                read = replace(read, no_tests=True)
+            if not read.missing_module:
+                read = replace(read, missing_module=missing_module(result.stderr))
+        text = result.stderr if result.stderr.strip() else result.stdout  # the runner's human report if it printed one, else all there is
+    else:
+        text = f"{result.stdout}\n{result.stderr}"  # unittest writes to standard error and node to standard output
+        read = suite.parse(text)
+    return _Ran(result.exit_code, result.timed_out, result.truncated, read, clean_output(text)), ""
 
 
 def _baseline_problem(run: _Ran, suite: SuiteCommand, installed: bool = False) -> str:
@@ -395,6 +454,11 @@ def _baseline_problem(run: _Ran, suite: SuiteCommand, installed: bool = False) -
     if run.suite.no_tests:
         return suite.no_tests
     if run.exit_code != 0 and not run.suite.parsed:
+        if run.truncated and suite.json_report:  # the report is the LAST thing jest and vitest print to standard output, and the sandbox keeps the START of it
+            return (
+                f"The output was longer than the {TEST_LIMITS.max_output_bytes:,} bytes the sandbox keeps, so the end of it, where the runner prints its report, was cut off and could not be read "
+                f"(exit code {run.exit_code})."
+            )
         return f"The output was not the test runner's own (exit code {run.exit_code}), so it could not be read."
     if _silent_success(run):
         return _SILENT_SUCCESS

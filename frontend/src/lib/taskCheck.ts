@@ -74,12 +74,17 @@ const TEST_LABELS: Record<string, string> = {
   "python-unittest": "Python unittest (python -m unittest discover)",
   "python-pytest": "Python pytest (python -m pytest)",
   "node-test": "Node's test runner (node --test)",
+  "node-jest": "jest (jest --ci --json)",
+  "node-vitest": "vitest (vitest run --reporter=json)",
 };
 
 /** A test command in words. One this page has not heard of is shown as it came: never hidden. */
 export const testsLabel = (id: string): string => TEST_LABELS[id] ?? id;
 
-const SHORT_LABELS: Record<string, string> = { "python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node test" };
+const SHORT_LABELS: Record<string, string> = { "python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node test", "node-jest": "jest", "node-vitest": "vitest" };
+
+/** The commands that run a package the PROJECT must list itself, and the package: the install has to be ticked for each of them (the server checks the list and says if it is not there). */
+const PACKAGE_NEEDED: Record<string, string> = { "python-pytest": "pytest", "node-jest": "jest", "node-vitest": "vitest" };
 const shortName = (id: string): string => SHORT_LABELS[id] ?? id;
 
 // ---- a choice is an offer: where the tests start and which command runs them -------------------------------------------------------------------
@@ -117,14 +122,15 @@ const no = (why: string) => ({ ok: false, why });
 /**
  * Whether the chosen offer may be started with these two ticks, and if not, why in words (every reason is different, so a person can tell what to do). The server refuses all of this again; this says
  * so before anyone clicks. The consent rule: an install that would use the network (`needs_network`) waits for the tick that confirms the names and versions are sent; a saved copy sends nothing and
- * needs none; a list the readers refused is never installed; pytest has to be among the project's packages, so it needs the install.
+ * needs none; a list the readers refused is never installed; pytest, jest and vitest have to be among the project's packages, so each needs the install.
  */
 export function canStart(preview: Pick<TaskCheckPreview, "tests" | "copy">, choice: string, install: boolean, confirmed: boolean): { ok: boolean; why: string } {
   if (preview.copy.refused) return no(preview.copy.refused);
   if (choice === NONE) return OK;
   const offer = offerOf(preview, choice);
   if (!offer) return no("That is not a test command this project offers. Choose one from the list.");
-  if (!install) return offer.id === "python-pytest" ? no("pytest has to be one of the project's packages, so tick \"Install the project's packages first\" to run it.") : OK;
+  const needed = PACKAGE_NEEDED[offer.id];
+  if (!install) return needed ? no(`${needed} has to be one of the project's packages, so tick \"Install the project's packages first\" to run it.`) : OK;
   if (offer.install.refused.length > 0) return no("The project's packages cannot be installed (see why above). Clear \"Install the project's packages first\" to run the tests without them.");
   if (offer.install.needs_network && !confirmed) {
     return no("Installing would send the names and versions of the packages to the registry. Tick the box that confirms it, or clear \"Install the project's packages first\".");

@@ -1814,7 +1814,7 @@ export type TaskCheckStatus = "working" | "done" | "failed";
 /** The worst thing the checks found, by code: stale, patch_fails, syntax_errors, tests_regressed, nothing_found, or not_run. Never "safe" or "works". */
 export type TaskCheckOutcome = "stale" | "patch_fails" | "syntax_errors" | "tests_regressed" | "nothing_found" | "not_run";
 export type TaskCheckItemStatus = "passed" | "failed" | "could_not_run";
-export type TaskCheckTests = "none" | "python-unittest" | "python-pytest" | "node-test";
+export type TaskCheckTests = "none" | "python-unittest" | "python-pytest" | "node-test" | "node-jest" | "node-vitest";
 export type TaskTestCommand = Exclude<TaskCheckTests, "none">;
 
 /** What an install of ONE list of packages would do (slice AV, docs/install-packages.md). Read from the project's own files: no network, no container, no model. */

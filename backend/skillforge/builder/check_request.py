@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from ..conductor.check_copy import offered_tests
-from ..conductor.checks import SUITES, TEST_LABELS, CheckRunner, FolderRefused, plain_test_folder
+from ..conductor.checks import RUNNER_PACKAGE, SUITES, TEST_LABELS, CheckRunner, FolderRefused, plain_test_folder, runner_problem
 from ..conductor.install import InstallPlan, InstallResult, PackageInstaller
 from .errors import BadRequest
 
@@ -28,7 +28,8 @@ SENDS_PACKAGES = (
 CONFIRM_PACKAGES = (
     "Installing these packages sends their names and versions to the public package registry. Nothing has been sent: tick the box that confirms it, then start the check again."
 )
-NOUN = {"python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node"}  # what to call the tests of a command that the project does not have
+NOUN = {"python-unittest": "Python unittest", "python-pytest": "Python pytest", "node-test": "Node", "node-jest": "jest", "node-vitest": "vitest"}  # what to call the tests of a command that the project does not have
+PACKAGE_NEEDED = {"python-pytest": "pytest", **RUNNER_PACKAGE}  # the commands that run a package the PROJECT must list itself, and the package: `Install` must be ticked for each of them
 
 
 class Bound:
@@ -67,20 +68,37 @@ def install_view(plan: InstallPlan) -> dict[str, Any]:
     }
 
 
+def package_problem(command: str, plan: InstallPlan) -> str:
+    """Why this command cannot be offered for the packages this plan read, in a sentence, or `""` when it can. The commands in `PACKAGE_NEEDED` (pytest, jest, vitest) run a package, and the check
+    never adds one the project did not list: it must be among the project's OWN packages (`has_pytest`, `node_runners`), a list that cannot be read says so instead of "not among", and a vitest
+    whose locked version cannot start in the box is `runner_problem`'s. Every other command needs no package and has no problem. One rule for the page's list (`offers`) and for the server's refusal
+    (`request_for`), so they cannot disagree."""
+    name = PACKAGE_NEEDED.get(command)
+    if name is None:
+        return ""
+    listed = plan.has_pytest if command == "python-pytest" else name in dict(plan.node_runners)
+    if not listed:
+        return f"The project's packages cannot be read, so it is not known whether {name} is among them." if plan.refused else f"{name} is not among the project's packages."
+    return runner_problem(command, plan.node_runners)
+
+
 def offers(installer: PackageInstaller, root: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Every (folder, test command) the project offers, each with what an install of its packages would do, and the ones that are NOT offered with the reason. The packages are read once for
-    each (kind, folder). `python-pytest` is offered only where `pytest` is among the project's own packages: the check never adds a package the project did not list. Nothing here uses
-    the network or a container."""
+    each (kind, folder). `python-pytest`, `node-jest` and `node-vitest` are offered only where the runner is among the project's own packages (`package_problem`): the check never adds a package
+    the project did not list. Nothing here uses the network or a container."""
     plans: dict[tuple[str, str], InstallPlan] = {}
     offered: list[dict[str, Any]] = []
     not_offered: list[dict[str, Any]] = []
     for offer in offered_tests(root):
         kind = SUITES[offer.command].kind
-        plan = plans.setdefault((kind, offer.folder), installer.plan(kind, root, offer.folder))
+        key = (kind, offer.folder)
+        if key not in plans:  # not `setdefault(key, installer.plan(...))`: that argument is worked out every time, so the package files were read again for every command
+            plans[key] = installer.plan(kind, root, offer.folder)
+        plan = plans[key]
         item = {"id": offer.command, "folder": offer.folder, "label": TEST_LABELS[offer.command]}
-        if offer.command == "python-pytest" and not plan.has_pytest:
-            reason = "The project's packages cannot be read, so it is not known whether pytest is among them." if plan.refused else "pytest is not among the project's packages."
-            not_offered.append({**item, "reason": reason})
+        problem = package_problem(offer.command, plan)
+        if problem:
+            not_offered.append({**item, "reason": problem})
         else:
             offered.append({**item, "install": install_view(plan)})
     return offered, not_offered
@@ -103,14 +121,15 @@ def request_for(installer: PackageInstaller, root: Path, tests: str, folder: str
         place = f' in "{where}"' if where else ""
         raise BadRequest(f'The project has no {NOUN[tests]} tests{place} that the check could find, so it cannot run them. Choose "{TEST_LABELS["none"]}" or another command.')
     if not install:  # the confirmation belongs to an install: without one it is ignored, not stored
-        if tests == "python-pytest":
-            raise BadRequest("pytest has to be among the project's packages, so Install must be ticked for it.")
+        if tests in PACKAGE_NEEDED:
+            raise BadRequest(f"{PACKAGE_NEEDED[tests]} has to be among the project's packages, so Install must be ticked for it.")
         return {"folder": where, "install": False, "confirmed": False}
     plan = installer.plan(SUITES[tests].kind, root, where)
     if plan.refused:
         raise BadRequest(f"These packages cannot be installed: {'; '.join(plan.refused)}")
-    if tests == "python-pytest" and not plan.has_pytest:
-        raise BadRequest("pytest is not among the project's packages.")
+    problem = package_problem(tests, plan)
+    if problem:
+        raise BadRequest(problem)
     if plan.cached is None and not confirm_packages_sent:
         raise BadRequest(CONFIRM_PACKAGES)
     return {"folder": where, "install": True, "confirmed": bool(confirm_packages_sent)}

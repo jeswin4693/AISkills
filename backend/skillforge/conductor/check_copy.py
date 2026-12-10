@@ -11,6 +11,7 @@ reached through a link or a junction (never followed), no file with a second nam
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -22,7 +23,8 @@ from .actions import FILE_MAX_BYTES, SKIPPED_DIRS, Proposal, Refused, _digest, _
 COPY_MAX_FILES = 5_000  # files a copy may hold (after leaving the skipped ones out)
 COPY_MAX_BYTES = 50_000_000  # bytes a copy may hold
 SEARCH_MAX = 50_000  # names looked at when deciding which test commands to offer: a bound, not a promise to find every test
-OFFERS_MAX = 12  # test offers kept (one per command per folder): a long list is a page nobody reads, and the cut is by name, so it is the same every time
+OFFERS_MAX = 20  # test offers kept (one per command per folder): a long list is a page nobody reads, and the cut is by name, so it is the same every time. Twenty, because a folder of
+# JavaScript tests can be offered three commands and a monorepo has several such folders; which of them the project can run is decided later, from its own package files
 OFFER_DEPTH = 3  # how many folders down a folder with a project file may be to be offered as the place the tests start
 SKIP_REASONS = ("dependency_folder", "secret_name", "link", "hard_link", "too_large", "unreadable")  # why a file was left out: every one is always counted, zero or not
 
@@ -204,28 +206,43 @@ def kind_of_test_file(name: str, in_test_folder: bool) -> str:
     return ""
 
 
+_JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?\Z")  # `a.test.ts`, `b.spec.jsx`, `c.test.mjs`: the case it is written in, and nothing after the extension
+_JS_SCRIPT_NAME = re.compile(r"\.[cm]?[jt]sx?\Z")  # any JavaScript or TypeScript script
+
+
+def is_js_runner_test(name: str, in_tests_folder: bool) -> bool:
+    """Whether a file name is one `jest` or `vitest` looks for: `*.test.*` or `*.spec.*` in JavaScript or TypeScript (`js`, `jsx`, `ts`, `tsx`, and the `m` and `c` forms), or, for jest, any script
+    inside a folder called `__tests__`. Names only, in the case they are written in. Kept apart from `kind_of_test_file` because `node --test` has its own, narrower names, and a file can be a test for
+    both. (A file named just `test.js` or `spec.ts`, which jest also finds, is not recognised: a limit, written in docs/js-test-runners.md.)"""
+    return bool(_JS_TEST_NAME.search(name)) or (in_tests_folder and bool(_JS_SCRIPT_NAME.search(name)))
+
+
 def is_test_path(rel: str) -> bool:
-    """Whether a `/`-separated path inside a project looks like a test file: its name by `kind_of_test_file`, and a `test` folder among the folders above it counts for scripts."""
+    """Whether a `/`-separated path inside a project looks like a test file: its name by `kind_of_test_file` or by `is_js_runner_test`, and a `test` (or, for jest, `__tests__`) folder among the
+    folders above it counts for scripts."""
     parts = rel.split("/")
-    return kind_of_test_file(parts[-1], "test" in parts[:-1]) != ""
+    return kind_of_test_file(parts[-1], "test" in parts[:-1]) != "" or is_js_runner_test(parts[-1], "__tests__" in parts[:-1])
 
 
 def offered_tests(root: Path) -> list[TestOffer]:
     """Where, and with what, the tests of this project folder (the project itself or its copy) can be run: `python-unittest` and `python-pytest` for a folder whose tree holds `test*.py` or
-    `*_test.py` files, `node-test` for one that holds `*.test.js|mjs|cjs` files or scripts inside a `test` folder. The folders offered are the project itself, and any folder up to three levels down
+    `*_test.py` files, `node-test` for one that holds `*.test.js|mjs|cjs` files or scripts inside a `test` folder, and `node-jest` and `node-vitest` for one that holds `*.test.*` or `*.spec.*`
+    JavaScript or TypeScript files or scripts inside a `__tests__` folder (`is_js_runner_test`). The folders offered are the project itself, and any folder up to three levels down
     that holds a project file (a requirements list, `package.json`, `pytest.ini`, `pyproject.toml` or `setup.cfg`) and whose name the sandbox accepts as a place to start in. Folders of installed
     packages and links are not looked into. The list is sorted by folder, then command, and cut at `OFFERS_MAX`, so it is the same for the same project whatever order its files were made in.
     Which of these can actually run (is `pytest` among the project's packages?) is for the caller to say: this only reads names."""
     base = Path(root)
     python_in: set[str] = set()  # every folder with a Python test file in it or anywhere below it ("" is the project itself)
     node_in: set[str] = set()
+    js_in: set[str] = set()  # the same, for the names jest and vitest look for
     candidates: set[str] = {""}
     seen = 0
     for folder, dirs, names in os.walk(base, followlinks=False):
         dirs[:] = [d for d in dirs if d.lower() not in SKIPPED_DIRS and not _is_link(os.path.join(folder, d))]
         parts = Path(folder).relative_to(base).parts
         in_test_folder = "test" in parts
-        python = node = False
+        in_tests_folder = "__tests__" in parts
+        python = node = js = False
         for name in names:
             seen += 1
             kind = kind_of_test_file(name, in_test_folder)
@@ -233,9 +250,11 @@ def offered_tests(root: Path) -> list[TestOffer]:
                 python = True
             elif kind == "node":
                 node = True
+            if is_js_runner_test(name, in_tests_folder):
+                js = True  # not an `elif`: `a.test.js` is a test for `node --test` and for jest and vitest
             if len(parts) <= OFFER_DEPTH and _is_project_file(name):
                 candidates.add("/".join(parts))
-        for found, into in ((python, python_in), (node, node_in)):
+        for found, into in ((python, python_in), (node, node_in), (js, js_in)):
             if found:
                 into.update("/".join(parts[:n]) for n in range(len(parts) + 1))  # the folder and every folder above it: each of them has this test somewhere in its tree
         if seen > SEARCH_MAX:
@@ -244,7 +263,7 @@ def offered_tests(root: Path) -> list[TestOffer]:
         TestOffer(command, folder)
         for folder in candidates
         if all(SAFE_SEGMENT.match(part) for part in folder.split("/") if part)
-        for command, found in (("node-test", node_in), ("python-pytest", python_in), ("python-unittest", python_in))
+        for command, found in (("node-jest", js_in), ("node-test", node_in), ("node-vitest", js_in), ("python-pytest", python_in), ("python-unittest", python_in))
         if folder in found
     ]
     return sorted(offers, key=lambda o: (o.folder, o.command))[:OFFERS_MAX]

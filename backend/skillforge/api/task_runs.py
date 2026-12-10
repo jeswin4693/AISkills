@@ -37,7 +37,7 @@ class StartChecksBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tests: Literal["none", "python-unittest", "python-pytest", "node-test"]
+    tests: Literal["none", "python-unittest", "python-pytest", "node-test", "node-jest", "node-vitest"]
     folder: str = Field(default="", max_length=200)
     install: StrictBool = False
     confirm_packages_sent: StrictBool = False
@@ -91,7 +91,7 @@ class StartCheckBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tests: Literal["none", "python-unittest", "python-pytest", "node-test"]
+    tests: Literal["none", "python-unittest", "python-pytest", "node-test", "node-jest", "node-vitest"]
     # Slice AV (docs/install-packages.md). `folder` is where in the project the tests start ("" is the project itself; the service says which folders the project offers). `install` asks for the
     # project's own packages to be installed first, and `confirm_packages_sent` is the person's tick that their names and versions go to the public registry: both must be a real true or false, so
     # nothing a client sends as a word or a number is taken for consent.

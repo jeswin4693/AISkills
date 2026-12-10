@@ -98,6 +98,7 @@ class InstallPlan:
     refused: tuple[str, ...]
     cached: Entry | None
     has_pytest: bool = False  # `pytest` is among the Python packages listed (a list that was refused, and every Node list, says False): the test command `python-pytest` is offered only then
+    node_runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each of jest and vitest among the Node packages the project lists and the lockfile holds (a refused list, and every Python list, says ()): `node-jest` and `node-vitest` are offered only then
     not_read: tuple[str, ...] = ()  # what a pyproject.toml lists that was NOT installed (group names, "and N more", fixed labels); a refused list and a Node list say ()
 
 
@@ -161,7 +162,10 @@ class PackageInstaller:
         scripts = deps.install_scripts if isinstance(deps, NodeDeps) else 0
         cached = self.cache.find(self._key(kind, spec, deps), floating=floating)
         python = isinstance(deps, PythonDeps)
-        return InstallPlan(kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=python and deps.has_pytest, not_read=deps.not_read if python else ())
+        return InstallPlan(
+            kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=python and deps.has_pytest, not_read=deps.not_read if python else (),
+            node_runners=deps.runners if isinstance(deps, NodeDeps) else (),
+        )
 
     # ---- installing -----------------------------------------------------------------------------------------------------------------------
 

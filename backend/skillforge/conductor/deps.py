@@ -501,6 +501,8 @@ _PLAIN_RANGE = re.compile(rf"^{_RANGE}\Z")
 _ALIAS = re.compile(rf"^npm:{_PACKAGE}(?:@{_RANGE})?\Z")  # `npm:string-width@^4.2.0`: another registry package under this name
 _PACKAGE_NAME = re.compile(rf"^{_PACKAGE}\Z")
 _PLAIN_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,99}\Z")
+RUNNERS = ("jest", "vitest")  # the test runners whose JSON report the check reads (slice BO, docs/js-test-runners.md)
+_EXACT_VERSION = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,50})?(?:\+[0-9A-Za-z.-]{1,50})?\Z")  # what a lockfile writes for an installed package: never a range, a tag or an address
 
 
 @dataclass(frozen=True)
@@ -513,6 +515,7 @@ class NodeDeps:
     packages: int
     install_scripts: int
     files: tuple[str, ...]
+    runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each test runner in `RUNNERS` that the project lists AND the lockfile holds, sorted by name; changes nothing that is installed
 
 
 def _too_deep(value: Any, limit: int = MAX_JSON_DEPTH) -> bool:
@@ -671,6 +674,22 @@ def _check_lock(lock: Any, problems: list[str]) -> tuple[int, int]:
     return count, scripts
 
 
+def _runners(package: dict[str, Any], lock: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """The test runners among the project's OWN packages (the check never adds a package the project did not list): a name in `RUNNERS` that is a top-level `dependencies` or `devDependencies`
+    entry of `package.json` AND that the lockfile holds as `node_modules/<name>` (the place `/node_modules/<name>/...` is run from), with an exact version, and that is that package (an entry
+    that names another package is an alias, not the runner). Said by names and versions that already passed the strict patterns; never by anything else a file wrote."""
+    listed = {name for field in ("dependencies", "devDependencies") if isinstance(package.get(field), dict) for name in package[field] if name in RUNNERS}
+    found: list[tuple[str, str]] = []
+    for name in sorted(listed):
+        entry = lock["packages"].get(f"node_modules/{name}")
+        if not isinstance(entry, dict) or entry.get("name", name) != name:
+            continue
+        version = entry.get("version")
+        if isinstance(version, str) and _EXACT_VERSION.match(version):
+            found.append((name, version))
+    return tuple(found)
+
+
 def read_node(root: Path, folder: str = "") -> NodeDeps:
     """`package.json` and `package-lock.json` of `folder`, checked. A project with no lockfile, a lockfile of version 1, workspaces, links, git or file or http packages, a package from any
     host but registry.npmjs.org, or a package without an integrity hash is refused with the reasons. A `.npmrc` beside them is never read."""
@@ -709,7 +728,7 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
     if lock.get("requires") is True:
         shipped["requires"] = True
     shipped["packages"] = {key: _minimal(entry) if key == "" else entry for key, entry in lock["packages"].items()}
-    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + "package-lock.json"))
+    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + "package-lock.json"), _runners(package, lock))
 
 
 # ---- the files a proposed change must not touch -----------------------------------------------------------------------------------------------

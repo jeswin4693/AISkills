@@ -7,9 +7,12 @@ reported as not parsed instead of being guessed at. Nothing here evaluates the t
 
 from __future__ import annotations
 
+import json
+import math
 import re
 import unicodedata
 from dataclasses import dataclass
+from typing import Any, TypeGuard
 
 OUTPUT_SHOWN = 4_000  # the last this many characters of a run are shown: a runner prints what failed at the end
 NAME_MAX = 200  # a longer test name is not kept
@@ -167,4 +170,114 @@ def parse_pytest(output: str) -> SuiteResult:
     names = [name for name in seen if name is not None and len(name) <= NAME_MAX and name.isprintable()]
     return SuiteResult(
         ran=ran, failed=tuple(sorted(names)), missing_module=missing_module(text), no_tests=ran == 0, parsed=True, names_complete=len(seen) == len(names) == bad,
+    )
+
+
+# ---- jest and vitest (slice BO) -----------------------------------------------------------------------------------------------------------------
+# The commands are `node /node_modules/jest/bin/jest.js --ci --json ...` and `node /node_modules/vitest/vitest.mjs run --reporter=json ...` (docs/js-test-runners.md). What they print was settled
+# by running them in the real box: ONE line of JSON on standard output, the last thing printed there (a test can print lines of its own before it), in a shape the two runners share.
+
+REPORT_MAX = 300_000  # characters of the report line; the sandbox keeps at most 200,000 bytes of what a run printed, so a longer line did not come from it
+REPORT_DEPTH_MAX = 64  # nesting of containers; real reports stay under about 12
+BOX_PREFIX = "/skill/"  # where the box mounts the project: removed from a file's name, so two runs name a test alike and no path of the box is shown
+_RESULT_STATUSES = frozenset({"passed", "failed", "pending", "skipped", "todo", "disabled", "focused"})  # a test's, or a file's: jest says `pending` where vitest says `skipped`
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(name)  # NaN and Infinity are not JSON
+
+
+def _finite(text: str) -> float:
+    """A number with a fraction or an exponent. Python reads `1e999` as infinity WITHOUT asking `parse_constant`, so it is refused here like NaN."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError(text)
+    return number
+
+
+def _too_deep(value: Any, limit: int = REPORT_DEPTH_MAX) -> bool:
+    """Whether containers nest deeper than `limit`. Walks with a list, not by calling itself, so a deeply nested line cannot exhaust the stack."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > limit:
+            return True
+        children = node.values() if isinstance(node, dict) else node
+        stack.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+    return False
+
+
+def _report_object(output: str) -> dict[str, Any] | None:
+    """The last non-empty line of `output` as a JSON object, or None. Only the LAST line: a test may have printed lines (even a report-like one) before it. The split is on a line feed only, because
+    JavaScript's `JSON.stringify` leaves U+2028 and U+2029 as they are, and `splitlines` would cut a report in two at one of them."""
+    lines = [line for line in output.split("\n") if line.strip()]
+    if not lines:
+        return None
+    line = lines[-1].strip()
+    if len(line) > REPORT_MAX:
+        return None
+    try:
+        value = json.loads(line, parse_constant=_no_constant, parse_float=_finite)
+    except (ValueError, RecursionError):  # not JSON, a constant that is not JSON, an integer too long to read, or nested past what the parser allows
+        return None
+    return value if isinstance(value, dict) and not _too_deep(value) else None
+
+
+_NO_TESTS_LINE = re.compile(r"^No tests? (?:files )?found, exiting with code \d+[ \t]*$", re.MULTILINE)
+
+
+def says_no_tests(text: str) -> bool:
+    """Whether a runner said, on a line of its own, that it found no tests: jest's `No tests found, exiting with code 1` (measured: it prints NO report then, only this, on standard error) and
+    vitest's `No test files found, exiting with code 1`. A line only, never a phrase inside other text."""
+    return _NO_TESTS_LINE.search(text.replace("\r\n", "\n")) is not None
+
+
+def _count(value: object) -> TypeGuard[int]:
+    return type(value) is int and value >= 0  # not a bool, not a float: `1.0` and `true` are not counts
+
+
+def _plain_name(name: str) -> str | None:
+    return name if len(name) <= NAME_MAX and name.isprintable() else None
+
+
+def parse_jest_json(output: str) -> SuiteResult:
+    """The JSON report of jest (`--json`) and vitest (`--reporter=json`), read from what the run printed to STANDARD OUTPUT: its last line. Every part that is used must have the shape both runners
+    really print, else the report is not the runner's own and nothing in it is believed (`parsed` is False): three counts that are real integers, and for each file a name, a status and a list of
+    tests, each with a full name and a status.
+
+    A failing test is named `<file>::<full name>`; a file that failed with no failing test (it could not be loaded: a missing import, a syntax error, a hook that threw) is named
+    `<file> (suite failed)`, or a change that broke an import would look like fewer tests. The names are said to be incomplete when the failing tests read are not as many as the report claims
+    (`numFailedTests`) or one had to be left out (too long, or not plain text), so a failure that could not be named is never taken for one that failed before. The count of failed FILES is not
+    used: vitest counts a `describe` block as a suite too. A missing module is read only from the message of a file that failed to load."""
+    unread = SuiteResult(ran=0, failed=(), missing_module="", no_tests=False, parsed=False)
+    data = _report_object(output)
+    if data is None:
+        return unread
+    total, claimed, passed, results = data.get("numTotalTests"), data.get("numFailedTests"), data.get("numPassedTests"), data.get("testResults")
+    if not (_count(total) and _count(claimed) and _count(passed) and isinstance(results, list)):
+        return unread
+    names: list[str | None] = []
+    failed_tests = failed_files = 0
+    messages: list[str] = []
+    for file in results:
+        if not isinstance(file, dict) or not isinstance(file.get("name"), str) or file.get("status") not in _RESULT_STATUSES or not isinstance(file.get("assertionResults"), list):
+            return unread
+        where = file["name"].removeprefix(BOX_PREFIX)
+        failing = 0
+        for test in file["assertionResults"]:
+            if not isinstance(test, dict) or not isinstance(test.get("fullName"), str) or test.get("status") not in _RESULT_STATUSES:
+                return unread
+            if test["status"] == "failed":
+                failing += 1
+                names.append(_plain_name(f"{where}::{test['fullName']}"))
+        failed_tests += failing
+        if file["status"] == "failed" and failing == 0:
+            failed_files += 1
+            names.append(_plain_name(f"{where} (suite failed)"))
+            if isinstance(file.get("message"), str):
+                messages.append(file["message"])
+    read = sorted(name for name in names if name is not None)
+    return SuiteResult(
+        ran=total, failed=tuple(read), missing_module=missing_module("\n".join(messages)), no_tests=total == 0 and failed_files == 0, parsed=True,
+        names_complete=failed_tests == claimed and len(read) == len(names),
     )

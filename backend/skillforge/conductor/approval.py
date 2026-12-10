@@ -127,6 +127,26 @@ def _tidy(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def read_answers_by_question(plan: TaskPlan, by_words: Mapping[str, object]) -> Answers:
+    """The answers a person wrote on the command line (slice BJ): each is named by the WORDS of the question it answers, as the plan printed them, because a printed plan has no
+    numbers. The words are matched the way `carry` matches (spaces tidied, capitals ignored, nothing fuzzier), then everything goes through `read_answers`, so a command-line
+    answer is cleaned and limited exactly like one typed on the page. Refused by the answer's place in the file; the words the person wrote are never repeated."""
+    asked: dict[str, int] = {}
+    for i, g in enumerate(plan.reading.gaps):
+        asked.setdefault(_tidy(g.question), i)  # two questions with the same words: the first one takes the answer
+    by_position: dict[str, object] = {}
+    first_seen: dict[int, int] = {}  # position in the plan -> the answer's place in the file
+    for place, (words, value) in enumerate(by_words.items(), start=1):
+        position = asked.get(_tidy(words))
+        if position is None:
+            raise ApprovalError(f"Answer {place} in the file is to a question this plan does not ask. Write the question's words as the plan printed them.")
+        if position in first_seen:
+            raise ApprovalError(f"Answers {first_seen[position]} and {place} in the file are to the same question.")
+        first_seen[position] = place
+        by_position[str(position)] = value
+    return read_answers(plan, by_position, {})
+
+
 def carry(old: TaskPlan, old_answers: Answers, new: TaskPlan) -> tuple[Answers, int, int]:
     """What a plan made again keeps from the earlier plan: the answer to each question it asks word for word again, and the decision on each assumption it makes word for
     word again (after tidying spaces and capitals). Positions are those of the NEW plan. Returns the answers and how many questions and assumptions were carried."""
@@ -243,10 +263,19 @@ def earlier_markdown(plan: TaskPlan) -> list[str]:
     return out
 
 
-def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None) -> str:
-    """The plan's own Markdown, then (for a plan made again) the answers it was made from, then the answers given on this page and the approval."""
+def _plan_parts(plan: TaskPlan) -> list[str]:
+    """The plan's own Markdown and, for a plan made again, the section of the answers it was made from: the two parts the page and the command both start from."""
     parts = [render_markdown(plan).rstrip("\n")]
     if plan.earlier:
         parts.append("\n".join(earlier_markdown(plan)))
-    parts.append("\n".join(answers_markdown(plan, answers, approval, carried)))
-    return "\n\n".join(parts)
+    return parts
+
+
+def render_made_again(plan: TaskPlan) -> str:
+    """What `plan --again` prints (slice BJ): the plan, then the answers it was made from, so its note "listed with it" is true. The page shows the same two parts first."""
+    return "\n\n".join(_plan_parts(plan)) + "\n"
+
+
+def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None) -> str:
+    """The plan's own Markdown, then (for a plan made again) the answers it was made from, then the answers given on this page and the approval."""
+    return "\n\n".join([*_plan_parts(plan), "\n".join(answers_markdown(plan, answers, approval, carried))])

@@ -718,28 +718,42 @@ def _run_trace(args: argparse.Namespace) -> int:
 
 def _run_plan(args: argparse.Namespace) -> int:
     from .conductor import PlanError, make_plan, render_markdown  # noqa: F401  (PlanError is caught in main)
+    from .conductor.again import AgainError, check_repo, read_source
+    from .conductor.approval import render_made_again
 
-    if args.prompt and args.file:
-        raise ValueError("Give the task as text or with --file, not both.")
-    text = Path(args.file).read_text(encoding="utf-8") if args.file else args.prompt
-    if not text:
-        raise ValueError("Give the task in words, or with --file FILE.")
+    again = None
+    if args.again or args.answers:  # a plan made again (slice BJ): the request and the answers' questions come from the saved plan, never from the command
+        if not (args.again and args.answers):
+            raise AgainError("--again PLAN.json and --answers FILE.json go together: the plan to make again, and the answers to make it from.")
+        if args.prompt or args.file:
+            raise AgainError("The request comes from the earlier plan, so leave out the task text and --file, or make a new plan.")
+        again = read_source(args.again, args.answers)  # both files are read and judged before anything is downloaded or sent
+        text = again.task
+    else:
+        if args.prompt and args.file:
+            raise ValueError("Give the task as text or with --file, not both.")
+        text = Path(args.file).read_text(encoding="utf-8") if args.file else args.prompt
+        if not text:
+            raise ValueError("Give the task in words, or with --file FILE.")
     # a copy of a GitHub repository holds only source files: its CLAUDE.md and AGENTS.md are not in it, and the plan must say so
     folder = _repo_arg(args.repo, extra="CLAUDE.md and AGENTS.md are not downloaded, so the rules they hold are not read.")
+    if again is not None:
+        check_repo(again.repo_name, folder)  # before a model is asked
     provider = None
     if not args.no_ai:
         load_dotenv(REPO_ROOT / ".env")  # real environment variables win over the file
         provider = provider_from_env()
         print(
-            "Sent to the model: your task text" + (", the names and places (not the contents) of the files and functions it mentions, "
-            "file and language counts, and the lines of the repository's CLAUDE.md / AGENTS.md." if args.repo else ".")
+            "Sent to the model: your task text" + (" and your answers to its earlier questions" if again is not None else "")
+            + (", the names and places (not the contents) of the files and functions it mentions, "
+               "file and language counts, and the lines of the repository's CLAUDE.md / AGENTS.md." if args.repo else ".")
             + " Use --no-ai to send nothing.", file=sys.stderr,
         )
     plan = make_plan(
         text, provider=provider, repo=folder, task_type=args.type, tier=args.tier, allow_lower=args.allow_lower,
-        budget=args.budget, sensitive=tuple(args.sensitive or ()),
+        budget=args.budget, sensitive=tuple(args.sensitive or ()), earlier=again.pairs if again is not None else (),
     )
-    out = json.dumps(plan.model_dump(), indent=2) if args.json else render_markdown(plan)
+    out = json.dumps(plan.model_dump(), indent=2) if args.json else (render_made_again(plan) if again is not None else render_markdown(plan))
     if args.save:
         Path(args.save).write_text(out, encoding="utf-8", newline="\n")
         print(f"Saved to {args.save}", file=sys.stderr)
@@ -1193,6 +1207,8 @@ def _parser() -> argparse.ArgumentParser:
     pl = area.add_parser("plan", help="plan a task before doing it: scope, size, process, rules, token use (reads and changes nothing)")
     pl.add_argument("prompt", nargs="?", help="the task, in your own words")
     pl.add_argument("--file", help="read the task from a text file")
+    pl.add_argument("--again", metavar="PLAN.json", help="make a plan again from your answers (needs --answers): a plan saved with --json --save. Its request is kept, so give no task text; give --repo again if it had one")
+    pl.add_argument("--answers", metavar="FILE.json", help="with --again: your answers, as {\"<the question's words, as the plan printed them>\": \"<your answer>\"}; capitals and spacing do not matter")
     pl.add_argument("--repo", help="the repository the task is about, a folder or the link of a public GitHub repository: measures the size of the change and finds its rules (a link has no CLAUDE.md or AGENTS.md: only source files are downloaded)")
     pl.add_argument("--no-ai", action="store_true", help="send nothing to a model: plan only what code can measure")
     pl.add_argument("--type", choices=["feature", "bugfix", "refactor", "migration", "docs", "investigation", "other"], help="the kind of task (needed with --no-ai; otherwise the model reads it)")

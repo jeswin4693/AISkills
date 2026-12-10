@@ -122,7 +122,7 @@ def test_the_hooks_do_not_change_what_the_phase_skills_are_about(root):
 def test_the_plans_words_and_file_names_are_in_the_data_files_only(repo):
     plan = planted(repo)
     suite = hooked(plan)
-    data = {f"skills/{NAME}/files/00-plan.md", f"skills/{NAME}/files/rules.md", f"skills/{NAME}/files/token-plan.json", POLICY}
+    data = {f"skills/{NAME}/files/00-plan.md", f"skills/{NAME}/files/rules.md", f"skills/{NAME}/files/token-plan.json", POLICY, f"skills/{NAME}/files/suggested-permissions.json"}
     assert MARK in text(suite, POLICY)  # a repository file with a plain name IS in the policy: it is data the guard reads
     for path, content in suite.files.items():
         if path not in data:
@@ -307,10 +307,14 @@ def test_the_proof_notices_a_guard_that_answers_wrongly(root, monkeypatch, fault
     assert expected in detail
 
 
-def test_the_proof_runs_in_a_folder_of_its_own_and_leaves_nothing_behind(root):
+def test_the_proof_runs_in_a_folder_of_its_own_and_leaves_nothing_behind(root, tmp_path, monkeypatch):
     import tempfile
     from pathlib import Path
 
+    # The machine's temp folder is shared with every other test worker running the guard's proof at the same moment (a `-n 6` run): look only at a temp folder of this test's own.
+    private = tmp_path / "private-temp"
+    private.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(private))
     before = {p.name for p in Path(tempfile.gettempdir()).glob("skillforge-guard-*")}
     suite = hooked(plan_for(root, 2))
     assert [c.status for c in check_suite(suite) if c.name == PROOF] == [PASSED]

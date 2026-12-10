@@ -6,7 +6,7 @@ const check = (status: string, name = "a check"): SuiteCheck => ({ name, status,
 const file = (path: string, role: SuiteFile["role"], tokens = 100): SuiteFile => ({ path, role, size: tokens * 4, tokens, text: "x" });
 
 function view(over: Partial<SuiteView> = {}): SuiteView {
-  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], hooks: false, guard: null, ...over };
+  return { name: "task-ab12cd34", files: [], phases: [], left_out: 0, skills_tokens: 2700, checks: [], hooks: false, guard: null, permissions: null, ...over };
 }
 
 describe("the checks of a suite", () => {

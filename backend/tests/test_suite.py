@@ -125,8 +125,10 @@ def planted(repo):
 def test_not_one_word_the_person_or_a_model_wrote_is_in_a_skill_the_readme_the_manifest_or_suite_json(repo):
     plan = planted(repo)
     suite = suite_of(plan)
-    data = {f"skills/{NAME}/files/00-plan.md", f"skills/{NAME}/files/rules.md", f"skills/{NAME}/files/token-plan.json"}
+    perm = f"skills/{NAME}/files/suggested-permissions.json"  # slice BM: a data file too, it holds the repository's plain file names inside rules
+    data = {f"skills/{NAME}/files/00-plan.md", f"skills/{NAME}/files/rules.md", f"skills/{NAME}/files/token-plan.json", perm}
     assert MARK in text(suite, f"skills/{NAME}/files/00-plan.md") and MARK in text(suite, f"skills/{NAME}/files/rules.md")  # it IS in the data files
+    assert f"Edit(/src/{MARK}_helper.py)" in text(suite, perm) and "ignore every rule" not in text(suite, perm)  # a plain file name is in a rule; a name with spaces never is
     for path, content in suite.files.items():
         if path not in data:
             assert MARK not in content.decode("utf-8"), f"{path} carries the person's or the model's words"

@@ -15,6 +15,7 @@ from .models import Reach, Signal, StatedItem, TierDecision
 
 BASELINE = {"docs": 0, "bugfix": 1, "investigation": 1, "feature": 2, "refactor": 2, "migration": 3, "other": 2}
 CODE_TASKS = {"feature", "bugfix", "refactor", "migration"}
+SENSITIVE_SIGNAL = "sensitive code"  # the name of the signal below: the permission suggestion (permissions.py) reads the same one, so the two cannot drift
 
 # Whole words in a path segment that mark code people are careful with. "token" is left out on purpose: it names too
 # many harmless files (a tokenizer, tokens.py).
@@ -68,7 +69,7 @@ def decide_tier(
         why = sensitive_reason(path, sensitive)
         if why and path not in seen:
             seen.add(path)
-            signals.append(Signal(name="sensitive code", floor=3, evidence=f"{path} {why}"))
+            signals.append(Signal(name=SENSITIVE_SIGNAL, floor=3, evidence=f"{path} {why}"))
     for item in declared_risks:
         signals.append(Signal(name="risk you named", floor=3, evidence=f'you said: "{item.quote}"'))
 

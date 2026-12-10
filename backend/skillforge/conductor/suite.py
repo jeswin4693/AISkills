@@ -26,7 +26,7 @@ import yaml
 from ..library.package import zip_bytes
 from ..results import FAILED, NOT_RUN, PASSED, CheckResult
 from ..validate.static import validate_files
-from . import enforce, process
+from . import enforce, permissions, process
 from .models import AppliedRule, Phase, TaskPlan
 from .phase_guides import GUIDES
 from .suite_assets import token_plan as script
@@ -57,6 +57,7 @@ class Suite:
     phases: list[dict[str, Any]]  # one per skill, in order
     left_out: int  # files of the repository that are NOT in the allowed list because their names are not plain text
     hooks: bool = False  # whether it carries the enforcement hook (the person asked for it)
+    suggestion: permissions.Suggestion | None = None  # the permission suggestion (slice BM) the data file holds: the page also needs which files the net left out
 
 
 # ---- small helpers -------------------------------------------------------------------------------------------------------------
@@ -266,6 +267,19 @@ def _readme_hook(name: str) -> list[str]:
     ]
 
 
+def _readme_permissions(name: str) -> list[str]:
+    return [
+        "## Permission suggestions",
+        "",
+        f"- `skills/{name}/files/suggested-permissions.json` is Claude Code settings JSON: `allow` for the files the plan lets the work change, `ask` for the ones the plan called sensitive (Claude Code asks "
+        "about each change although the plan allows it), and a general `deny` net for secrets. It is only a suggestion, and nothing applies it: you read it and, if you agree, copy it to "
+        "`.claude/settings.local.json` in your project (not `.claude/settings.json`, which your team shares). If you already have that file, merge the three lists by hand.",
+        "- **What it does not stop:** these rules govern Claude's own file tools. A shell command or a program Claude starts can still read or change these files (a one-line script read a file a Read rule "
+        "denied), so it is a way to cut questions and to be asked about sensitive code, not a security boundary.",
+        "",
+    ]
+
+
 def _readme(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase, str]], hooks: bool = False) -> str:
     return "\n".join([
         f"# {name}",
@@ -295,6 +309,7 @@ def _readme(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase
         "",
         "Each phase reads one file and writes one file, so it starts from the previous phase's file and not from the whole conversation.",
         "",
+        *_readme_permissions(name),
         *(_readme_hook(name) if hooks else []),
     ])
 
@@ -356,12 +371,14 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
             f"The plan lets the work change {len(listed):,} files, and the guard can hold at most {enforce.max_files():,}. "
             "Leave the hook out, or make a plan that names fewer files."
         )
+    suggestion = permissions.suggest(listed, permissions.sensitive_names(plan, listed))  # from the SAME list as rules.md and the hook's policy
     top = f"skills/{name}"
     files: dict[str, bytes] = {
         f"{top}/SKILL.md": _entry_skill(name, tier, fingerprint, skills, hooks).encode("utf-8"),  # type: ignore[arg-type]
         f"{top}/files/{PLAN_FILE}": markdown.encode("utf-8"),
         f"{top}/files/rules.md": _rules_file(name, plan, listed, left_out, hooks).encode("utf-8"),
         f"{top}/files/token-plan.json": _json(plan.token_plan.model_dump()).encode("utf-8"),
+        permissions.path_of(name): suggestion.text().encode("utf-8"),
         f"{top}/scripts/token_plan.py": normalise_newlines((Path(__file__).parent / "suite_assets" / "token_plan.py").read_bytes()),
     }
     if process.trace_mode(tier):  # slice AR (step C4): a task with a requirements phase has a chain of references to check; slice BK: a task with only a test phase has its results to check
@@ -387,7 +404,7 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
         "enforcement": {"hooks": [enforce.ENTRY.id] if hooks else []},
         "files": {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())},  # every other file: so a later step can tell this suite from the one it was made from
     }).encode("utf-8")
-    return Suite(name=name, files=dict(sorted(files.items())), phases=phase_rows, left_out=left_out, hooks=hooks)
+    return Suite(name=name, files=dict(sorted(files.items())), phases=phase_rows, left_out=left_out, hooks=hooks, suggestion=suggestion)
 
 
 def suite_zip(suite: Suite) -> bytes:
@@ -400,7 +417,7 @@ def suite_zip(suite: Suite) -> bytes:
 
 def _data_files(suite: Suite) -> set[str]:
     top = f"skills/{suite.name}/files"
-    found = {f"{top}/{PLAN_FILE}", f"{top}/rules.md", f"{top}/token-plan.json"}
+    found = {f"{top}/{PLAN_FILE}", f"{top}/rules.md", f"{top}/token-plan.json", permissions.path_of(suite.name)}  # the suggestion holds the repository's file names inside rules: data, like rules.md
     return found | {enforce.policy_path(suite.name)} if suite.hooks else found  # the policy holds the repository's file names: data, like the rules
 
 
@@ -415,12 +432,14 @@ def check_suite(suite: Suite) -> list[CheckResult]:
         if path not in _data_files(suite) and _MACHINE_PATH.search(data.decode("utf-8", errors="replace"))
     )
     results.append(CheckResult(PATH_CHECK, FAILED, "found in: " + ", ".join(leaked)) if leaked else CheckResult(PATH_CHECK, PASSED))
+    results.append(permissions.prove(suite.files, suite.name))
     if suite.hooks:
         results.append(enforce.prove(suite.files, suite.name, [row["file"] for row in suite.phases if row["file"]]))  # the phase files come from the suite's own phase table
     results.append(CheckResult(
         SCRIPT_NOT_RUN, NOT_RUN, "it is read and checked, but not run here: it only reads token-plan.json and prints. Running generated scripts is the sandbox's job, in a later step.",
     ))
     results.append(CheckResult(LOADED_NOT_RUN, NOT_RUN, "this was not loaded by Claude Code here: run `claude plugin validate` on the folder to see what it makes of it."))
+    results.append(permissions.not_run())
     if f"skills/{suite.name}/scripts/trace_chain.py" in suite.files:
         results.append(CheckResult(
             TRACE_NOT_RUN, NOT_RUN,
@@ -433,6 +452,19 @@ def check_suite(suite: Suite) -> list[CheckResult]:
             "create the task folder, and ask Claude to change a file that is not on the list (docs/enforcement.md says what was tried by hand and what was not).",
         ))
     return results
+
+
+def _permissions_view(suite: Suite) -> dict[str, Any] | None:
+    """What the page shows of the permission suggestion: the lists, the files the net left out and why, and the file's own text (what is shipped, so Copy hands over exactly it)."""
+    got = suite.suggestion
+    path = permissions.path_of(suite.name)
+    if got is None or path not in suite.files:
+        return None
+    return {
+        "path": path, "text": suite.files[path].decode("utf-8", errors="replace"),
+        "allow": list(got.allow), "ask": list(got.ask), "deny": list(got.deny),
+        "dropped": [{"file": f, "reason": why} for f, why in got.dropped],
+    }
 
 
 def describe(suite: Suite, checks: Sequence[CheckResult]) -> dict[str, Any]:
@@ -456,4 +488,5 @@ def describe(suite: Suite, checks: Sequence[CheckResult]) -> dict[str, Any]:
         "hooks": suite.hooks, "guard": {"title": enforce.ENTRY.title, "summary": enforce.ENTRY.summary} if suite.hooks else None,
         "skills_tokens": sum(r["tokens"] for r in rows if r["role"] == "skill"),
         "checks": [{"name": c.name, "status": c.status, "detail": c.detail} for c in checks],
+        "permissions": _permissions_view(suite),
     }

@@ -11,6 +11,7 @@ import {
 import type { SuiteSaveResult, SuiteView } from "@/lib/types";
 import { CheckList } from "../CheckList";
 import { Alert, Badge, Button } from "../ui";
+import { PlanPermissions } from "./PlanPermissions";
 
 const TONE = { passed: "ok", warning: "warn", failed: "bad" } as const;
 
@@ -196,6 +197,8 @@ export function PlanSuite({ planId }: { planId: string }) {
               </div>
             )}
           </div>
+
+          {suite.permissions && <PlanPermissions key={suite.permissions.text} permissions={suite.permissions} />}
 
           <div className="space-y-2">
             <h4 className="font-medium">What was checked</h4>

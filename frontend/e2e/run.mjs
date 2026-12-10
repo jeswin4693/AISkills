@@ -870,6 +870,7 @@ try {
   });
   // Slice AP: the approved plan above becomes a suite of skills. It is made by code, so the fake model is not involved; the plan is tier 2, so there are 7 phase skills.
   const suiteBox = () => page.getByRole("region", { name: "The suite" });
+  const openedFile = () => suiteBox().locator('pre:not([aria-label="Text of the suggested settings"])'); // the file being read: the permission block (slice BM) has a <pre> of its own
   await step("an approved plan is built into a suite: its skills, what was checked and what was not, and what each file costs, with nothing installed", async () => {
     await suiteBox().getByRole("button", { name: "Build the suite" }).click();
     await suiteBox().getByText(/^task-[0-9a-f]{8}\./).waitFor();
@@ -884,7 +885,7 @@ try {
   });
   await step("a file can be opened to read: the plan file holds the person's answer, and no skill does", async () => {
     await suiteBox().getByRole("button", { name: /files\/00-plan\.md/ }).click();
-    const text = () => suiteBox().locator("pre").innerText();
+    const text = () => openedFile().innerText();
     const plan = await text();
     assert.ok(plan.includes(ANSWER_TEXT) && plan.includes("**APPROVED**"), "the plan file is the approved plan with the answer as typed");
     await suiteBox().getByRole("button", { name: /-design\/SKILL\.md/ }).click();
@@ -893,6 +894,39 @@ try {
     assert.ok(!design.includes(ANSWER_TEXT) && !design.includes(BLOCKING_Q) && !design.includes("Prices are whole cents"), "not one word the person or the model wrote is in a skill");
     await suiteBox().getByRole("button", { name: /task-[0-9a-f]{8}\/SKILL\.md/ }).click();
     assert.ok((await text()).includes("nothing in this suite enforces"), "the entry skill says nothing here enforces a rule");
+  });
+  // Slice BM: the suite also holds a permission suggestion. It is read here the way a person reads it, and checked against rules.md, the list the same suite shows.
+  const permBox = () => suiteBox().getByRole("region", { name: "Permission suggestions" });
+  await step("the suite shows its permission suggestion: the same files as rules.md, an exact file text, a fixed net for secrets, and nothing applied", async () => {
+    await permBox().getByRole("heading", { name: "Permission suggestions" }).waitFor();
+    await permBox().getByText(/^\d+ files? allowed without asking, \d+ files? asked about each time, and a general net of 8 rules for secrets\./).waitFor();
+    await permBox().getByRole("list", { name: /^Refused, whatever the plan says/ }).waitFor();
+    assert.equal(await permBox().getByRole("list", { name: /^Refused, whatever the plan says/ }).getByRole("listitem").count(), 8, "the general net is eight rules");
+    const settings = JSON.parse(await permBox().getByLabel("Text of the suggested settings").innerText());
+    const rules = [...settings.permissions.allow, ...settings.permissions.ask];
+    assert.ok(rules.length > 0 && rules.every((r) => /^Edit\(\/[A-Za-z0-9_.@+\/-]+\)$/.test(r)), "every allow and ask rule is one Edit rule of a plain file name");
+    assert.equal(settings.permissions.deny.length, 8);
+    await suiteBox().getByRole("button", { name: /files\/rules\.md/ }).click();
+    const rulesMd = await openedFile().innerText();
+    const allowedSection = (rulesMd.split("## Allowed files")[1] ?? "").split(/\n## /)[0]; // only the list the page shows under "Allowed files", as the server's check reads it
+    const listed = [...allowedSection.matchAll(/^- `([^`\n]+)`$/gm)].map((m) => m[1]).sort();
+    assert.ok(listed.length > 0, "rules.md lists the allowed files");
+    assert.deepEqual(rules.map((r) => r.slice("Edit(/".length, -1)).sort(), listed.filter((f) => !/(^|\/)\.env(\.|\/|$)/i.test(f) && !/\.(pem|key)(\/|$)/i.test(f)), "the rules name exactly the files rules.md lists (but those the net blocks)");
+    const words = await permBox().innerText();
+    assert.ok(!/\b(safe|secure|protected|enforced)\b/i.test(words), "a suggestion must never claim protection");
+    assert.ok(words.includes("not a security boundary") && words.includes("changes nothing"), "it says what it is not and that the page changes nothing");
+    assert.ok(!words.includes(scratch), "the suggestion must not show the folder's path");
+    await shot(page, "34z2-plan-permissions");
+  });
+  await step("Copy puts exactly the suggested settings on the clipboard, and the page says so", async () => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await permBox().getByRole("button", { name: "Copy the settings" }).click();
+    await permBox().getByText("Copied.", { exact: true }).waitFor();
+    // Windows gives clipboard text back with CRLF line endings whatever was written: the component writes the file's text exactly (its component test checks the call), so the browser's answer is compared with line endings made alike.
+    const onClipboard = (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, "\n");
+    assert.equal(onClipboard, await permBox().getByLabel("Text of the suggested settings").innerText(), "what is on the clipboard is the text on screen");
+    assert.ok(onClipboard.startsWith('{\n  "permissions": {'), "it is the settings file");
+    await context.clearPermissions();
   });
   await step("the suite downloads as a zip", async () => {
     const [download] = await Promise.all([page.waitForEvent("download"), suiteBox().getByRole("button", { name: "Download zip" }).click()]);
@@ -1004,10 +1038,10 @@ try {
     const ran = suiteBox().getByRole("listitem").filter({ hasText: "Claude Code ran the guard" });
     await ran.getByText("Not run", { exact: true }).waitFor();
     await suiteBox().getByRole("button", { name: /hooks\/hooks\.json/ }).click();
-    const hooksFile = await suiteBox().locator("pre").innerText();
+    const hooksFile = await openedFile().innerText();
     assert.ok(hooksFile.includes('"onFailure": "block"') && hooksFile.includes("Write|Edit|NotebookEdit") && hooksFile.includes("${CLAUDE_PLUGIN_ROOT}/hooks/enforce-task-files.py"), "the hooks file is the catalogue's guard that fails closed");
     await suiteBox().getByRole("button", { name: /task-[0-9a-f]{8}\/SKILL\.md/ }).click();
-    const entry = await suiteBox().locator("pre").innerText();
+    const entry = await openedFile().innerText();
     assert.ok(entry.includes("switches the hook on") && entry.includes("shell commands") && !entry.includes("nothing in this suite enforces"), "the entry skill says what the hook covers and what it does not");
     const text = await suiteBox().innerText();
     assert.ok(!/\bsafe\b/i.test(text) && !text.includes(scratch), "a suite with a hook is never called safe, and shows no folder path");

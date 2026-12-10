@@ -1049,6 +1049,19 @@ export interface SuiteView {
   hooks: boolean;
   /** What the hook is, in the server's words (including what it does not see); null when the suite has none. */
   guard: { title: string; summary: string } | null;
+  /** The permission suggestion of the suite (slice BM); null only if the suite holds none. */
+  permissions: SuitePermissions | null;
+}
+
+/** The permission suggestion (slice BM): settings rules made by code from the approved plan, never applied by the app. `text` is the file the suite holds, exactly. */
+export interface SuitePermissions {
+  path: string;
+  text: string;
+  allow: string[];
+  ask: string[];
+  deny: string[];
+  /** Allowed files the general net of secrets blocks, left out of allow and ask. The reason is the server's own wording. */
+  dropped: { file: string; reason: string }[];
 }
 
 /** The answer of "Save to the plugin library" (slice BH): the library's own import report, and which suite it was and whether it carries the hook. 200 and 422 both carry it. */

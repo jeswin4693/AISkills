@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api } from "@/lib/api";
+import { COPY_LABEL, PERMISSIONS_TITLE } from "@/lib/permissions";
 import { SAVE_BUTTON, SAVE_TEXT } from "@/lib/suite";
-import type { SuiteSaveResult, SuiteView } from "@/lib/types";
+import type { SuitePermissions, SuiteSaveResult, SuiteView } from "@/lib/types";
 import { PlanSuite } from "./PlanSuite";
 
 // Slice BH. Only the server's answers are replaced (`api.planSuite`, `api.saveSuite`); the component and every rule it uses are the real ones.
@@ -16,7 +17,7 @@ const NAME = "task-ab12cd34";
 function suite(over: Partial<SuiteView> = {}): SuiteView {
   return {
     name: NAME, files: [{ path: ".claude-plugin/plugin.json", role: "manifest", size: 40, tokens: 10, text: "{}" }], phases: [], left_out: 0, skills_tokens: 900,
-    checks: [{ name: "the plugin check", status: "passed", detail: "" }], hooks: false, guard: null, ...over,
+    checks: [{ name: "the plugin check", status: "passed", detail: "" }], hooks: false, guard: null, permissions: null, ...over,
   };
 }
 
@@ -207,5 +208,58 @@ describe("a built suite", () => {
     await screen.findByText(/The suite could not be saved/);
     fireEvent.click(screen.getByRole("button", { name: "Build it again" }));
     await waitFor(() => expect(screen.queryByText(/The suite could not be saved/)).toBeNull());
+  });
+});
+
+describe("the permission suggestion (slice BM)", () => {
+  const perms = (over: Partial<SuitePermissions> = {}): SuitePermissions => ({
+    path: `skills/${NAME}/files/suggested-permissions.json`, text: '{\n  "permissions": {}\n}\n', allow: ["Edit(/src/a.py)"], ask: [], deny: ["Read(**/.env)"], dropped: [], ...over,
+  });
+
+  it("is shown in section 7 once a suite is built, with its own heading", async () => {
+    await built(suite({ permissions: perms() }));
+    expect(screen.getByRole("heading", { name: PERMISSIONS_TITLE })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Allowed without asking" })).toBeTruthy();
+  });
+
+  it("is not shown before a suite is built", () => {
+    render(<PlanSuite planId="p" />);
+    expect(screen.queryByRole("heading", { name: PERMISSIONS_TITLE })).toBeNull();
+  });
+
+  it("is left out without a word and without a crash when the suite holds none", async () => {
+    await built(suite({ permissions: null }));
+    expect(screen.queryByRole("heading", { name: PERMISSIONS_TITLE })).toBeNull();
+    expect(screen.getByRole("button", { name: SAVE_BUTTON })).toBeTruthy();
+  });
+
+  it("sits between the files and what was checked, so it is read before the download is offered", async () => {
+    await built(suite({ permissions: perms() }));
+    const before = screen.getByRole("heading", { name: "The files" });
+    const block = screen.getByRole("heading", { name: PERMISSIONS_TITLE });
+    const after = screen.getByRole("heading", { name: "What was checked" });
+    expect(before.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(block.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("forgets that it was copied when the suite is built again with a different suggestion: the sentence is about the text on screen", async () => {
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} }, configurable: true });
+    const first = suite({ permissions: perms() });
+    const planSuite = vi.spyOn(api, "planSuite").mockResolvedValue(first);
+    render(<PlanSuite planId="p" />);
+    fireEvent.click(screen.getByRole("button", { name: "Build the suite" }));
+    await screen.findByRole("button", { name: COPY_LABEL });
+    fireEvent.click(screen.getByRole("button", { name: COPY_LABEL }));
+    await screen.findByText("Copied.");
+    planSuite.mockResolvedValue(suite({ permissions: perms({ text: "{}\n", allow: [] }) }));
+    fireEvent.click(screen.getByRole("button", { name: "Build it again" }));
+    await waitFor(() => expect(screen.queryByText("Copied.")).toBeNull());
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("sends nothing and saves nothing by being shown or copied", async () => {
+    const save = vi.spyOn(api, "saveSuite");
+    await built(suite({ permissions: perms() }));
+    expect(save).not.toHaveBeenCalled();
   });
 });

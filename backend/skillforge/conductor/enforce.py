@@ -74,7 +74,7 @@ def guard_files(name: str, listed: Sequence[str], phase_files: Sequence[str]) ->
     }
 
 
-def _rules_allowed(files: Mapping[str, bytes], name: str) -> list[str] | None:
+def rules_allowed(files: Mapping[str, bytes], name: str) -> list[str] | None:
     """The files `rules.md` lists under "Allowed files" (the list the page shows before anything is downloaded), or None when the file cannot be read."""
     data = files.get(f"skills/{name}/files/rules.md")
     if data is None:
@@ -109,7 +109,7 @@ def prove(files: Mapping[str, bytes], name: str, phase_files: Sequence[str]) -> 
     policy_bytes = files.get(policy_path(name))
     if policy_bytes is None:
         return _fail(f"the policy {policy_path(name)} is missing, so the guard would stop every file change")
-    expected = _rules_allowed(files, name)
+    expected = rules_allowed(files, name)
     if expected is None:
         return _fail("rules.md is missing, so the policy could not be compared with the list the person was shown")
     guard = _guard()

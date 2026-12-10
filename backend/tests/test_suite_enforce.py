@@ -73,7 +73,7 @@ def test_without_the_option_there_is_no_hook_no_policy_and_the_suite_says_nothin
 # ---- with the option the suite carries the guard ---------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tier", [0, 1, 2, 3])
+@pytest.mark.parametrize("tier", [0, 1])  # a tier with phases to approve (2, 3) also carries the recorder and a format 2 policy: tests/test_suite_approvals.py
 def test_with_the_option_the_suite_carries_the_guard_its_hooks_file_and_its_policy(root, tier):
     plan = plan_for(root, tier)
     suite = hooked(plan)
@@ -88,10 +88,16 @@ def test_with_the_option_the_suite_carries_the_guard_its_hooks_file_and_its_poli
     assert {SCRIPT, HOOKS, POLICY} <= set(meta["files"])  # a later step can tell this suite from the one it was made from
 
 
+def phase_files_of(suite: Suite) -> list[str]:
+    """The phase files a policy names, in order, whichever format it is (format 1 lists them; format 2 lists the phases and the files are the non-empty ones)."""
+    policy = policy_of(suite)
+    return policy["phase_files"] if policy["format"] == 1 else [p["file"] for p in policy["phases"] if p["file"]]
+
+
 def test_the_phase_files_in_the_policy_are_those_each_phase_writes_in_the_order_they_run(root):
-    assert policy_of(hooked(plan_for(root, 0)))["phase_files"] == ["verify.md", "report.md"]
-    assert policy_of(hooked(plan_for(root, 2)))["phase_files"] == ["01-requirements.md", "02-design.md", "03-tasks.md", "test-results.md", "review.md", "report.md"]
-    assert policy_of(hooked(plan_for(root, 3)))["phase_files"][:5] == ["01-requirements.md", "02-design.md", "02a-risk.md", "02b-decision.md", "03-tasks.md"]
+    assert phase_files_of(hooked(plan_for(root, 0))) == ["verify.md", "report.md"]
+    assert phase_files_of(hooked(plan_for(root, 2))) == ["01-requirements.md", "02-design.md", "03-tasks.md", "test-results.md", "review.md", "report.md"]
+    assert phase_files_of(hooked(plan_for(root, 3)))[:5] == ["01-requirements.md", "02-design.md", "02a-risk.md", "02b-decision.md", "03-tasks.md"]
 
 
 def test_the_policy_is_exactly_what_the_guard_itself_reads(root, tmp_path):
@@ -353,8 +359,8 @@ def test_a_plan_with_two_thousand_files_is_proved_in_seconds_not_minutes(root):
 
 @pytest.mark.parametrize("change", ["none", "other name", "reversed", "first only"])
 def test_the_proof_fails_when_the_policys_phase_files_are_not_the_ones_the_suite_runs(root, change):
-    """The proof took the phase list from the policy it was proving, so a policy that blocked every phase file passed."""
-    suite = hooked(plan_for(root, 2))
+    """The proof took the phase list from the policy it was proving, so a policy that blocked every phase file passed. (A format 1 policy, tier 1: the same for a format 2 policy is in test_suite_approvals.py.)"""
+    suite = hooked(plan_for(root, 1))
     policy = policy_of(suite)
     real = policy["phase_files"]
     policy["phase_files"] = {"none": [], "other name": ["zzz.md"], "reversed": real[::-1], "first only": real[:1]}[change]

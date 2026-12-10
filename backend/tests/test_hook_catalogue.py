@@ -232,7 +232,7 @@ def test_the_blocking_scripts_are_a_new_revision_because_the_first_one_failed_op
 
 
 def test_the_catalogue_is_found_by_id_and_by_the_path_a_hooks_file_names():
-    assert [e.id for e in CATALOGUE.values()] == ["block-secret-files", "block-force-push", "log-tool-calls", "enforce-task-files"]  # the last one is only for a task suite (test_enforce_catalogue.py)
+    assert [e.id for e in CATALOGUE.values()] == ["block-secret-files", "block-force-push", "log-tool-calls", "enforce-task-files", "record-approval"]  # the last two are only for a task suite (test_enforce_catalogue.py)
     assert entry_for_script_path(FORCE.command_path) is FORCE and entry_for_script_path("${CLAUDE_PLUGIN_ROOT}/hooks/other.py") is None
     assert entry_for_script_path(None) is None
     with pytest.raises(CatalogueError, match="not a hook in the catalogue"):
@@ -264,7 +264,8 @@ def test_a_script_can_do_only_what_its_entry_declares(entry):
     assert caps == set(entry.powers) and dynamic == set()  # no network, no started programs, no code built from text; writes only where declared
 
 
-STANDARD = {"datetime", "fnmatch", "json", "ntpath", "os", "posixpath", "re", "shlex", "stat", "sys"}
+# `hashlib` (the guard and the recorder fingerprint an approved file) and `time` (the recorder stamps the approval) joined the list in slice BN; both are in the standard library
+STANDARD = {"datetime", "fnmatch", "hashlib", "json", "ntpath", "os", "posixpath", "re", "shlex", "stat", "sys", "time"}
 
 
 @pytest.mark.parametrize("entry", list(CATALOGUE.values()), ids=list(CATALOGUE))

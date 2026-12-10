@@ -93,6 +93,17 @@ def test_the_same_plan_saved_again_with_the_hook_is_version_two_and_its_risk_dif
     assert kept == zip_files(env, doc["id"], hooks=True)
 
 
+def test_the_answer_says_whether_the_version_also_carries_the_approval_recorder(make, root):
+    """The page tells the person what they just kept: the guard alone, or the guard and the recorder (a feature has phases to approve, so the second hook is in)."""
+    env = make([])
+    doc = approved_for(env, root)
+    assert save(env, doc["id"]).json()["approvals"] is False  # no hook at all
+    body = save(env, doc["id"], hooks=True).json()
+    assert body["hooks"] is True and body["approvals"] is True
+    _version, kept = plugins(env).read(name_of(doc), 2)
+    assert "hooks/record-approval.py" in kept and kept == zip_files(env, doc["id"], hooks=True)
+
+
 def test_saving_asks_no_model_and_writes_nothing_outside_the_library(make, root):
     env = make([])
     doc = approved_for(env, root)

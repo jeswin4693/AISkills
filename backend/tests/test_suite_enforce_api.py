@@ -15,7 +15,7 @@ from test_suite_api import approved
 from skillforge.conductor.suite import SuiteError
 from skillforge.results import FAILED, CheckResult
 
-HOOK_FILES = ["hooks/enforce-task-files.py", "hooks/hooks.json"]
+HOOK_FILES = ["hooks/enforce-task-files.py", "hooks/hooks.json", "hooks/record-approval.py"]  # the plan these tests make is a feature (tier 2): it has phases to approve, so slice BN adds the recorder
 
 
 def get(env, pid, what="suite", hooks: str | None = None):
@@ -29,7 +29,7 @@ def paths(body: dict) -> list[str]:
 def test_without_the_parameter_the_suite_has_no_hook(make):
     env = make(answers_for())
     body = get(env, approved(env)["id"]).json()
-    assert body["hooks"] is False and body["guard"] is None and not [p for p in paths(body) if p.startswith("hooks/")]
+    assert body["hooks"] is False and body["guard"] is None and body["recorder"] is None and not [p for p in paths(body) if p.startswith("hooks/")]
 
 
 @pytest.mark.parametrize("value", ["0", "false", "no"])
@@ -48,7 +48,8 @@ def test_asking_for_the_hook_adds_the_guard_its_hooks_file_and_its_policy(make, 
     assert body["hooks"] is True and body["guard"]["title"] and "shell" in body["guard"]["summary"]
     assert sorted(p for p in paths(body) if p.startswith("hooks/")) == HOOK_FILES and f"skills/{name}/files/task-policy.json" in paths(body)
     roles = {f["path"]: f["role"] for f in body["files"]}
-    assert roles["hooks/hooks.json"] == roles["hooks/enforce-task-files.py"] == "hook" and roles[f"skills/{name}/files/task-policy.json"] == "data"
+    assert roles["hooks/hooks.json"] == roles["hooks/enforce-task-files.py"] == roles["hooks/record-approval.py"] == "hook" and roles[f"skills/{name}/files/task-policy.json"] == "data"
+    assert body["recorder"]["title"] and "signature" in body["recorder"]["summary"]  # the page is told about the second hook, and what it is not
     assert [c for c in body["checks"] if c["status"] == FAILED] == [], [c for c in body["checks"] if c["status"] == FAILED]
     proof = next(c for c in body["checks"] if c["name"].startswith("the guard accepts the files"))
     assert proof["status"] == "passed"  # on the allowed files of a REAL plan made by the app, not only on a fixture

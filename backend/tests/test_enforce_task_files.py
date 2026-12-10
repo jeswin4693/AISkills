@@ -617,4 +617,5 @@ def test_the_script_is_plain_ascii_and_imports_only_the_standard_library_it_need
     assert all(b < 128 for b in data)
     tree = ast.parse(data.decode("ascii"))
     imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
-    assert imported <= {"json", "os", "re", "stat", "sys"}, imported
+    # `hashlib` since revision 2 (slice BN): the guard fingerprints a phase file to see that it is still the one the person approved. It reaches no network and starts no program.
+    assert imported <= {"hashlib", "json", "os", "re", "stat", "sys"}, imported

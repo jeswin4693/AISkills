@@ -50,21 +50,57 @@ def test_without_a_task_or_with_two_it_is_refused_and_not_recognised():
 
 
 def test_the_other_entries_do_not_need_an_option_and_are_unchanged():
-    assert all(not o.required for e in CATALOGUE.values() if e is not ENTRY for o in e.options)
+    assert all(not o.required for e in CATALOGUE.values() if not e.task_only for o in e.options)
     assert render_args(get_entry("block-force-push")) == ["-I", get_entry("block-force-push").command_path]
     assert [e.id for e in CATALOGUE.values() if not e.task_only] == ["block-secret-files", "block-force-push", "log-tool-calls"]
-    assert [e.id for e in CATALOGUE.values() if e.task_only] == ["enforce-task-files"]
+    assert [e.id for e in CATALOGUE.values() if e.task_only] == ["enforce-task-files", "record-approval"]
 
 
 def test_a_hooks_file_that_runs_it_is_recognised_as_the_catalogues_guard():
     assert entry_for_args(["-I", ENTRY.command_path, "--task", TASK]) is ENTRY
 
 
-def test_the_plugin_composer_cannot_be_given_it_because_a_guard_without_its_policy_would_stop_every_file_change(tmp_path):
+@pytest.mark.parametrize("hook", ["enforce-task-files", "record-approval"])
+def test_the_plugin_composer_cannot_be_given_a_task_hook_because_without_its_policy_it_would_stop_every_file_change_or_record_nothing(tmp_path, hook):
     from test_plugin_hooks_validate import composed  # the way the composer's own tests build a plugin
 
     with pytest.raises(PluginError, match="task suite"):
-        composed(tmp_path, [ComponentRef("hook", "enforce-task-files", options={"task": [TASK]})])
+        composed(tmp_path, [ComponentRef("hook", hook, options={"task": [TASK]})])
+
+
+# ---- slice BN: the guard is revision 2 (it reads the person's approvals) and a second hook records them --------------------
+
+RECORDER = get_entry("record-approval")
+FIRST_GUARD = "735b1779aa28dbe4f8b50adb1458fe190633fd12d198a333fc126d4a5d59ae3d"  # the guard of slice AQ: it reads a format 1 policy and knows no approvals
+
+
+def test_the_guard_is_a_new_revision_and_the_first_one_is_still_described_because_it_is_safe_and_only_older():
+    assert ENTRY.revision == 2 and ENTRY.earlier == frozenset({FIRST_GUARD}) and ENTRY.sha256 != FIRST_GUARD
+    assert ENTRY.powers == frozenset()  # it reads the markers and the files they name and never writes anything
+
+
+def test_the_recorder_observes_the_prompt_the_person_sends_and_never_blocks():
+    assert (RECORDER.event, RECORDER.matcher, RECORDER.effect, RECORDER.timeout) == ("UserPromptSubmit", "", "observes", 10)
+    assert RECORDER.on_failure is None  # a hook that cannot run must not stop the person from typing: the guard is what fails closed
+    assert RECORDER.script == "record_approval.py" and RECORDER.revision == 1 and RECORDER.earlier == frozenset()
+    assert RECORDER.shipped_path == "hooks/record-approval.py" and RECORDER.command_path == "${CLAUDE_PLUGIN_ROOT}/hooks/record-approval.py"
+    assert RECORDER.powers == frozenset({"write_files"})  # the one thing it does: write the marker file, and the test of the entries proves it writes nothing else
+    assert RECORDER.task_only and RECORDER.needs == ENTRY.needs
+
+
+def test_the_recorders_script_is_pinned_by_a_hash_that_is_a_constant_and_is_not_the_guards():
+    assert script_hash((SCRIPTS / RECORDER.script).read_bytes()) == RECORDER.sha256 == script_hash(script_bytes(RECORDER)) != ENTRY.sha256
+
+
+def test_the_recorder_takes_the_same_one_required_task_and_is_written_without_a_matcher():
+    assert [(o.key, o.flag, o.max_items, o.required) for o in RECORDER.options] == [("task", "--task", 1, True)]
+    group = hook_group(RECORDER, {"task": [TASK]})
+    assert group == {"hooks": [{"type": "command", "command": "python", "args": ["-I", RECORDER.command_path, "--task", TASK], "timeout": 10}]}  # every prompt; no onFailure
+    assert parse_args(RECORDER, ["-I", RECORDER.command_path, "--task", TASK]) == {"task": [TASK]}
+    assert parse_args(RECORDER, ["-I", RECORDER.command_path]) is None
+    assert entry_for_args(["-I", RECORDER.command_path, "--task", TASK]) is RECORDER
+    with pytest.raises(CatalogueError, match="not allowed"):
+        render_args(RECORDER, {"task": ["task-AB12CD34"]})
 
 
 def test_the_catalogue_page_does_not_list_it_and_the_plugin_routes_refuse_it(tmp_path):
@@ -72,6 +108,7 @@ def test_the_catalogue_page_does_not_list_it_and_the_plugin_routes_refuse_it(tmp
 
     client, _ = client_for(tmp_path)
     assert [h["id"] for h in client.get("/api/hooks").json()] == ["block-secret-files", "block-force-push", "log-tool-calls"]
-    body = {"name": "my-plugin", "description": "x", "author": "me", "components": [{"kind": "hook", "name": "enforce-task-files", "options": {"task": [TASK]}}]}
-    refused = client.post("/api/plugins/preview", json=body)
-    assert refused.status_code == 400 and "task suite" in refused.text
+    for hook in ("enforce-task-files", "record-approval"):
+        body = {"name": "my-plugin", "description": "x", "author": "me", "components": [{"kind": "hook", "name": hook, "options": {"task": [TASK]}}]}
+        refused = client.post("/api/plugins/preview", json=body)
+        assert refused.status_code == 400 and "task suite" in refused.text

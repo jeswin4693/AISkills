@@ -82,5 +82,5 @@ The new file is **data**, like `rules.md` and the hook's policy: it holds the re
 
 ## Not built, and what comes next
 
-- **The approval marker (slice BN).** Slice AQ wrote that a hook cannot read the person's reply. This slice's first probe showed that is **not true** for this Claude Code version: a `UserPromptSubmit` hook receives the text the person typed, and the model cannot raise that event. A marker the person creates by typing a phrase is therefore a real record. Its design is its own document.
+- **The approval marker (slice BN).** Slice AQ wrote that a hook cannot read the person's reply. This slice's first probe showed that is **not true** for this Claude Code version: a `UserPromptSubmit` hook receives the text the person typed. **Built since as slice BN ([approval-marker.md](approval-marker.md)), with a correction to this paragraph's first reading:** the event also fires for prompts Claude Code injects itself (a finished background command arrives as a `<task-notification>` text) and does not say where a prompt came from, so a marker the person creates by typing a phrase is a record, not a signature: a shell command or a prompt sent to the model by itself can still forge it.
 - Bash rules from the project's own test command, a different `deny` net per ecosystem, a way to merge the suggestion into an existing settings file: not built.

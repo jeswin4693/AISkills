@@ -378,7 +378,11 @@ def _hooks_in(files: Mapping[str, bytes]) -> dict[str, dict]:
 
 
 def _places_text(places: set[tuple[str, str]]) -> str:
-    return ", ".join(f"{event} for {matcher or 'every tool'}" for event, matcher in sorted(places))
+    """Where a hook runs, in words: a tool event for the tools it names (or every tool), and a prompt event for every prompt the person sends (it has no tool to name)."""
+    return ", ".join(
+        f"{event} for every prompt you send" if event == "UserPromptSubmit" else f"{event} for {matcher or 'every tool'}"
+        for event, matcher in sorted(places)
+    )
 
 
 def _options_text(options: Mapping[str, Sequence[str]]) -> str:

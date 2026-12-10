@@ -190,7 +190,7 @@ def plans_router() -> APIRouter:
             raise BadRequest("The suite did not pass its checks, so it is not saved: " + failed)
         library = user_library(request).for_kind("plugin")
         report = import_source(SkillSource(suite.files, [], "saved", suite.name, suite.name), library, note=SAVED_NOTE)
-        return JSONResponse({**import_view(report), "suite": suite.name, "hooks": suite.hooks}, status_code=422 if report.refused else 200)
+        return JSONResponse({**import_view(report), "suite": suite.name, "hooks": suite.hooks, "approvals": suite.approvals}, status_code=422 if report.refused else 200)
 
     @r.post("/plans/{pid}/trace")
     async def trace(pid: str, body: TraceBody, request: Request) -> dict:

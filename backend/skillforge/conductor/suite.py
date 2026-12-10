@@ -59,6 +59,11 @@ class Suite:
     hooks: bool = False  # whether it carries the enforcement hook (the person asked for it)
     suggestion: permissions.Suggestion | None = None  # the permission suggestion (slice BM) the data file holds: the page also needs which files the net left out
 
+    @property
+    def approvals(self) -> bool:
+        """Whether it also carries the recorder of the person's approvals (slice BN): only with the hook, and only when a phase asks for a person's approval (tiers 2 and 3)."""
+        return self.hooks and enforce.needs_recorder(self.phases)
+
 
 # ---- small helpers -------------------------------------------------------------------------------------------------------------
 
@@ -133,9 +138,23 @@ def _numbered(items: Sequence[str]) -> list[str]:
 
 
 GUARD_COVERS = "the file tools (Write, Edit, NotebookEdit) from changing a file that is not under \"Allowed files\" in `rules.md`, and from writing a phase file before the earlier ones exist"
+GUARD_WAITS = ", and from going past a phase the person must approve until the person's approval of it is recorded"  # slice BN: said only when the suite carries the recorder
 
 
-def _phase_skill(name: str, index: int, total: int, phase: Phase, hooks: bool = False) -> str:
+def _approval_lines(name: str, phase: Phase, file: str) -> list[str]:
+    """What a phase the person approves says when the suite carries the recorder: the exact words, what the hook answers, and what voids the approval. Fixed text: the name and the phase's id only."""
+    words = f"approve {name} {phase.id}"
+    lines = [
+        f"To approve, the person types exactly `{words}` and nothing else in that message. The hook then records it and prints a line starting `record-approval:` that you can see. "
+        "Until that line says the approval was recorded, the guard refuses the next phase's file (and, when the code comes next, changes to the allowed files), so tell the person the words and wait.",
+        "Never type the words for the person, and never write in the `approvals` folder yourself.",
+    ]
+    if file:
+        lines.append(f"If you change `{file}` after it was approved, the approval no longer counts and the person must type the words again.")
+    return lines
+
+
+def _phase_skill(name: str, index: int, total: int, phase: Phase, hooks: bool = False, approvals: bool = False) -> str:
     guide = GUIDES[phase.id]
     folder = f".skillforge/tasks/{name}"
     description = (
@@ -147,8 +166,9 @@ def _phase_skill(name: str, index: int, total: int, phase: Phase, hooks: bool = 
         f"# {phase.title}: phase {index} of {total}",
         "",
         (
-            "This is guidance with one guard: the hook in this suite stops the file tools from changing a file that is not allowed, and from writing a phase file out of order. "
-            "It does not see shell commands or any other tool, so keep the rules yourself."
+            "This is guidance with one guard: the hook in this suite stops the file tools from changing a file that is not allowed, and from writing a phase file out of order"
+            + (", or before the person's approval of an earlier phase is recorded. " if approvals else ". ")
+            + "It does not see shell commands or any other tool, so keep the rules yourself."
             if hooks
             else "This is guidance, not enforcement: nothing stops you from ignoring it, so follow it."
         ),
@@ -171,13 +191,15 @@ def _phase_skill(name: str, index: int, total: int, phase: Phase, hooks: bool = 
     lines += ["## When you finish", ""]
     if phase.approval:
         lines.append("Stop here and wait for the person to approve what you wrote. Do not start the next phase before they have.")
+        if approvals:
+            lines += _approval_lines(name, phase, guide.file)
     else:
         lines.append("Go on to the next phase.")
     lines.append(f"Stop and ask the person first if a stop trigger listed in the skill `{name}` applies.")
     return "\n".join(lines) + "\n"
 
 
-def _entry_skill(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase, str]], hooks: bool = False) -> str:
+def _entry_skill(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase, str]], hooks: bool = False, approvals: bool = False) -> str:
     tier_name = process.TIER_NAMES[tier]
     folder = f".skillforge/tasks/{name}"
     description = f"Starts the approved plan {name} (tier {tier}, {tier_name}): sets up its task folder and lists its phase skills in order. Run it only when asked to carry out this plan."
@@ -194,8 +216,15 @@ def _entry_skill(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[
         f"# Task plan {name}: tier {tier}, {tier_name}",
         "",
         (
-            f"This suite was made from a plan a person approved (fingerprint `{fingerprint[:12]}`). It is guidance for you, with one guard: the hook in this suite stops {GUARD_COVERS}. "
-            "It does not see shell commands or any other tool, and no other rule is enforced, so keep the rules yourself. "
+            f"This suite was made from a plan a person approved (fingerprint `{fingerprint[:12]}`). It is guidance for you, with one guard: the hook in this suite stops "
+            f"{GUARD_COVERS}{GUARD_WAITS if approvals else ''}. "
+            + (
+                f"A second hook, `record-approval`, records the approval when the person approves a phase marked yes in the table below by typing exactly `approve {name} <phase>`: "
+                "each phase's skill gives the exact words. You cannot approve for the person. "
+                if approvals
+                else ""
+            )
+            + "It does not see shell commands or any other tool, and no other rule is enforced, so keep the rules yourself. "
             "If the hook blocks a change, do not look for another way to make it: ask the person."
             if hooks
             else f"This suite was made from a plan a person approved (fingerprint `{fingerprint[:12]}`). It is guidance for you: nothing in this suite enforces a rule, so keep them yourself."
@@ -267,6 +296,23 @@ def _readme_hook(name: str) -> list[str]:
     ]
 
 
+def _readme_approvals(name: str) -> list[str]:
+    return [
+        "## Approvals",
+        "",
+        "- **What it does:** a second hook, `record-approval`, looks at each prompt you send while the plugin is loaded and acts only when the whole prompt is exactly "
+        "`approve <task> <phase>` for a phase the plan asks you to approve (the entry skill's table lists them, and each phase's skill gives the exact words). It then writes "
+        f"`.skillforge/tasks/{name}/approvals/<phase>.json`: the phase, the SHA-256 of the file you approved, and the time. The guard refuses the next phase's file, and changes to the allowed files "
+        "when the code comes next, until that record exists. If the approved file changes afterwards, the record no longer counts and you type the words again.",
+        "- **What it keeps:** nothing else. It does not store, send or log your prompts, and it answers every other prompt with nothing. It never blocks a prompt.",
+        "- **What it is not:** not a signature, and not proof that you read the file: it records that a prompt with exactly those words reached it. A command Claude runs in the shell can write the same "
+        "file (the guard does not see shell commands), and a phase that writes no file (the code itself) is approved as a phase: changes after that approval are not tied to it.",
+        "- **What it costs you:** it runs on your machine with your permissions, started with `python` like the guard, on every prompt you send while the plugin is loaded, in every project. "
+        "If it cannot run, nothing is recorded, so the guard keeps waiting for your approval and the work stays stopped; it never blocks what you type.",
+        "",
+    ]
+
+
 def _readme_permissions(name: str) -> list[str]:
     return [
         "## Permission suggestions",
@@ -280,14 +326,16 @@ def _readme_permissions(name: str) -> list[str]:
     ]
 
 
-def _readme(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase, str]], hooks: bool = False) -> str:
+def _readme(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase, str]], hooks: bool = False, approvals: bool = False) -> str:
     return "\n".join([
         f"# {name}",
         "",
         f"Phase skills for a Task Plan a person approved: tier {tier}, {process.TIER_NAMES[tier]}. Approval fingerprint `{fingerprint}`.",
         "",
         (
-            "**This suite is guidance for an agent, with one hook that guards file changes.** Everything else in it is a rule to keep, not a lock. "
+            "**This suite is guidance for an agent, with "
+            + ("two hooks: one guards file changes and one records your approvals." if approvals else "one hook that guards file changes.")
+            + "** Everything else in it is a rule to keep, not a lock. "
             "The fingerprint names the approved record in the app that made this; it is not a signature."
             if hooks
             else "**This suite is guidance for an agent. Nothing in it enforces anything**: a rule here is a rule to keep, not a lock. The fingerprint names the approved record in the app that made this; it is not a signature."
@@ -311,10 +359,11 @@ def _readme(name: str, tier: int, fingerprint: str, skills: Sequence[tuple[Phase
         "",
         *_readme_permissions(name),
         *(_readme_hook(name) if hooks else []),
+        *(_readme_approvals(name) if approvals else []),
     ])
 
 
-def _rules_file(name: str, plan: TaskPlan, listed: Sequence[str], left_out: int, hooks: bool = False) -> str:
+def _rules_file(name: str, plan: TaskPlan, listed: Sequence[str], left_out: int, hooks: bool = False, approvals: bool = False) -> str:
     lines = [
         f"# Rules and allowed files for {name}",
         "",
@@ -332,7 +381,9 @@ def _rules_file(name: str, plan: TaskPlan, listed: Sequence[str], left_out: int,
     lines += [
         "", "## Rules", "",
         (
-            "The hook in this suite enforces only the allowed files above (for the file tools) and the order of the phase files. None of the rules below is enforced by it: a person must review each one."
+            "The hook in this suite enforces only the allowed files above (for the file tools)"
+            + (", the order of the phase files and the person's recorded approval of the phases they approve" if approvals else " and the order of the phase files")
+            + ". None of the rules below is enforced by it: a person must review each one."
             if hooks
             else "None of these is enforced yet: a person must review each one (hooks that enforce them come in a later step)."
         ),
@@ -365,6 +416,11 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
     if missing:
         raise SuiteError(f"There is no guidance for the phase {missing[0]}, so no suite can be made for this tier.")
     skills = [(p, f"{name}-{p.id}") for p in phases]
+    phase_rows = [
+        {"id": p.id, "title": p.title, "skill": skill, "reads": p.reads, "writes": p.writes, "gate": p.gate, "approval": p.approval, "file": GUIDES[p.id].file}
+        for p, skill in skills
+    ]
+    approvals = hooks and enforce.needs_recorder(phase_rows)  # slice BN: a task with phases to approve (tiers 2 and 3) also gets the recorder of the person's approvals
     listed, left_out = allowed_files(plan)
     if hooks and len(listed) > enforce.max_files():
         raise SuiteError(
@@ -374,9 +430,9 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
     suggestion = permissions.suggest(listed, permissions.sensitive_names(plan, listed))  # from the SAME list as rules.md and the hook's policy
     top = f"skills/{name}"
     files: dict[str, bytes] = {
-        f"{top}/SKILL.md": _entry_skill(name, tier, fingerprint, skills, hooks).encode("utf-8"),  # type: ignore[arg-type]
+        f"{top}/SKILL.md": _entry_skill(name, tier, fingerprint, skills, hooks, approvals).encode("utf-8"),  # type: ignore[arg-type]
         f"{top}/files/{PLAN_FILE}": markdown.encode("utf-8"),
-        f"{top}/files/rules.md": _rules_file(name, plan, listed, left_out, hooks).encode("utf-8"),
+        f"{top}/files/rules.md": _rules_file(name, plan, listed, left_out, hooks, approvals).encode("utf-8"),
         f"{top}/files/token-plan.json": _json(plan.token_plan.model_dump()).encode("utf-8"),
         permissions.path_of(name): suggestion.text().encode("utf-8"),
         f"{top}/scripts/token_plan.py": normalise_newlines((Path(__file__).parent / "suite_assets" / "token_plan.py").read_bytes()),
@@ -384,24 +440,20 @@ def build_suite(plan: TaskPlan, markdown: str, approval: Mapping[str, Any], *, h
     if process.trace_mode(tier):  # slice AR (step C4): a task with a requirements phase has a chain of references to check; slice BK: a task with only a test phase has its results to check
         files[f"{top}/scripts/trace_chain.py"] = normalise_newlines((Path(__file__).parent / "suite_assets" / "trace_chain.py").read_bytes())
     for index, (phase, skill) in enumerate(skills, 1):
-        files[f"skills/{skill}/SKILL.md"] = _phase_skill(name, index, len(skills), phase, hooks).encode("utf-8")
+        files[f"skills/{skill}/SKILL.md"] = _phase_skill(name, index, len(skills), phase, hooks, approvals).encode("utf-8")
     description = f"Phase skills for the approved task plan {name} (tier {tier}, {process.TIER_NAMES[tier]})."
     files[".claude-plugin/plugin.json"] = _json({"name": name, "version": "0.1.0", "description": description, "author": {"name": "me"}}).encode("utf-8")
     files[".claude-plugin/marketplace.json"] = _json({
         "name": f"{name}-local", "description": description, "owner": {"name": "me"}, "plugins": [{"name": name, "source": "./", "description": description}],
     }).encode("utf-8")
-    files["README.md"] = _readme(name, tier, fingerprint, skills, hooks).encode("utf-8")  # type: ignore[arg-type]
-    phase_rows = [
-        {"id": p.id, "title": p.title, "skill": skill, "reads": p.reads, "writes": p.writes, "gate": p.gate, "approval": p.approval, "file": GUIDES[p.id].file}
-        for p, skill in skills
-    ]
+    files["README.md"] = _readme(name, tier, fingerprint, skills, hooks, approvals).encode("utf-8")  # type: ignore[arg-type]
     if hooks:
-        files.update(enforce.guard_files(name, listed, [row["file"] for row in phase_rows if row["file"]]))
+        files.update(enforce.guard_files(name, listed, phase_rows))
     files[f"{top}/files/suite.json"] = _json({
         "format": FORMAT, "name": name,
         "approval": {"approved_at": str(approval.get("approved_at", "")), "fingerprint": fingerprint, "tier": tier},
         "tier_name": process.TIER_NAMES[tier], "phases": phase_rows,
-        "enforcement": {"hooks": [enforce.ENTRY.id] if hooks else []},
+        "enforcement": {"hooks": [enforce.ENTRY.id, *([enforce.RECORDER.id] if approvals else [])] if hooks else []},
         "files": {path: hashlib.sha256(data).hexdigest() for path, data in sorted(files.items())},  # every other file: so a later step can tell this suite from the one it was made from
     }).encode("utf-8")
     return Suite(name=name, files=dict(sorted(files.items())), phases=phase_rows, left_out=left_out, hooks=hooks, suggestion=suggestion)
@@ -434,7 +486,7 @@ def check_suite(suite: Suite) -> list[CheckResult]:
     results.append(CheckResult(PATH_CHECK, FAILED, "found in: " + ", ".join(leaked)) if leaked else CheckResult(PATH_CHECK, PASSED))
     results.append(permissions.prove(suite.files, suite.name))
     if suite.hooks:
-        results.append(enforce.prove(suite.files, suite.name, [row["file"] for row in suite.phases if row["file"]]))  # the phase files come from the suite's own phase table
+        results.append(enforce.prove(suite.files, suite.name, suite.phases))  # the phases come from the suite's own phase table, never from the policy
     results.append(CheckResult(
         SCRIPT_NOT_RUN, NOT_RUN, "it is read and checked, but not run here: it only reads token-plan.json and prints. Running generated scripts is the sandbox's job, in a later step.",
     ))
@@ -449,7 +501,8 @@ def check_suite(suite: Suite) -> list[CheckResult]:
         results.append(CheckResult(
             enforce.GUARD_NOT_RUN, NOT_RUN,
             "the check above runs the guard's own code on the policy, not Claude Code's hook machinery. Try it yourself in a scratch project: load the suite with `claude --plugin-dir`, "
-            "create the task folder, and ask Claude to change a file that is not on the list (docs/enforcement.md says what was tried by hand and what was not).",
+            "create the task folder, and ask Claude to change a file that is not on the list (docs/enforcement.md says what was tried by hand and what was not)."
+            + (" To see the recorder work, type `approve <task> <phase>` for a phase you approve and look for the marker file (docs/approval-marker.md)." if suite.approvals else ""),
         ))
     return results
 
@@ -486,6 +539,8 @@ def describe(suite: Suite, checks: Sequence[CheckResult]) -> dict[str, Any]:
     return {
         "name": suite.name, "files": rows, "phases": suite.phases, "left_out": suite.left_out,
         "hooks": suite.hooks, "guard": {"title": enforce.ENTRY.title, "summary": enforce.ENTRY.summary} if suite.hooks else None,
+        "recorder": {"title": enforce.RECORDER.title, "summary": enforce.RECORDER.summary} if suite.approvals else None,
+        "approval_words": {row["id"]: enforce.phrase(suite.name, row["id"]) for row in suite.phases if row["approval"]} if suite.approvals else {},
         "skills_tokens": sum(r["tokens"] for r in rows if r["role"] == "skill"),
         "checks": [{"name": c.name, "status": c.status, "detail": c.detail} for c in checks],
         "permissions": _permissions_view(suite),

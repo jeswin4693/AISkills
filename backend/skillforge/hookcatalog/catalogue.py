@@ -164,6 +164,8 @@ CATALOGUE: dict[str, HookEntry] = {
             summary=(
                 "While an approved task plan is being carried out in a project (its folder .skillforge/tasks/<task>/ exists), stops Claude's file tools (Write, Edit, "
                 "NotebookEdit) from changing a file that is not on the plan's allowed list, and from writing a phase's file before the files of the earlier phases exist. "
+                "In a suite for a plan with phases the person must approve (the suite then also carries 'Record the person's approval'), it also waits for the person's recorded approval before the next "
+                "phase's file and before the plan's own files may be changed, an approved file that changed afterwards no longer counts as approved, and the file tools may not write the approval records themselves. "
                 "It judges the file's real path against a list the plugin carries. It does not see shell commands (`sed -i`, `echo > f`, `rm`), other tools or a program Claude starts."
             ),
             event="PreToolUse",
@@ -172,7 +174,35 @@ CATALOGUE: dict[str, HookEntry] = {
             sees="the name of the tool and the path of the file it is about to change",
             timeout=10,
             script="enforce_task_files.py",
-            sha256="735b1779aa28dbe4f8b50adb1458fe190633fd12d198a333fc126d4a5d59ae3d",
+            sha256="2e613ba538d70183147ff317823c2b5f3a069f80f3594d9d7965e2fb2de6860d",
+            revision=2,  # revision 1 (slice AQ) reads a format 1 policy and knows no approvals; it is safe and only older, so a suite made before slice BN is still described
+            earlier=frozenset({"735b1779aa28dbe4f8b50adb1458fe190633fd12d198a333fc126d4a5d59ae3d"}),
+            options=(
+                Option(
+                    key="task", label="The task", flag="--task", pattern=_TASK_PATTERN, max_items=1, max_length=13, required=True,
+                    help="The name of the task suite (task- and 8 lower-case hexadecimal characters). The suite writes it; nobody types it.",
+                ),
+            ),
+            task_only=True,
+            needs="skills/{task}/files/task-policy.json",
+        ),
+        HookEntry(
+            id="record-approval",
+            title="Record the person's approval of a phase",
+            summary=(
+                "While an approved task plan is being carried out in a project (its folder .skillforge/tasks/<task>/ exists), notices when the person types exactly `approve <task> <phase>` "
+                "and writes a small marker file saying which file they approved (its SHA-256) and when, so the guard can wait for it. It looks at every prompt the person sends and does nothing "
+                "unless the prompt holds this task's approval words (a slip in typing them gets one fixed line, and nothing is recorded); only then does it read the plan's policy, the earlier markers and "
+                "the file being approved, to fingerprint it. It never blocks anything. It is not a signature: a program Claude starts could write the same file."
+            ),
+            event="UserPromptSubmit",
+            matcher="",
+            effect="observes",
+            sees="the text of the prompt the person just sent",
+            timeout=10,
+            script="record_approval.py",
+            sha256="795f76f9699d2c517f4cfe7e191c0291908c64cd8f5c5098fdff5bc8897d13c9",
+            powers=frozenset({"write_files"}),
             options=(
                 Option(
                     key="task", label="The task", flag="--task", pattern=_TASK_PATTERN, max_items=1, max_length=13, required=True,

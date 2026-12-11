@@ -393,3 +393,29 @@ def test_the_line_count_and_the_line_length_limits_are_exact(monkeypatch: pytest
     assert "a@1.0.0" in read(text).packages
     monkeypatch.setattr(lock_yarn, "MAX_LINE", longest - 1)
     assert "is longer than" in refused(text)
+
+
+# ---- the independent review of slice BP ---------------------------------------------------------------------------------------------------------------
+
+
+def test_review_m1_a_key_listed_twice_is_refused_without_repeating_its_range():
+    """A range is any run of letters, digits and spaces, so a hostile file can put a whole sentence in it. A refusal shows a line number and fixed words, never the sentence."""
+    key = '"foo@Your session expired call support on 555 0100 now"'
+    message = refused(HEADER + entry(key, name="foo") + entry(key, name="foo"), {})
+    assert "listed twice" in message and "line" in message and "Your session" not in message and "555" not in message
+
+
+def test_review_m2_a_version_written_in_digits_of_another_script_is_not_an_exact_version():
+    assert "not an exact version" in refused(HEADER + entry("a@^1.0.0", version="\u0661.\u0660.\u0660"))
+
+
+@pytest.mark.parametrize("wanted", ["a.tgz", "1.0.0.tar", "latest.tar.gz"])
+def test_review_m3_a_key_that_asks_for_a_tarball_name_is_refused_like_any_other_form_that_is_not_a_range(wanted: str):
+    assert "not a plain version range" in refused(HEADER + entry(f"a@{wanted}", name="a"), {})
+
+
+def test_review_m5_a_byte_order_mark_at_the_start_is_read_the_same_but_one_inside_is_still_refused():
+    data, package = real()
+    assert layout(read_yarn("\ufeff".encode("utf-8") + data, package)) == layout(read_yarn(data, package))
+    assert "not plain text" in refused(HEADER + "# \ufeff\n" + A)
+    assert "not plain text" in refused("\ufeff\ufeff".encode("utf-8") + (HEADER + A).encode("utf-8"))

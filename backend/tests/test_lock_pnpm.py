@@ -462,3 +462,47 @@ def test_the_projects_optional_dependencies_are_read_as_optional():
 def test_a_section_of_package_json_that_is_not_a_mapping_counts_as_empty_here():
     """Not a rule worth having for its own sake: `deps.read_node` refuses such a package.json before any lockfile is read. It is what this reader does when called on its own."""
     assert "a@1.0.0" in read(MINI, {"dependencies": {"a": "^1.0.0"}, "devDependencies": ["x"]}).packages
+
+
+# ---- the independent review of slice BP ---------------------------------------------------------------------------------------------------------------
+
+
+def seconds(call) -> float:
+    import time
+
+    started = time.perf_counter()
+    call()
+    return time.perf_counter() - started
+
+
+def test_review_i1_a_snapshot_key_with_many_peer_groups_and_a_bad_end_is_refused_at_once():
+    """The suffix of a key is a list of `(...)` groups, and the old pattern could cut `(a)(a)(a)...` into groups in 2^n ways: 26 groups took about 7 seconds and 60 never finished, with the whole
+    server held (Python's `re` has no time limit). The pattern is now one group and a plain loop checks the brackets. The margin is large on purpose: the old code needs seconds, this needs milliseconds."""
+    hostile = "foo@1.0.0" + "(a)" * 26 + "!"
+    as_key = edit("  a@1.0.0: {}\n", f"  a@1.0.0: {{}}\n\n  '{hostile}': {{}}\n")
+    as_dependency = edit("  a@1.0.0: {}\n", f"  a@1.0.0:\n    dependencies:\n      b: 1.0.0{'(a)' * 26}!\n")
+    for text, words in ((as_key, "not a registry package"), (as_dependency, "not a registry version")):
+        elapsed = seconds(lambda text=text, words=words: pytest.raises(ConvertError, read, text))
+        assert elapsed < 1.0, elapsed
+        assert words in refused(text)
+
+
+@pytest.mark.parametrize("suffix", ["(react@18.2.0)", "(react@18.2.0)(react-dom@18.2.0)", "(react-dom@18.2.0(react@18.2.0))", "(a@1(b@2(c@3)))(d@4)"])
+def test_the_peer_suffixes_pnpm_writes_are_still_read(suffix: str):
+    text = edit("  a@1.0.0: {}\n", f"  a@1.0.0: {{}}\n\n  'b@1.0.0{suffix}': {{}}\n")
+    text = text.replace("    resolution: {integrity: " + SHA512 + "}\n", "    resolution: {integrity: " + SHA512 + "}\n\n  b@1.0.0:\n    resolution: {integrity: " + SHA512 + "}\n", 1)
+    assert f"b@1.0.0{suffix}" in read(text).packages
+
+
+@pytest.mark.parametrize("suffix", ["(a)b(c)", "((a)", "(a))", "(a))(b", "()", "(a)(", ")(a)", "(a)x", "x(a)", "(a)))((((a))"])  # the last closes more than it opened before it opens again, and ends level
+def test_a_peer_suffix_whose_brackets_do_not_pair_up_is_refused(suffix: str):
+    text = edit("  a@1.0.0: {}\n", f"  a@1.0.0: {{}}\n\n  'b@1.0.0{suffix}': {{}}\n")
+    message = refused(text)
+    assert "not a registry package" in message or "not an exact version" in message  # a letter glued to the version is a version problem; brackets that do not pair up are a key problem
+
+
+def test_review_m5_a_byte_order_mark_at_the_start_is_read_the_same_but_one_inside_is_still_refused():
+    data, package = real()
+    assert layout(read_pnpm("\ufeff".encode("utf-8") + data, package)) == layout(read_pnpm(data, package))
+    assert "not plain text" in refused(MINI + "# \ufeff\n")
+    assert "not plain text" in refused("\ufeff\ufeff".encode("utf-8") + MINI.encode("utf-8"))

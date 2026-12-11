@@ -245,3 +245,23 @@ def test_a_yarn_lock_that_is_a_link_out_of_the_project_is_refused_as_a_link(tmp_
     folder_link(root / "yarn.lock", outside)
     message = refusal(read_node, root, "")
     assert "link" in message.lower() and "yarn.lock" in message
+
+
+# ---- the independent review of slice BP ---------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("kind", "name"), [("yarn1", "yarn.lock"), ("pnpm9", "pnpm-lock.yaml")])
+def test_review_i3_an_empty_lockfile_is_refused_in_words_not_with_a_crash(tmp_path: Path, kind: str, name: str):
+    """An empty file used to skip the conversion and then crash on the missing lockfile; the install then said 'unexpected error', which is false: this is a plain refusal."""
+    project(tmp_path, kind)
+    (tmp_path / name).write_bytes(b"")
+    message = refusal(read_node, tmp_path, "")
+    assert name in message and "not" in message
+
+
+def test_review_i2_a_lockfile_that_would_have_to_be_written_too_large_is_refused_in_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from skillforge.conductor import lock_convert
+
+    project(tmp_path, "yarn1")
+    monkeypatch.setattr(lock_convert, "MAX_BYTES", 2_000)
+    assert "more than 2,000 bytes" in refusal(read_node, tmp_path, "")

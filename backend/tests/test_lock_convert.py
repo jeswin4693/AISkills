@@ -278,3 +278,73 @@ def test_which_version_holds_the_top_does_not_depend_on_the_order_the_requests_w
     assert layout(graph(both, (edge("x", "x"),))) == layout(graph({**both, "x": pkg("x", needs=(edge("a", "a"), edge("b", "b")))}, (edge("x", "x"),)))
     optional = {"x": pkg("x", optional=(edge("b", "b"), edge("a", "a"))), **packages}
     assert layout(graph(optional, (edge("x", "x"),))) == layout(graph({**optional, "x": pkg("x", optional=(edge("a", "a"), edge("b", "b")))}, (edge("x", "x"),)))
+
+
+# ---- the independent review of slice BP --------------------------------------------------------------------------------------------------------------
+
+
+def test_the_size_of_what_is_written_is_bounded_not_only_the_number_of_places():
+    """Review finding I2: a package that conflicts with the top is copied under every package that asks for it, and each copy lists everything the package needs. 50 parents x 200 dependencies is 50 big
+    entries: the number of places is small and the written file is not. The size is judged BEFORE any entry is written, so the work is bounded too."""
+    needs = tuple(edge(f"d{i}", f"d{i}") for i in range(200))
+    packages = {"big2": pkg("big", "2.0.0"), "big1": pkg("big", "1.0.0", needs=needs)}
+    packages.update({f"d{i}": pkg(f"d{i}") for i in range(200)})
+    packages.update({f"p{j}": pkg(f"p{j}", needs=(edge("big", "big1"),)) for j in range(50)})
+    top = (edge("big", "big2"), *(edge(f"p{j}", f"p{j}") for j in range(50)))
+    assert len(layout(graph(packages, top), max_bytes=10_000_000)) == 1 + 200 + 50 + 50  # the same graph is fine when the file may be that big
+    with pytest.raises(ConvertError) as caught:
+        layout(graph(packages, top), max_bytes=100_000)
+    assert "more than 100,000 bytes" in str(caught.value)
+
+
+def test_the_size_bound_also_counts_what_a_package_asks_for_as_optional():
+    """Round three of the breaks: a package whose whole weight is optional dependencies is as heavy in every copy as one that asks for the same things as required ones."""
+    optional_needs = tuple(edge(f"d{i}", f"d{i}") for i in range(200))
+    packages = {"big2": pkg("big", "2.0.0"), "big1": pkg("big", "1.0.0", optional=optional_needs)}
+    packages.update({f"d{i}": pkg(f"d{i}") for i in range(200)})
+    packages.update({f"p{j}": pkg(f"p{j}", needs=(edge("big", "big1"),)) for j in range(50)})
+    top = (edge("big", "big2"), *(edge(f"p{j}", f"p{j}") for j in range(50)))
+    assert len(layout(graph(packages, top), max_bytes=10_000_000)) == 1 + 200 + 50 + 50
+    with pytest.raises(ConvertError) as caught:
+        layout(graph(packages, top), max_bytes=100_000)
+    assert "more than 100,000 bytes" in str(caught.value)
+
+
+def test_the_default_bound_on_the_written_size_is_the_one_of_an_npm_lockfile(monkeypatch: pytest.MonkeyPatch):
+    from skillforge.conductor import deps, lock_convert
+
+    assert lock_convert.MAX_BYTES == deps.LOCK_MAX  # an npm lockfile cannot be larger than this, so a converted one may not be either
+    monkeypatch.setattr(lock_convert, "MAX_BYTES", 100)
+    with pytest.raises(ConvertError):
+        layout(graph({"a": pkg("a")}, (edge("a", "a"),)))
+
+
+@pytest.mark.parametrize("version", ["1.0.0", "10.20.30", "1.0.0-beta.1", "1.0.0+build.5", "1.0.0-rc.1+b"])
+def test_an_exact_version_is_written_with_ascii_digits(version: str):
+    from skillforge.conductor.lock_convert import EXACT_VERSION
+
+    assert EXACT_VERSION.match(version)
+
+
+@pytest.mark.parametrize("version", ["\u0661.\u0660.\u0660", "1.0.\u0660", "\uff11.0.0", "1.0", "1.0.0.0", "1.0.0\n", "^1.0.0", ""])
+def test_review_m2_a_version_with_digits_of_another_script_is_not_exact(version: str):
+    from skillforge.conductor.lock_convert import EXACT_VERSION
+
+    assert EXACT_VERSION.match(version) is None
+
+
+@pytest.mark.parametrize("spec", ["^1.2.3", "~1.2", "latest", "1.x || 2.x", ">=1.0.0 <2", "*", "next", "1.0.0-beta.1"])
+def test_a_plain_range_is_a_range_or_a_tag(spec: str):
+    from skillforge.conductor.lock_convert import ALIAS, PLAIN_RANGE
+
+    assert PLAIN_RANGE.match(spec) and ALIAS.match(f"npm:real-name@{spec}")
+
+
+@pytest.mark.parametrize("spec", ["a.tgz", "1.0.0.tar", "x.tar.gz", "pkg.TGZ", "1.0.0.Tar.Gz", "latest.tgz"])
+def test_review_m3_a_spec_that_npm_would_read_as_a_local_tarball_is_not_a_plain_range(spec: str):
+    """npm's own parser takes anything that ends in `.tgz`, `.tar` or `.tar.gz` for a FILE, not for a registry tag. Nothing hostile could be reached (no such file is in the install folder), but it is
+    not a registry request, and the rule says only registry requests are accepted."""
+    from skillforge.conductor.lock_convert import ALIAS, PLAIN_RANGE
+
+    assert PLAIN_RANGE.match(spec) is None and ALIAS.match(f"npm:real-name@{spec}") is None
+    assert PLAIN_RANGE.match("tgz") and PLAIN_RANGE.match("1.tar-x")  # a word that only contains those letters is still a tag

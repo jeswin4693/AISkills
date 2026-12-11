@@ -11,17 +11,23 @@ is never decoded (a backslash stays a backslash and fails the strict pattern of 
 pnpm's lockfile has no download address: a package is `name@version` plus an integrity hash, and the address is the registry's standard one. It is written that way, for the registry npm uses.
 It does carry `os`, `cpu` and `libc` for packages that are for one system, which are kept so npm skips the others.
 
-Refused, in words: any other lockfile version, a workspace (more than one importer), patched dependencies, a package whose resolution is anything but an integrity hash, a package that pnpm names by
+A project with workspaces (slice BR) has one importer per workspace package, written as `specifier: workspace:*` and `version: link:../b` for a sibling: the folders under `importers:` must be exactly
+the project's workspace packages, and a link must be the plain relative path of one of them, to a package of that name, with a specifier npm can be told as a plain version range.
+
+Refused, in words: any other lockfile version, importers that are not the project's workspace packages, patched dependencies, a package whose resolution is anything but an integrity hash, a package that pnpm names by
 an `id`, `name` or `version` of its own (a non-registry one), and a lockfile that is out of step with package.json.
 """
 
 from __future__ import annotations
 
+import posixpath
 import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .lock_convert import EXACT_VERSION, INTEGRITY, MAX_LINES, PACKAGE_NAME, ConvertError, Edge, Graph, Pkg
+from .lock_convert import EXACT_VERSION, INTEGRITY, MAX_LINES, PACKAGE_NAME, ConvertError, Edge, Graph, Importer, Member, Pkg, link_key
+from .semver import satisfies, workspace_range
 
 MAX_PACKAGES = 20_000
 MAX_LINE = 4_000  # characters of one line (a long peer-dependency suffix makes a long key; real lines stay under about 1,500)
@@ -281,8 +287,78 @@ def _platform(entry: dict[str, Any], field: str, owner: str) -> tuple[str, ...]:
     return tuple(value)
 
 
-def read_pnpm(data: bytes, package: dict[str, Any]) -> Graph:
-    """The packages `data` (a `pnpm-lock.yaml` of version 9.0) holds and what `package` (the project's parsed package.json) asks for. Raises `ConvertError` in words."""
+def _link_target(folder: str, version: str, by_path: Mapping[str, Member]) -> Member | None:
+    """The workspace package that `link:../b`, written by pnpm in the importer at `folder`, goes to; None when it is not exactly the path pnpm writes for one of them, which is the SHORTEST relative
+    path (a way round, a trailing slash, an absolute path and a folder that is no workspace package are all refused: only the one spelling is ever written)."""
+    relative = version[len("link:") :]
+    where = posixpath.normpath(posixpath.join(folder, relative))
+    found = by_path.get(where)
+    return found if found is not None and posixpath.relpath(where, folder) == relative else None
+
+
+def _written_for_npm(wanted: str, member: Member) -> str | None:
+    """What npm is told a request for a sibling asked for: `workspace:*` is the sibling's exact version, `workspace:^` and `workspace:~` the sign and the version, `workspace:<range>` the range (only when
+    the sibling is in it); a plain range is itself (pnpm links it when the sibling satisfies it, and npm links it only when the sibling does). None for anything else (an alias, a path, a tag)."""
+    if wanted.startswith("workspace:"):
+        return workspace_range(wanted, member.version)
+    return wanted if satisfies(member.version, wanted) else None
+
+
+def _requests(
+    entry: Any, package: Mapping[str, Any], folder: str, root: bool, pkgs: Mapping[str, Pkg], by_path: Mapping[str, Member]
+) -> tuple[list[Edge], list[Edge]]:
+    """What one importer of the file (the project's, or a workspace package's) says it asks for, held against what its own package.json asks for: (dependencies and devDependencies, optionalDependencies)."""
+    who = "the project" if root else "a workspace package"
+    if not isinstance(entry, dict):
+        raise ConvertError(f"'pnpm-lock.yaml' has an importer for {who} that is not a mapping.")
+    if "dependenciesMeta" in entry:
+        raise ConvertError(f"'pnpm-lock.yaml' has 'dependenciesMeta' for {who} (injected packages), which is not supported.")
+    required: list[Edge] = []
+    optional: list[Edge] = []
+    for field, target in (("dependencies", required), ("devDependencies", required), ("optionalDependencies", optional)):
+        locked = entry.get(field, {})
+        if not isinstance(locked, dict):
+            raise ConvertError(f"'pnpm-lock.yaml': {who}'s '{field}' are not a list of names.")
+        asked = package.get(field)
+        asked = asked if isinstance(asked, dict) else {}
+        if set(locked) != set(asked):
+            raise ConvertError(f"'pnpm-lock.yaml' is out of step with package.json (the '{field}' differ). Run pnpm install again to repair it.")
+        for name in sorted(locked):
+            item = locked[name]
+            if not isinstance(item, dict) or set(item) != {"specifier", "version"}:
+                raise ConvertError(f"'pnpm-lock.yaml' has an entry for '{_label(name)}' that is not a specifier and a version.")
+            wanted = asked[name]
+            if item["specifier"] != wanted:
+                raise ConvertError(f"'pnpm-lock.yaml' is out of step with package.json ('{_label(name)}' is asked for at a different version). Run pnpm install again to repair it.")
+            version = item["version"]
+            if by_path and isinstance(version, str) and version.startswith("link:"):  # a project with no workspace packages keeps its old refusal (a link is not a registry version)
+                sibling = _link_target(folder, version, by_path)
+                if sibling is None:
+                    raise ConvertError(
+                        f"'pnpm-lock.yaml' links '{_label(name)}' to a place that is not the plain relative folder of one of the project's workspace packages (a link to anywhere else cannot be installed)."
+                    )
+                if sibling.name != name:
+                    raise ConvertError(f"'pnpm-lock.yaml' links '{_label(name)}' to a workspace package under a name that is not its own.")
+                written = _written_for_npm(wanted, sibling) if isinstance(wanted, str) else None
+                if written is None:
+                    raise ConvertError(
+                        f"'{_label(name)}' is a workspace package here, but package.json's request for it cannot be written as a plain version range that the workspace package satisfies, "
+                        "so npm would not link it."
+                    )
+                target.append(Edge(name, link_key(sibling.path), written))
+                continue
+            if isinstance(wanted, str) and wanted.startswith("workspace:"):
+                raise ConvertError(f"package.json asks for '{_label(name)}' as a workspace package, but 'pnpm-lock.yaml' resolves it from the registry. Run pnpm install again to repair it.")
+            key, real, exact = _snapshot_key(name, version)
+            if key not in pkgs:
+                raise ConvertError(f"package.json asks for '{_label(name)}', which 'pnpm-lock.yaml' does not list. Run pnpm install again to repair it.")
+            target.append(Edge(name, key, wanted))
+    return required, optional
+
+
+def read_pnpm(data: bytes, package: Mapping[str, Any], members: Sequence[Member] = ()) -> Graph:
+    """The packages `data` (a `pnpm-lock.yaml` of version 9.0) holds, what `package` (the project's parsed package.json) asks for and what each of `members` (the project's workspace packages, slice BR)
+    asks for. Raises `ConvertError` in words."""
     document = _parse(_lines(data))
     version = document.get("lockfileVersion")
     if version != VERSION:
@@ -294,8 +370,15 @@ def read_pnpm(data: bytes, package: dict[str, Any]) -> Graph:
     importers = document.get("importers")
     if not isinstance(importers, dict) or "." not in importers:
         raise ConvertError("'pnpm-lock.yaml' has no importer for the project itself.")
-    if set(importers) != {"."}:
-        raise ConvertError("'pnpm-lock.yaml' describes a workspace (more than one project); that is not supported.")
+    by_path: dict[str, Member] = {}
+    for each in members:
+        if each.path in by_path or each.path == ".":
+            raise ConvertError("Two workspace packages are in one folder, or one is the project itself.")
+        by_path[each.path] = each
+    if set(importers) != {"."} | set(by_path):
+        raise ConvertError(
+            "'pnpm-lock.yaml' has projects that are not the workspace packages of this project (it must have one for each of them and no other). Run pnpm install again to repair it."
+        )
     packages_meta = document.get("packages", {})
     snapshots = document.get("snapshots", {})
     if not isinstance(packages_meta, dict) or not isinstance(snapshots, dict):
@@ -352,29 +435,9 @@ def read_pnpm(data: bytes, package: dict[str, Any]) -> Graph:
             meta.get("requiresBuild") == "true",
         )
 
-    importer = importers["."]
-    if not isinstance(importer, dict):
-        raise ConvertError("'pnpm-lock.yaml' has an importer for the project that is not a mapping.")
-    if "dependenciesMeta" in importer:
-        raise ConvertError("'pnpm-lock.yaml' has 'dependenciesMeta' for the project (injected packages), which is not supported.")
-    root: list[Edge] = []
-    root_optional: list[Edge] = []
-    for field, target in (("dependencies", root), ("devDependencies", root), ("optionalDependencies", root_optional)):
-        locked = importer.get(field, {})
-        if not isinstance(locked, dict):
-            raise ConvertError(f"'pnpm-lock.yaml': the project's '{field}' are not a list of names.")
-        asked = package.get(field)
-        asked = asked if isinstance(asked, dict) else {}
-        if set(locked) != set(asked):
-            raise ConvertError(f"'pnpm-lock.yaml' is out of step with package.json (the '{field}' differ). Run pnpm install again to repair it.")
-        for name in sorted(locked):
-            item = locked[name]
-            if not isinstance(item, dict) or set(item) != {"specifier", "version"}:
-                raise ConvertError(f"'pnpm-lock.yaml' has an entry for '{_label(name)}' that is not a specifier and a version.")
-            if item["specifier"] != asked[name]:
-                raise ConvertError(f"'pnpm-lock.yaml' is out of step with package.json ('{_label(name)}' is asked for at a different version). Run pnpm install again to repair it.")
-            key, real, exact = _snapshot_key(name, item["version"])
-            if key not in pkgs:
-                raise ConvertError(f"package.json asks for '{_label(name)}', which 'pnpm-lock.yaml' does not list. Run pnpm install again to repair it.")
-            target.append(Edge(name, key, asked[name]))
-    return Graph(pkgs, tuple(root), tuple(root_optional))
+    root, root_optional = _requests(importers["."], package, ".", True, pkgs, by_path)
+    found: list[Importer] = []
+    for each in sorted(members, key=lambda m: m.path):
+        required, optional = _requests(importers[each.path], each.manifest, each.path, False, pkgs, by_path)
+        found.append(Importer(each.path, each.name, tuple(required), tuple(optional)))
+    return Graph(pkgs, tuple(root), tuple(root_optional), tuple(found))

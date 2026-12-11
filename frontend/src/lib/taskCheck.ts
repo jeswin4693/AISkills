@@ -151,12 +151,21 @@ export function startBody(preview: Pick<TaskCheckPreview, "tests">, choice: stri
 /** The day a saved copy was made, as the server wrote it (so it reads the same in every time zone). Anything that is not a date is shown as it came, as text. */
 const savedDay = (iso: string): string => /^\d{4}-\d{2}-\d{2}/.exec(iso)?.[0] ?? iso;
 
+/** The name of the Yarn or pnpm lockfile among the files read (by its file name, wherever the project keeps it), or undefined for an npm project. */
+const convertedLock = (files: string[]): string | undefined => files.map((file) => file.split("/").pop()).find((name) => name === "yarn.lock" || name === "pnpm-lock.yaml");
+
+/** The package manager the project uses, told by the lockfile among the files read (slice BR): "Yarn" or "pnpm" when their own lockfile is there, else "npm" (its own lockfile, or none was read). */
+const managerName = (files: string[]): string => {
+  const lock = convertedLock(files);
+  return lock === "yarn.lock" ? "Yarn" : lock === "pnpm-lock.yaml" ? "pnpm" : "npm";
+};
+
 /**
  * A Yarn or pnpm lockfile is read by this program and written again as an npm one, so `npm ci --ignore-scripts` is the only thing that installs (slice BP, docs/yarn-pnpm.md). Said when one of the files
  * read is such a lockfile. Yarn's file cannot say which packages have an install script or which systems a package is for, so a Yarn project can get more packages than npm would install; pnpm's can.
  */
 function convertedNote(files: string[]): string {
-  const lock = files.map((file) => file.split("/").pop()).find((name) => name === "yarn.lock" || name === "pnpm-lock.yaml");
+  const lock = convertedLock(files);
   if (lock === "yarn.lock") {
     return " The Yarn lockfile is turned into an npm one before installing. Yarn's file does not say which packages have an install script or which systems a package is for, so install scripts are not counted, and the packages for other systems are downloaded and then left out of the saved copy.";
   }
@@ -175,10 +184,11 @@ export function installSentence(install: TaskCheckInstall): string {
     install.install_scripts > 0
       ? ` ${install.install_scripts === 1 ? "1 package has" : `${install.install_scripts} packages have`} an install script that will not be run, so a package that needs one may not work.`
       : "";
-  // npm workspaces (slice BQ, docs/npm-workspaces.md): one install for the project and every workspace package, and the box is given the workspace packages themselves from the copy.
+  // Workspaces (npm: slice BQ, docs/npm-workspaces.md; Yarn and pnpm: slice BR, docs/yarn-pnpm-workspaces.md): one install for the project and every workspace package, and the box is given the workspace packages
+  // themselves from the copy. Whose workspaces they are is told by the lockfile, because the three tools keep the list of folders in different files.
   const workspaces =
     install.workspaces > 0
-      ? ` The project uses npm workspaces (${plural(install.workspaces, "workspace package")}): the packages of the project and of every workspace package are installed together, and the tests are given the workspace packages themselves from the copy, so a proposed change to one is seen by the others.`
+      ? ` The project uses ${managerName(install.files)} workspaces (${plural(install.workspaces, "workspace package")}): the packages of the project and of every workspace package are installed together, and the tests are given the workspace packages themselves from the copy, so a proposed change to one is seen by the others.`
       : "";
   const where = install.cached
     ? ` A saved copy from ${savedDay(install.cached.installed_at)} is used, so nothing is sent.`

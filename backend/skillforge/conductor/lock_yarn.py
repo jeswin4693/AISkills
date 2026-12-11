@@ -7,6 +7,10 @@ file: it says a line number, or a package name that already matched the strict n
 What comes out is a `Graph` (which version of what, with npm's spelling of its address and hash). `lock_convert.layout` turns it into npm's tree, and `deps.py` checks the result with the very checks
 an npm lockfile gets. Yarn 2 and later (Berry) is refused: its checksum is of Yarn's own archive, not an npm integrity hash, so no npm lockfile can be made from it.
 
+Workspaces (slice BR, docs/yarn-pnpm-workspaces.md): a yarn.lock lists registry packages only. A request that a workspace of that name answers is not in the file at all, so `read_yarn` decides as
+Yarn 1 does, workspace first: a request `name@range` is a link to the workspace of that name when the workspace's exact version satisfies the range (`semver.satisfies`, which says "no" to anything it
+does not understand), and otherwise a package that the file must list.
+
 Known limits, all refusals in words: `resolutions` (the file already holds their outcome, but a pattern they rewrote is not found), git, file, link and URL packages, a registry other than npm's.
 Whether a package has an install script is not in `yarn.lock`, so the count is not known (nothing runs it anyway: `npm ci --ignore-scripts`).
 """
@@ -16,6 +20,7 @@ from __future__ import annotations
 import base64
 import re
 from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .lock_convert import (
@@ -29,8 +34,12 @@ from .lock_convert import (
     ConvertError,
     Edge,
     Graph,
+    Importer,
+    Member,
     Pkg,
+    link_key,
 )
+from .semver import satisfies
 
 MAX_PACKAGES = 20_000  # entries in a lockfile (deps.MAX_PACKAGES is the same number)
 HEADER = "# yarn lockfile v1"
@@ -210,8 +219,56 @@ def _edges(owner: str, items: list[tuple[str, str]], table: dict[str, str]) -> l
     return found
 
 
-def read_yarn(data: bytes, package: dict[str, Any]) -> Graph:
-    """The packages `data` (a `yarn.lock`) holds and what `package` (the project's parsed package.json) asks for. Raises `ConvertError` in words."""
+def _resolution_names(key: str) -> set[str]:
+    """The package names a `resolutions` key of Yarn 1 mentions: `name`, `**/name`, `parent/name`, `parent/**/name`, `@scope/name` and `name@range` (a scope is kept with its name, a range is dropped). The names
+    are compared exactly with the workspace packages' (a part of a longer name is not the name: `b` is not in `is-number`)."""
+    found: set[str] = set()
+    parts = key.split("/")
+    index = 0
+    while index < len(parts):
+        part = parts[index]
+        if part.startswith("@") and index + 1 < len(parts):
+            part = f"{part}/{parts[index + 1]}"
+            index += 1
+        index += 1
+        at = part.rfind("@")
+        found.add(part[:at] if at > 0 else part)  # an `@` at the very start is a scope's, not a range's
+    return found
+
+
+def _requests(package: Mapping[str, Any], table: dict[str, str], siblings: Mapping[str, Member], root: bool) -> tuple[list[Edge], list[Edge]]:
+    """What one package.json asks for, as edges: (dependencies and devDependencies, optionalDependencies). `peerDependencies` are not asked for: Yarn 1 does not install them. A request is a link to a
+    workspace package when one of that name has a version that satisfies the range (Yarn picks the workspace first), else the package the file lists for it. The project's own is judged as it always
+    was; a workspace package's is also held to the strict name and range patterns here, because this reader is handed the manifests and does not rely on its caller (`deps`) having checked them."""
+    required: list[Edge] = []
+    optional: list[Edge] = []
+    for field, target in (("dependencies", required), ("devDependencies", required), ("optionalDependencies", optional)):
+        asked = package.get(field)
+        if not isinstance(asked, dict):
+            continue
+        for name, wanted in asked.items():
+            named = isinstance(name, str) and isinstance(wanted, str)
+            if not root and not (named and PACKAGE_NAME.match(name) and (PLAIN_RANGE.match(wanted) or ALIAS.match(wanted))):  # type: ignore[arg-type] - `named` says both are text
+                raise ConvertError("A workspace package asks for a package by a name or a version that is not a plain one (only plain names with a plain version range are installed).")
+            sibling = siblings.get(name) if named else None
+            if sibling is not None and satisfies(sibling.version, wanted):
+                target.append(Edge(name, link_key(sibling.path), wanted))
+                continue
+            key = table.get(f"{name}@{wanted}") if named else None
+            if key is None:
+                if root:
+                    raise ConvertError(
+                        f"package.json asks for '{_label(name) if isinstance(name, str) else 'a package'}' at a version that 'yarn.lock' does not list. Run yarn install again to repair it "
+                        "(if package.json has 'resolutions', they are not applied here)."
+                    )
+                raise ConvertError(f"A workspace package asks for '{_label(name)}' at a version that 'yarn.lock' does not list. Run yarn install again to repair it.")
+            target.append(Edge(name, key, wanted))
+    return required, optional
+
+
+def read_yarn(data: bytes, package: dict[str, Any], members: Sequence[Member] = ()) -> Graph:
+    """The packages `data` (a `yarn.lock`) holds and what `package` (the project's parsed package.json) asks for, and what each of `members` (the project's workspace packages, slice BR) asks for.
+    Raises `ConvertError` in words."""
     lines = _words(data)
     _check_header(lines)
     entries = _scan(lines)
@@ -249,18 +306,22 @@ def read_yarn(data: bytes, package: dict[str, Any]) -> Graph:
             raise ConvertError(f"'{owner}' lists a package as both required and optional in 'yarn.lock'.")
         packages[key] = Pkg(item["name"], item["version"], item["resolved"], item["integrity"], tuple(required), tuple(optional))
 
-    root: list[Edge] = []
-    root_optional: list[Edge] = []
-    for field, target in (("dependencies", root), ("devDependencies", root), ("optionalDependencies", root_optional)):
-        asked = package.get(field)
-        if not isinstance(asked, dict):
-            continue
-        for name, wanted in asked.items():
-            key = table.get(f"{name}@{wanted}") if isinstance(name, str) and isinstance(wanted, str) else None
-            if key is None:
-                raise ConvertError(
-                    f"package.json asks for '{_label(name) if isinstance(name, str) else 'a package'}' at a version that 'yarn.lock' does not list. Run yarn install again to repair it "
-                    "(if package.json has 'resolutions', they are not applied here)."
-                )
-            target.append(Edge(name, key, wanted))
-    return Graph(packages, tuple(root), tuple(root_optional))
+    siblings: dict[str, Member] = {}
+    for each in members:
+        if each.name in siblings:
+            raise ConvertError("Two workspace packages have the same name, so a request for one of them cannot be answered.")
+        siblings[each.name] = each
+    resolutions = package.get("resolutions")
+    if siblings and isinstance(resolutions, dict) and any(isinstance(key, str) and _resolution_names(key) & siblings.keys() for key in resolutions):
+        # shown with real Yarn 1.22.22 (tests/fixtures/lockfiles/yarn1-resolutions-sibling): a resolution is applied BEFORE a workspace is linked, so a request the workspace satisfies still got the registry's package
+        # (`siblings and` above only saves the work for a project with no workspace packages: the answer would be the same without it, so no test can tell the two apart)
+        raise ConvertError(
+            "package.json has 'resolutions' that name a workspace package. Yarn applies a resolution before it links a workspace package, so 'yarn.lock' may hold a registry package where this reader "
+            "would link the workspace, and the project is not installed."
+        )
+    root, root_optional = _requests(package, table, siblings, True)
+    importers: list[Importer] = []
+    for each in sorted(members, key=lambda m: m.path):
+        required, optional = _requests(each.manifest, table, siblings, False)
+        importers.append(Importer(each.path, each.name, tuple(required), tuple(optional)))
+    return Graph(packages, tuple(root), tuple(root_optional), tuple(importers))

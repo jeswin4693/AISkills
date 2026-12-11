@@ -54,7 +54,7 @@ NODE_INSTALL_SCRIPT = (
     " && node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"
 )  # two DIFFERENT nonexistent config paths: npm refuses /dev/null twice ("double-loading config")
 
-# A project that uses npm workspaces (slice BQ, docs/npm-workspaces.md): the whole staged skeleton (the root's and every workspace's manifest, and the lockfile) is copied to the scratch disk, npm runs
+# A project that uses workspaces (npm: slice BQ, docs/npm-workspaces.md; Yarn and pnpm: slice BR, their lockfile already turned into npm's): the whole staged skeleton (the root's and every workspace's manifest, and the lockfile) is copied to the scratch disk, npm runs
 # exactly as above, and our copier copies EVERY top-level node_modules in it (`--workspaces`). A constant too: no name or folder of the project is part of it.
 NODE_WS_INSTALL_SCRIPT = (
     "mkdir /tmp/work && cp -R /in/. /tmp/work/ && cd /tmp/work"
@@ -109,7 +109,7 @@ class InstallPlan:
     cached: Entry | None
     has_pytest: bool = False  # `pytest` is among the Python packages listed (a list that was refused, and every Node list, says False): the test command `python-pytest` is offered only then
     node_runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each of jest and vitest among the Node packages the project lists and the lockfile holds (a refused list, and every Python list, says ()): `node-jest` and `node-vitest` are offered only then
-    workspaces: int = 0  # how many workspace packages the project has (npm workspaces, slice BQ); 0 for a project without, a refused list and every Python list
+    workspaces: int = 0  # how many workspace packages the project has (slices BQ and BR); 0 for a project without, a refused list and every Python list
     not_read: tuple[str, ...] = ()  # what a pyproject.toml lists that was NOT installed (group names, "and N more", fixed labels); a refused list and a Node list say ()
 
 
@@ -243,7 +243,7 @@ class PackageInstaller:
 
     @staticmethod
     def _workspace_note(deps: PythonDeps | NodeDeps) -> str:
-        """What to say about a project with npm workspaces: how many packages, that their packages were installed together, and that the box gets the other workspace packages from the copy."""
+        """What to say about a project with workspaces (npm, Yarn or pnpm): how many packages, that their packages were installed together, and that the box gets the other workspace packages from the copy."""
         if not isinstance(deps, NodeDeps) or not deps.workspaces:
             return ""
         count = len(deps.workspaces)

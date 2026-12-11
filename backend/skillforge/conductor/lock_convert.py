@@ -7,7 +7,8 @@ through the SAME checks as a lockfile npm made.
 
 This module holds the three pieces that are the same for both:
 
-* the small model of what a lockfile says (`Pkg`, `Edge`, `Graph`): which version of each package, with which address and hash, and which packages it asks for;
+* the small model of what a lockfile says (`Pkg`, `Edge`, `Graph`): which version of each package, with which address and hash, and which packages it asks for; and, for a project with
+  workspaces (slice BR, docs/yarn-pnpm-workspaces.md), the workspace packages (`Importer`), which are folders of the project and are joined to each other by links, never packages;
 * `layout`: a lockfile of Yarn or pnpm is a flat list. npm's is a tree of `node_modules` folders, and `npm ci` rebuilds a tree and compares it with the file, so the tree written here must be one npm
   finds consistent: every package, walking up the folders the way Node does, finds each package it asked for at the version it was given;
 * the errors: fixed words only, never a line of the project's file.
@@ -17,10 +18,12 @@ Reading the two file formats is in `lock_yarn.py` and `lock_pnpm.py`. Nothing he
 
 from __future__ import annotations
 
+import copy
 import re
 from collections import deque
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 MAX_PLACES = 20_000  # copies of packages in the tree (deps.MAX_PACKAGES is the same number: the written file is checked against it again)
 MAX_BYTES = 12_000_000  # about how large the written lockfile may be (deps.LOCK_MAX is the same number: an npm lockfile cannot be larger, so a converted one may not be either)
@@ -73,26 +76,69 @@ class Pkg:
     has_install_script: bool = False
 
 
+LINK_PREFIX = "ws:"
+
+
+def link_key(path: str) -> str:
+    """The `Edge.key` of a request that a workspace package answers: it names the workspace's folder. It is never a key of `Graph.packages` (a package's key is `name@version` and holds an `@`;
+    a workspace folder is made of plain names and never does), so a request for a sibling cannot be mistaken for a package from the registry."""
+    return LINK_PREFIX + path
+
+
+@dataclass(frozen=True)
+class Importer:
+    """One workspace package of the project: its folder `path` (relative to the folder that holds the lockfile), its `name` (the link is `node_modules/<name>`), the two lists of what it asks for
+    (`edges` for dependencies and devDependencies, `optional_edges` for optionalDependencies; an edge whose key is `link_key(folder)` asks for a sibling) and `entry`, the lockfile's entry for
+    its folder as the caller wrote it (the layout copies it and adds nothing)."""
+
+    path: str
+    name: str
+    edges: tuple[Edge, ...] = ()
+    optional_edges: tuple[Edge, ...] = ()
+    entry: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Member:
+    """A workspace package as a reader of a lockfile is told about it: its folder `path`, its `name`, its exact `version` ("" when it has none that can be used) and its `manifest`, the
+    package.json as the project wrote it (already parsed). The reader says which of its requests a sibling answers and which the lockfile does."""
+
+    path: str
+    name: str
+    version: str
+    manifest: Mapping[str, Any]
+
+
 @dataclass(frozen=True)
 class Graph:
-    """Every package a lockfile holds, by key, and what the project itself asks for: `root` (dependencies and devDependencies) and `root_optional` (optionalDependencies)."""
+    """Every package a lockfile holds, by key, and what the project itself asks for: `root` (dependencies and devDependencies) and `root_optional` (optionalDependencies). `importers` are the
+    project's workspace packages (none for a project without workspaces)."""
 
     packages: Mapping[str, Pkg]
     root: tuple[Edge, ...]
     root_optional: tuple[Edge, ...] = ()
+    importers: tuple[Importer, ...] = ()
 
 
 class _Place:
-    """A folder `node_modules/<name>` in the tree being made. `key` is the package in it (None for the project itself); `parent` the place whose `node_modules` it sits in."""
+    """A folder in the tree being made. Four kinds: the project itself (`top`, no key), a package in a `node_modules/<name>` folder (`pkg`: `key` is the package), a workspace package's own
+    folder (`ws`: below the top, with a `node_modules` of its own for what differs from the top's), and the link to a workspace at `node_modules/<name>` (`link`: it holds nothing).
+    `parent` is the place whose `node_modules` it sits in, or the top for a workspace: walking up from code in a workspace meets the workspace's own `node_modules`, then the top's."""
 
-    __slots__ = ("key", "name", "parent", "children", "path")
+    __slots__ = ("key", "name", "parent", "children", "path", "kind", "importer")
 
-    def __init__(self, key: str | None, name: str, parent: _Place | None) -> None:
+    def __init__(self, key: str | None, name: str, parent: _Place | None, kind: str = "pkg", importer: Importer | None = None) -> None:
         self.key = key
         self.name = name
         self.parent = parent
+        self.kind = kind
+        self.importer = importer
         self.children: dict[str, _Place] = {}
-        self.path = "" if parent is None else (f"{parent.path}/node_modules/{name}" if parent.path else f"node_modules/{name}")
+        if kind == "ws":
+            assert importer is not None
+            self.path = importer.path
+        else:
+            self.path = "" if parent is None else (f"{parent.path}/node_modules/{name}" if parent.path else f"node_modules/{name}")
 
 
 def _edges(pkg: Pkg) -> list[Edge]:
@@ -104,6 +150,7 @@ def _required(graph: Graph) -> set[str]:
     optional, and npm must be told so (`optional: true`), or one that cannot be installed on this machine (a binary for another system) would end the whole install."""
     seen: set[str] = set()
     stack = [edge.key for edge in graph.root]
+    stack.extend(edge.key for importer in graph.importers for edge in importer.edges)  # a workspace package is part of the project: what it needs for certain is needed for certain
     while stack:
         key = stack.pop()
         if key in seen or key not in graph.packages:
@@ -123,16 +170,44 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
     A package that clashes with the top is copied under every package that asks for it, and each copy lists everything the package needs, so the number of places does not bound the size of the file.
     The size is estimated from the lists BEFORE any entry is written and refused above `max_bytes` (default `MAX_BYTES`), so the work and the output are bounded by the input and by that number."""
     packages = graph.packages
-    top = _Place(None, "", None)
+    top = _Place(None, "", None, "top")
     count = 0
     placed: list[_Place] = []
-    queue: deque[_Place] = deque([top])
+    links: dict[str, _Place] = {}  # workspace folder -> its link
+    workspaces: list[_Place] = []
+    seen_names: set[str] = set()
+    for importer in sorted(graph.importers, key=lambda each: each.path):  # npm links every workspace package, whether or not anything asks for it, and the link holds the top's place for its name
+        if importer.path in links or importer.name in seen_names:
+            raise ConvertError("Two workspace packages have the same name or the same folder.")
+        seen_names.add(importer.name)
+        link = _Place(link_key(importer.path), importer.name, top, "link")
+        top.children[importer.name] = link
+        links[importer.path] = link
+        workspaces.append(_Place(link_key(importer.path), importer.path, top, "ws", importer))
+    queue: deque[_Place] = deque([top, *workspaces])
 
     def owner_name(place: _Place) -> str:
-        return packages[place.key].name if place.key is not None else "the project"
+        if place.kind == "pkg":
+            return packages[place.key].name  # type: ignore[index] - a package's place holds its key
+        return place.importer.name if place.importer is not None else "the project"
 
     def ensure(asker: _Place, edge: Edge) -> None:
         nonlocal count
+        if edge.key.startswith(LINK_PREFIX):  # a request that a workspace package answers
+            link = links.get(edge.key[len(LINK_PREFIX) :])
+            if link is None:
+                raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}', which the lockfile does not list. Run the package manager's install again to repair it.")
+            if link.name != edge.name:
+                raise ConvertError(f"'{owner_name(asker)}' asks for a workspace package under a name that is not its own, which is not supported.")
+            walker: _Place | None = asker
+            while walker is not None:
+                found = walker.children.get(edge.name)
+                if found is not None:
+                    if found is link:
+                        return
+                    raise ConvertError(f"'{owner_name(asker)}' asks for the workspace package '{edge.name}', but a package of that name from the registry is in the way.")
+                walker = walker.parent
+            return
         if edge.key not in packages:
             raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}', which the lockfile does not list. Run the package manager's install again to repair it.")
         at: _Place | None = asker
@@ -143,6 +218,8 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
                 if hit.key == edge.key:
                     return
                 if at is asker:
+                    if hit.kind == "link":
+                        raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}' from the registry, but the project has a workspace package of that name.")
                     raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}' twice, at two different versions.")
                 target = asker  # a different one is already on the way up: this one gets a folder of its own beside the asker
                 break
@@ -159,16 +236,21 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
 
     while queue:
         place = queue.popleft()
-        if place.key is None:
+        if place.kind == "top":
             edges = sorted((*graph.root, *graph.root_optional), key=lambda edge: edge.name)
+        elif place.importer is not None:
+            edges = sorted((*place.importer.edges, *place.importer.optional_edges), key=lambda edge: edge.name)
         else:
-            edges = _edges(packages[place.key])
+            edges = _edges(packages[place.key])  # type: ignore[index] - a package's place holds its key
+        asked: dict[str, str] = {}
         for edge in edges:
+            if asked.setdefault(edge.name, edge.key) != edge.key:  # one package asking for one name at two versions: no folder could hold both for it
+                raise ConvertError(f"'{owner_name(place)}' asks for '{edge.name}' twice, at two different versions.")
             ensure(place, edge)
 
     allowed = MAX_BYTES if max_bytes is None else max_bytes
     weight: dict[str, int] = {}
-    estimate = 0
+    estimate = sum(len(str(dict(importer.entry))) + MAX_PATH + _ENTRY_BYTES for importer in graph.importers)  # the folders' own entries and links
     for place in placed:
         if place.key not in weight:
             owned = packages[place.key]  # type: ignore[index] - every placed place holds a key
@@ -206,4 +288,7 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
         if pkg.has_install_script:
             entry["hasInstallScript"] = True
         entries[place.path] = entry
+    for importer in graph.importers:
+        entries[importer.path] = copy.deepcopy(dict(importer.entry))
+        entries[links[importer.path].path] = {"resolved": importer.path, "link": True}
     return dict(sorted(entries.items()))

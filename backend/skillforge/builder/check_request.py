@@ -60,7 +60,7 @@ def sandbox_state(runner: CheckRunner | None) -> dict[str, Any]:
 def install_view(plan: InstallPlan) -> dict[str, Any]:
     """What an install of this list would do, as the page reads it: what was read, how many packages, the reasons a list is refused (fixed words, line numbers and strict tokens only), the
     date of the saved copy (never where it is kept), whether starting would use the network, what a pyproject.toml lists that is not installed (`not_read`: names the reader checked, or fixed labels)
-    and how many npm workspace packages the project has (`workspaces`, slice BQ: 0 for every other project)."""
+    and how many workspace packages the project has (`workspaces`, slices BQ and BR: npm, Yarn or pnpm; 0 for every other project)."""
     return {
         "kind": plan.kind, "files": list(plan.files), "packages": plan.packages, "install_scripts": plan.install_scripts, "floating": plan.floating, "refused": list(plan.refused),
         "not_read": list(plan.not_read),

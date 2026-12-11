@@ -108,23 +108,35 @@ def _plain(entry: object) -> str | None:
     return "/".join(parts)
 
 
-def read_patterns(value: object) -> tuple[str, ...]:
-    """The folders a `workspaces` value names, in one plain form each, in the order written and without repeats; or `WorkspaceRefused`."""
+def _object_list(value: dict, label: str) -> object:
+    """Yarn's `{"packages": [...], "nohoist": [...]}` (slice BR): the list, when nothing else is in it. `nohoist` changes where Yarn puts packages, which cannot be copied, so only an empty one passes."""
+    if "packages" not in value or not set(value) <= {"packages", "nohoist"}:
+        raise WorkspaceRefused([f"{label} is an object with something other than a 'packages' list (and Yarn's 'nohoist'); that is not read."])
+    if "nohoist" in value and value["nohoist"] != []:
+        raise WorkspaceRefused([f"{label} has 'nohoist', which changes where Yarn puts packages; that cannot be reproduced here, so the project is not installed."])
+    return value["packages"]
+
+
+def read_patterns(value: object, *, allow_object: bool = False, label: str = "'workspaces'") -> tuple[str, ...]:
+    """The folders a `workspaces` value names, in one plain form each, in the order written and without repeats; or `WorkspaceRefused`. `allow_object` reads Yarn's object form (slice BR) and
+    `label` is how the refusals call the list (pnpm's is a list of another file)."""
     if isinstance(value, dict):
-        raise WorkspaceRefused(["'workspaces' is written as an object (with a 'packages' list); only a plain list of folders is read."])
+        if not allow_object:
+            raise WorkspaceRefused([f"{label} is written as an object (with a 'packages' list); only a plain list of folders is read."])
+        value = _object_list(value, label)
     if not isinstance(value, list):
-        raise WorkspaceRefused(["'workspaces' is not a list of folders."])
+        raise WorkspaceRefused([f"{label} is not a list of folders."])
     if not value:
-        raise WorkspaceRefused(["'workspaces' lists no folder."])
+        raise WorkspaceRefused([f"{label} lists no folder."])
     if len(value) > MAX_PATTERNS:
-        raise WorkspaceRefused([f"'workspaces' lists {len(value):,} entries; the most that is read is {MAX_PATTERNS}."])
+        raise WorkspaceRefused([f"{label} lists {len(value):,} entries; the most that is read is {MAX_PATTERNS}."])
     found: list[str] = []
     problems: list[str] = []
     for number, entry in enumerate(value, 1):
         plain = _plain(entry)
         if plain is None:
             problems.append(
-                f"Entry {number} of 'workspaces' is not a plain folder: only names of letters, digits, '_', '.' and '-' (not starting with a dot) are read, at most {MAX_DEPTH} deep, "
+                f"Entry {number} of {label} is not a plain folder: only names of letters, digits, '_', '.' and '-' (not starting with a dot) are read, at most {MAX_DEPTH} deep, "
                 "with a single '*' allowed as the last name; '**', '!', '{}', '..' and absolute paths are not."
             )
         elif plain not in found:
@@ -189,9 +201,10 @@ def _below(top: Path, parent: str) -> Path | None:
     return path if _spelled_as_on_disk(top, path, parent) else None
 
 
-def expand(project: Path, base: str, patterns: Sequence[str]) -> tuple[str, ...]:
+def expand(project: Path, base: str, patterns: Sequence[str], label: str = "'workspaces'") -> tuple[str, ...]:
     """The workspace folders, relative to `base` (the folder that holds the list, itself relative to `project`), sorted. A `*` lists a folder and keeps the real sub-folders that hold a `package.json`
-    (a hidden folder and `node_modules` are never matched, a link is never followed); a literal name must be such a folder. At most `MAX_WORKSPACES`; none at all is a refusal too."""
+    (a hidden folder and `node_modules` are never matched, a link is never followed); a literal name must be such a folder. At most `MAX_WORKSPACES`; none at all is a refusal too. `label` is how the
+    refusals call the list (pnpm's is a list of another file)."""
     top = Path(project) / base if base else Path(project)
     found: set[str] = set()
     unusable = 0
@@ -206,10 +219,10 @@ def expand(project: Path, base: str, patterns: Sequence[str]) -> tuple[str, ...]
                 with os.scandir(folder) as listing:
                     for number, entry in enumerate(listing, 1):
                         if number > MAX_LISTED:
-                            raise WorkspaceRefused([f"A folder that 'workspaces' lists holds more than {MAX_LISTED:,} entries, which is too many to look through."])
+                            raise WorkspaceRefused([f"A folder that {label} lists holds more than {MAX_LISTED:,} entries, which is too many to look through."])
                         listed += 1
                         if listed > MAX_LISTED_TOTAL:
-                            raise WorkspaceRefused([f"The folders that 'workspaces' lists hold more than {MAX_LISTED_TOTAL:,} entries in all, which is too many to look through."])
+                            raise WorkspaceRefused([f"The folders that {label} lists hold more than {MAX_LISTED_TOTAL:,} entries in all, which is too many to look through."])
                         if entry.name.startswith(".") or entry.name == "node_modules":
                             continue
                         child = folder / entry.name
@@ -220,18 +233,18 @@ def expand(project: Path, base: str, patterns: Sequence[str]) -> tuple[str, ...]
                             continue
                         found.add(f"{parent}/{entry.name}" if parent else entry.name)
             except OSError:
-                raise WorkspaceRefused(["A folder that 'workspaces' lists could not be read."]) from None
+                raise WorkspaceRefused([f"A folder that {label} lists could not be read."]) from None
         else:
             folder = _below(top, pattern)
             if folder is None or not _has_package_json(folder):
-                raise WorkspaceRefused([f"The folder '{pattern}' is in 'workspaces' but is not a folder that holds a package.json."])  # a pattern that passed `read_patterns` is plain, so it is safe to show
+                raise WorkspaceRefused([f"The folder '{pattern}' is in {label} but is not a folder that holds a package.json."])  # a pattern that passed `read_patterns` is plain, so it is safe to show
             found.add(pattern)
         if len(found) > MAX_WORKSPACES:
             raise WorkspaceRefused([f"The project has more than {MAX_WORKSPACES} workspace packages; at most {MAX_WORKSPACES} are read (each one is a folder in the test box)."])
     if unusable:
-        raise WorkspaceRefused(["A folder that 'workspaces' matches has a name that is not plain (letters, digits, '_', '.' and '-'), so the tests could not use it."])
+        raise WorkspaceRefused([f"A folder that {label} matches has a name that is not plain (letters, digits, '_', '.' and '-'), so the tests could not use it."])
     if not found:
-        raise WorkspaceRefused(["'workspaces' matches no folder that holds a package.json."])
+        raise WorkspaceRefused([f"{label} matches no folder that holds a package.json."])
     return tuple(sorted(found))
 
 

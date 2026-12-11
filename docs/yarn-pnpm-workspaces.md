@@ -135,7 +135,7 @@ another; an npm project's nesting; the size of the bound), and each was caught a
 ## Limits, plainly
 
 - **`**` and `!` in a list are read since slice BS** ([workspace-globs.md](workspace-globs.md)): each list is read the way the tool that wrote the lockfile read it. Still refused there: `!` in a Yarn 1 project (real Yarn ignores it),
-  `**` alone in an npm or Yarn project, and a list whose `!` entry matches the text of an inclusion (npm then drops that inclusion and pnpm does not). The sentence this bullet used to hold, that `**` and `!` are refused, is out of date.
+  `**` alone in an npm or Yarn project, and a list whose `!` entry matches the text of an inclusion (npm then drops that inclusion and pnpm does not).
 - Refused in words, never guessed: Yarn `nohoist`, pnpm `workspace:` aliases and paths, `catalog:` requests (they are not plain ranges), injected packages (`dependenciesMeta`), and a `.npmrc` or `.yarnrc` per package
   (those files are never read).
 - Everything slice BQ lists still holds: a sibling is reached at `/node_modules/<name>` and not at its real folder, a sibling's built `dist/` is absent, at most 20 workspace packages, no nested workspaces.

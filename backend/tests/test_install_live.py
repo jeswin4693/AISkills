@@ -227,6 +227,27 @@ def test_npm_with_scripts_switched_off_installs_the_package_and_never_runs_its_p
     assert (control / "ran-postinstall").read_text(encoding="utf-8") == "ran"
 
 
+def test_the_real_copier_in_the_real_node_box_leaves_out_what_this_system_cannot_load_and_never_follows_a_link(tmp_path, runner):
+    """What the copier's unit tests cannot show on a Windows machine, in the real container (Linux, glibc): a package for the OTHER libc is left out, and a `package.json` that is a link is not followed to
+    a manifest elsewhere (it is skipped, and the package is kept). The tree is built INSIDE the container, where links and a libc exist; the copier is the real one, run the way the installer runs it."""
+    inputs, out = tmp_path / "in", tmp_path / "out"
+    inputs.mkdir()
+    out.mkdir()
+    script = (
+        "set -e; mkdir -p /tmp/nm/gnu /tmp/nm/musl /tmp/nm/plain /tmp/nm/linked /tmp/nm/@s/other; "
+        """echo '{"libc":["glibc"]}' > /tmp/nm/gnu/package.json; echo '{"libc":["musl"]}' > /tmp/nm/musl/package.json; """
+        """echo '{"name":"plain"}' > /tmp/nm/plain/package.json; echo '{"os":["plan9"]}' > /tmp/foreign.json; ln -s /tmp/foreign.json /tmp/nm/linked/package.json; """
+        """echo '{"libc":["musl"]}' > /tmp/nm/@s/other/package.json; """
+        "for d in gnu musl plain linked @s/other; do echo x > /tmp/nm/$d/index.js; done; "
+        "node /tools/copy_tree.js /tmp/nm /out/dst"
+    )
+    run = run_install(runner, NODE, inputs, out, script)
+    assert run.result.exit_code == 0, run.result.stderr + run.result.stdout
+    kept = {str(p.relative_to(out / "dst")).replace("\\", "/") for p in (out / "dst").rglob("*") if p.is_file()}
+    assert kept == {"gnu/index.js", "gnu/package.json", "plain/index.js", "plain/package.json", "linked/index.js"}  # the musl ones are out, the link was not followed
+    assert run.result.stdout.strip().splitlines()[-2:] == ["NOT FOR THIS SYSTEM 2", "COPIED 5 SKIPPED 1"]
+
+
 def test_the_box_with_the_packages_mounted_cannot_write_to_them_and_has_no_network(tmp_path, runner):
     deps = tmp_path / "deps"
     deps.mkdir()
@@ -361,3 +382,37 @@ def test_a_real_lockfile_goes_through_npm_ci_and_node_test(tmp_path, runner):
         pytest.skip(packages.detail)
     assert packages.status == "passed" and "npm ci --ignore-scripts" in packages.detail, packages
     assert by_id(report)["tests"].status == "passed" and report.outcome == "nothing_found", report.as_dict()
+
+
+# ---- a project locked by Yarn or pnpm: the real tool's real file, the real registry, the real test box (slice BP) -----------------------------------
+
+LOCK_FIXTURES = Path(__file__).parent / "fixtures" / "lockfiles"
+TREE_TEST = (
+    "const test = require('node:test');\nconst assert = require('node:assert');\n\n"
+    "test('the packages sit where Node finds them', () => {\n"
+    "  assert.strictEqual(require('semver/package.json').version, '5.7.3');\n"  # the top copy, which the project asked for
+    "  require('make-dir');\n"  # needs its own semver 6 one folder down
+    "  assert.strictEqual(require('is-odd')(3), true);\n"  # needs its own is-number 6 (while chokidar's chain wants is-number 7)
+    "  assert.strictEqual(typeof require('debug'), 'function');\n"
+    "  assert.strictEqual(typeof require('chokidar').watch, 'function');\n"
+    "});\n"
+)
+
+
+@network
+@pytest.mark.parametrize(("kind", "lock"), [("yarn1", "yarn.lock"), ("pnpm9", "pnpm-lock.yaml")])
+def test_a_real_yarn_or_pnpm_project_is_installed_by_npm_ci_and_its_tests_run_in_the_box(tmp_path, runner, kind, lock):
+    files = {name: (LOCK_FIXTURES / kind / name).read_text(encoding="utf-8") for name in ("package.json", lock)}
+    root = project(tmp_path, {**files, "index.js": "module.exports = 1;\n", "index.test.js": TREE_TEST})
+    installer = PackageInstaller(InstallCache(tmp_path / "installs"), runner)
+    report = run_checks(root, propose(root, {"index.js": "module.exports = 2;\n"}), "node-test", runner, tmp_path / "work" / "copy", installer=installer)
+    packages = by_id(report)["packages"]
+    if packages.status != "passed" and "is not on this machine yet" in packages.detail:
+        pytest.skip(packages.detail)
+    assert packages.status == "passed" and f"{lock} was turned into an npm lockfile" in packages.detail and "npm ci --ignore-scripts" in packages.detail, packages
+    assert by_id(report)["tests"].status == "passed" and report.outcome == "nothing_found", report.as_dict()
+    saved = installer.install("node", root, "")  # the saved copy that the run just made
+    assert saved.info["from_cache"] is True
+    entry = saved.mounts[0].host
+    assert not (entry / "fsevents").exists(), "a package for macOS only must not be in a copy the Linux test box is given"
+    assert (entry / "semver" / "package.json").is_file() and (entry / "make-dir" / "node_modules" / "semver").is_dir()

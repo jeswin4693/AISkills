@@ -226,6 +226,21 @@ describe("what an install would do, in words", () => {
     expect(installSentence(install({ kind: "node", files: ["package.json", "package-lock.json"], packages: 3 }))).not.toMatch(/project itself/i);
   });
 
+  it("says a Yarn or pnpm lockfile is turned into an npm one before installing, and what a Yarn file cannot tell (slice BP)", () => {
+    const yarn = installSentence(install({ kind: "node", files: ["package.json", "yarn.lock"], packages: 374 }));
+    expect(yarn).toContain("374 packages listed in package.json, yarn.lock");
+    expect(yarn).toMatch(/Yarn lockfile is turned into an npm one before installing/);
+    expect(yarn).toMatch(/does not say which packages have an install script or which systems a package is for/);
+    expect(yarn).toMatch(/install scripts are not counted/);
+    expect(yarn).toMatch(/packages for other systems are downloaded and then left out of the saved copy/);
+    const pnpm = installSentence(install({ kind: "node", files: ["web/package.json", "web/pnpm-lock.yaml"], packages: 324 }));
+    expect(pnpm).toMatch(/pnpm lockfile is turned into an npm one before installing/);
+    expect(pnpm).not.toMatch(/does not say which packages/); // pnpm's file does carry both
+    expect(installSentence(install({ kind: "node", files: ["package.json", "package-lock.json"], packages: 3 }))).not.toMatch(/turned into/i);
+    expect(installSentence(install({ files: ["yarn.lock"], refused: ["x"], packages: 0 }))).not.toMatch(/turned into/i); // a refused list says it is refused and nothing else
+    expect(installSentence(install({ kind: "python", files: ["requirements.txt"] }))).not.toMatch(/turned into/i);
+  });
+
   it("says a refused list cannot be installed, and leaves the reasons to be shown one by one as plain text", () => {
     const s = installSentence(install({ refused: ["requirements.txt line 3: x"], packages: 0 }));
     expect(s).toMatch(/cannot be installed/i);

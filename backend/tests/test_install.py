@@ -688,3 +688,69 @@ def test_the_deadline_counts_the_install_and_passes_everything_through(tmp_path:
     with pytest.raises(SandboxUnavailable, match="overall time"):
         guarded(PY_IMAGE, tmp_path, ["x"], Limits())
     assert len(inner.installs) == 1 and len(inner.runs) == 2
+
+
+# ---- a project locked by Yarn or pnpm (slice BP) -----------------------------------------------------------------------------------------------
+
+
+def locked_project(tmp_path: Path, kind: str, folder: str = "") -> Path:
+    root = tmp_path / "proj"
+    target = root / folder if folder else root
+    target.mkdir(parents=True, exist_ok=True)
+    for source in (Path(__file__).parent / "fixtures" / "lockfiles" / kind).iterdir():
+        (target / source.name).write_bytes(source.read_bytes())
+    (target / ".yarnrc").write_text('registry "https://evil.example/"\n')
+    return root
+
+
+@pytest.mark.parametrize(("kind", "lock"), [("yarn1", "yarn.lock"), ("pnpm9", "pnpm-lock.yaml")])
+def test_a_yarn_or_pnpm_project_is_installed_by_the_same_one_command_from_a_lockfile_written_for_npm(tmp_path: Path, kind: str, lock: str):
+    installer, runner, _ = maker(tmp_path, ok_node)
+    result = installer.install("node", locked_project(tmp_path, kind), "")
+    assert result.status == "passed", result.detail
+    call = runner.calls[0]
+    assert call.argv == ("sh", "-c", NODE_INSTALL_SCRIPT) and call.image == NODE_IMAGE and call.limits == INSTALL_LIMITS and call.env == {"TMPDIR": "/tmp"}  # nothing about the container changed
+    assert set(call.inputs) == {"package.json", "package-lock.json"}  # npm is given npm's two files, never the project's Yarn or pnpm file or its .yarnrc
+    assert json.loads(call.inputs["package-lock.json"])["lockfileVersion"] == 3 and b"evil" not in b"".join(call.inputs.values())
+    assert result.info["files"] == ["package.json", lock] and result.info["packages"] >= 22
+
+
+@pytest.mark.parametrize(("kind", "lock", "words"), [("yarn1", "yarn.lock", "does not say which packages have an install script"), ("pnpm9", "pnpm-lock.yaml", "pnpm-lock.yaml was turned into an npm lockfile")])
+def test_the_result_says_the_lockfile_was_turned_into_npms_and_what_a_yarn_file_cannot_tell(tmp_path: Path, kind: str, lock: str, words: str):
+    installer, _, _ = maker(tmp_path, ok_node)
+    root = locked_project(tmp_path, kind)
+    first = installer.install("node", root, "")
+    again = installer.install("node", root, "")
+    assert again.info["from_cache"] is True
+    for result in (first, again):
+        assert f"{lock} was turned into an npm lockfile" in result.detail and words in result.detail
+        assert ("does not say which packages" in result.detail) is (kind == "yarn1")  # only Yarn's file lacks the install-script and system information
+    assert "with npm ci --ignore-scripts" in first.detail
+
+
+def test_the_note_names_the_lockfile_by_its_own_name_when_the_project_is_in_a_sub_folder(tmp_path: Path):
+    installer, _, _ = maker(tmp_path, ok_node)
+    result = installer.install("node", locked_project(tmp_path, "yarn1", "web"), "web")
+    assert result.status == "passed" and result.info["files"] == ["web/package.json", "web/yarn.lock"]
+    assert " yarn.lock was turned into an npm lockfile" in result.detail  # the file's own name, as the sentence is about the file and not where it is
+
+
+def test_an_npm_projects_result_does_not_mention_a_conversion(tmp_path: Path):
+    installer, _, _ = maker(tmp_path, ok_node)
+    assert "turned into" not in installer.install("node", node_project(tmp_path), "").detail
+
+
+@pytest.mark.parametrize(("kind", "lock"), [("yarn1", "yarn.lock"), ("pnpm9", "pnpm-lock.yaml")])
+def test_the_plan_of_a_yarn_or_pnpm_project_says_what_would_be_read_and_asks_no_container(tmp_path: Path, kind: str, lock: str):
+    installer, runner, _ = maker(tmp_path, ok_node)
+    plan = installer.plan("node", locked_project(tmp_path, kind), "")
+    assert plan.refused == () and plan.files == ("package.json", lock) and plan.packages >= 22 and runner.calls == []
+
+
+def test_a_yarn_project_that_cannot_be_converted_is_could_not_run_and_starts_no_container(tmp_path: Path):
+    installer, runner, _ = maker(tmp_path, ok_node)
+    root = locked_project(tmp_path, "yarn1")
+    (root / "yarn.lock").write_text('# yarn lockfile v1\n\n\nms@^2.1.3:\n  version "2.1.3"\n  resolved "git+ssh://git@github.com/x/ms.git#abcdef0123456789abcdef0123456789abcdef01"\n', encoding="utf-8")
+    result = installer.install("node", root, "")
+    assert result.status == "could_not_run" and "does not come from the public npm registry" in result.detail and runner.calls == []
+    assert "does not come from the public npm registry" in " ".join(installer.plan("node", root, "").refused)

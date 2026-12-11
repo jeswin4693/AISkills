@@ -63,6 +63,8 @@ def _words(text: bytes) -> list[str]:
     except UnicodeDecodeError:
         raise ConvertError("'yarn.lock' is not plain text.") from None
     decoded = decoded.replace("\r\n", "\n")
+    if decoded.startswith("\ufeff"):
+        decoded = decoded[1:]  # a byte-order mark at the very start is how some editors save a file; npm's own lockfile is read the same way
     if _NOT_PLAIN.search(decoded):
         raise ConvertError("'yarn.lock' is not plain text (it holds control or invisible characters).")
     lines = decoded.split("\n")
@@ -230,7 +232,7 @@ def read_yarn(data: bytes, package: dict[str, Any]) -> Graph:
         for name, wanted in item.specs:
             spec = f"{name}@{wanted}"
             if spec in table:
-                raise ConvertError(f"'{spec}' is listed twice in 'yarn.lock'.")
+                raise ConvertError(f"'yarn.lock' line {item.line} is a key that is listed twice (an earlier entry has the same name and version range).")
             table[spec] = key
         if key in prepared:
             if {k: v for k, v in prepared[key].items() if k != "owner"} != content:

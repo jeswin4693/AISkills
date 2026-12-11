@@ -33,8 +33,8 @@ _SINGLE = re.compile(r"'(?:[^'\n]|'')*'")
 _PLAIN_KEY = re.compile(r"[A-Za-z0-9_.][^\s:'\"#]*")
 _ITEM = re.compile(r"- (.+)\Z")
 _TOKEN = re.compile(r"!?[A-Za-z0-9_.-]{1,40}\Z")  # one entry of an os, cpu or libc list
-_SNAPSHOT = re.compile(r"^(" + r"(?:@[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}" + r")@([0-9][A-Za-z0-9.+-]{0,99})((?:\([A-Za-z0-9@/._~+()-]{1,500}\))*)\Z")
-_PLAIN_VERSION_AT_START = re.compile(r"^\d+\.\d+\.\d+")
+_SNAPSHOT = re.compile(r"^(" + r"(?:@[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}" + r")@([0-9][A-Za-z0-9.+-]{0,99})(\([A-Za-z0-9@/._~+()-]{1,3000}\))?\Z")
+_PLAIN_VERSION_AT_START = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+")
 
 
 @dataclass
@@ -48,12 +48,35 @@ def _bad(number: int) -> ConvertError:
     return ConvertError(f"'pnpm-lock.yaml' line {number} is a line this reader does not understand (only the shapes pnpm writes are read).")
 
 
+def _balanced(suffix: str | None) -> bool:
+    """The peer suffix of a key (`(react@18.2.0)(react-dom@18.2.0(react@18.2.0))`) is a run of bracketed groups: every `(` closed, nothing between two groups. One pattern for the whole run cannot do this
+    without being able to cut `(a)(a)(a)...` in 2^n ways (it froze the server for minutes on 60 groups), so the pattern takes it as one piece and this loop pairs the brackets, in one pass."""
+    depth = 0
+    for char in suffix or "":
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif depth == 0:
+            return False
+    return depth == 0
+
+
+def _match(key: str) -> re.Match[str] | None:
+    found = _SNAPSHOT.match(key)
+    return found if found and _balanced(found.group(3)) else None
+
+
 def _lines(data: bytes) -> list[_Line]:
     try:
         decoded = data.decode("utf-8")
     except UnicodeDecodeError:
         raise ConvertError("'pnpm-lock.yaml' is not plain text.") from None
     decoded = decoded.replace("\r\n", "\n")
+    if decoded.startswith("\ufeff"):
+        decoded = decoded[1:]  # a byte-order mark at the very start is how some editors save a file
     if _NOT_PLAIN.search(decoded):
         raise ConvertError("'pnpm-lock.yaml' is not plain text (it holds control or invisible characters).")
     raw = decoded.split("\n")
@@ -227,7 +250,7 @@ def _snapshot_key(folder: str, version: object) -> tuple[str, str, str]:
     if not isinstance(version, str):
         raise ConvertError(f"'pnpm-lock.yaml' gives '{_label(folder)}' a version that is not text.")
     key = version if not _PLAIN_VERSION_AT_START.match(version) else f"{folder}@{version}"
-    found = _SNAPSHOT.match(key)
+    found = _match(key)
     if not found:
         raise ConvertError(f"'pnpm-lock.yaml' gives '{_label(folder)}' a version that is not a registry version (a link, a folder, a repository or an address cannot be installed).")
     name, exact = found.group(1), found.group(2)
@@ -283,7 +306,7 @@ def read_pnpm(data: bytes, package: dict[str, Any]) -> Graph:
     pkgs: dict[str, Pkg] = {}
     parsed: dict[str, tuple[str, str]] = {}
     for key in snapshots:
-        found = _SNAPSHOT.match(key)
+        found = _match(key)
         if not found:
             raise ConvertError("'pnpm-lock.yaml' lists a package that is not a registry package (a link, a folder, a repository or an address cannot be installed).")
         if not EXACT_VERSION.match(found.group(2)):

@@ -766,7 +766,7 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
             _check_requests("'package.json'", package, problems)
     have_lock = "package-lock.json" in parsed  # a lockfile that is the JSON `null` is still a lockfile, and not a good one
     lock: Any = parsed.get("package-lock.json")
-    if lock_name in _CONVERTERS and raw and not problems:
+    if lock_name in _CONVERTERS and not problems:  # an empty file goes to the reader too: it refuses it in words
         assert isinstance(package, dict)  # no problem was found, so package.json was read and is an object (this only tells the type checker)
         lock = _converted(lock_name, raw, package, problems)
         have_lock = lock is not None

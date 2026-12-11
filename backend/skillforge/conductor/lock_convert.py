@@ -23,6 +23,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 MAX_PLACES = 20_000  # copies of packages in the tree (deps.MAX_PACKAGES is the same number: the written file is checked against it again)
+MAX_BYTES = 12_000_000  # about how large the written lockfile may be (deps.LOCK_MAX is the same number: an npm lockfile cannot be larger, so a converted one may not be either)
+_ENTRY_BYTES = 300  # what an entry takes besides its path and its lists: the version, the address, the hash and the keys
 MAX_PATH = 300  # characters of a `node_modules/...` path; `deps._check_lock` refuses a longer one, so the layout says so in its own words first
 
 
@@ -31,11 +33,12 @@ PACKAGE = r"(?:@[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9_][A-Za-z0-9._~-]
 PACKAGE_NAME = re.compile(rf"^{PACKAGE}\Z")
 # A version npm looks up in the REGISTRY: a range or a tag. The characters leave out every way of naming somewhere else to fetch from: `:` (a URL, `git+`, `file:`, `link:`, `workspace:`), `/` (a
 # path or `user/repo`), `#` (a git commit), `%`, `@` and a leading `.` (a folder).
-RANGE = r"[A-Za-z0-9*^~<>=][A-Za-z0-9 .+*^~<>=|_-]{0,99}"
+# A name that ends in `.tgz`, `.tar` or `.tar.gz` is read by npm as a local FILE, never as a tag, so it is not a registry request either (the lookahead at the start says so, in any case).
+RANGE = r"(?!.*(?i:\.(?:tgz|tar(?:\.gz)?))\Z)[A-Za-z0-9*^~<>=][A-Za-z0-9 .+*^~<>=|_-]{0,99}"
 PLAIN_RANGE = re.compile(rf"^{RANGE}\Z")
 ALIAS = re.compile(rf"^npm:{PACKAGE}(?:@{RANGE})?\Z")  # `npm:string-width@^4.2.0`: another registry package under this name
 INTEGRITY = re.compile(r"^sha(?:1|256|384|512)-[A-Za-z0-9+/]{20,130}={0,2}\Z")
-EXACT_VERSION = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,50})?(?:\+[0-9A-Za-z.-]{1,50})?\Z")  # what a lockfile writes for an installed package: never a range, a tag or an address
+EXACT_VERSION = re.compile(r"^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}(?:-[0-9A-Za-z.-]{1,50})?(?:\+[0-9A-Za-z.-]{1,50})?\Z")  # what a lockfile writes for an installed package: never a range, a tag or an address
 MAX_LINE = 2_000  # characters of one line of a lockfile that Yarn or pnpm wrote (real lines stay under about 600)
 MAX_LINES = 1_000_000
 
@@ -110,12 +113,15 @@ def _required(graph: Graph) -> set[str]:
     return seen
 
 
-def layout(graph: Graph, *, limit: int = MAX_PLACES) -> dict[str, dict]:
+def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = None) -> dict[str, dict]:
     """The `packages` object of an npm lockfile (without the project's own `""` entry), as a dict sorted by path.
 
     The way npm does it, without the cleverness: packages are placed breadth first, the project's own first, so the versions the project asked for hold the top. A package goes to the top of the
     tree unless a different package of the same name is already on the way up from the one that asks for it; then it gets a folder of its own beside the asker. Walking up from the asker finds
-    the right package every time: nothing is placed anywhere that a package already placed would find first, because everything below a package is placed after that package's own folder."""
+    the right package every time: nothing is placed anywhere that a package already placed would find first, because everything below a package is placed after that package's own folder.
+
+    A package that clashes with the top is copied under every package that asks for it, and each copy lists everything the package needs, so the number of places does not bound the size of the file.
+    The size is estimated from the lists BEFORE any entry is written and refused above `max_bytes` (default `MAX_BYTES`), so the work and the output are bounded by the input and by that number."""
     packages = graph.packages
     top = _Place(None, "", None)
     count = 0
@@ -160,7 +166,19 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES) -> dict[str, dict]:
         for edge in edges:
             ensure(place, edge)
 
+    allowed = MAX_BYTES if max_bytes is None else max_bytes
+    weight: dict[str, int] = {}
+    estimate = 0
+    for place in placed:
+        if place.key not in weight:
+            owned = packages[place.key]  # type: ignore[index] - every placed place holds a key
+            weight[place.key] = sum(len(edge.name) + len(edge.spec) + 8 for edge in (*owned.dependencies, *owned.optional_dependencies))  # type: ignore[index]
+        estimate += weight[place.key] + len(place.path) + _ENTRY_BYTES  # type: ignore[index]
+        if estimate > allowed:
+            raise ConvertError(f"The packages would need a lockfile of more than {allowed:,} bytes to be written (some package is needed in many places at once, each with its own copy of everything it asks for).")
+
     required = _required(graph)
+    lists: dict[str, tuple[dict, dict]] = {}  # each package's two sorted lists, made once and copied into every place the package is
     entries: dict[str, dict] = {}
     for place in placed:
         pkg = packages[place.key]  # type: ignore[index] - every placed place holds a key
@@ -170,10 +188,16 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES) -> dict[str, dict]:
         entry["version"] = pkg.version
         entry["resolved"] = pkg.resolved
         entry["integrity"] = pkg.integrity
-        if pkg.dependencies:
-            entry["dependencies"] = {edge.name: edge.spec for edge in sorted(pkg.dependencies, key=lambda e: e.name)}
-        if pkg.optional_dependencies:
-            entry["optionalDependencies"] = {edge.name: edge.spec for edge in sorted(pkg.optional_dependencies, key=lambda e: e.name)}
+        if place.key not in lists:
+            lists[place.key] = (  # type: ignore[index]
+                {edge.name: edge.spec for edge in sorted(pkg.dependencies, key=lambda e: e.name)},
+                {edge.name: edge.spec for edge in sorted(pkg.optional_dependencies, key=lambda e: e.name)},
+            )
+        required_list, optional_list = lists[place.key]  # type: ignore[index]
+        if required_list:
+            entry["dependencies"] = dict(required_list)
+        if optional_list:
+            entry["optionalDependencies"] = dict(optional_list)
         if place.key not in required:
             entry["optional"] = True
         for field, values in (("os", pkg.os), ("cpu", pkg.cpu), ("libc", pkg.libc)):

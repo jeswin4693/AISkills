@@ -22,6 +22,7 @@ from skillforge.conductor.install_cache import InstallCache
 from skillforge.conductor.workspaces import Placed, mounts_for
 from skillforge.sandbox import Mount
 from tests.test_deps_workspaces import FIXTURE
+from tests.test_deps_workspaces_managers import PNPM, YARN
 
 
 def write(root: Path, rel: str, text: str) -> None:
@@ -137,3 +138,47 @@ def test_a_real_npm_workspaces_project_is_installed_and_its_tests_run_in_the_box
     entry = saved.mounts[0].host
     assert not (entry / "b" / "index.js").exists() and not (entry / "@demo" / "a" / "index.js").exists()  # the cache holds an empty mount point where npm made a link, never a package's own files
     assert (saved.workspaces[1].nested / "ms" / "package.json").is_file()
+
+
+@network
+@pytest.mark.parametrize("fixture, lock, saying", [(YARN, "yarn.lock", "Yarn"), (PNPM, "pnpm-lock.yaml", "pnpm")])
+def test_a_real_yarn_or_pnpm_workspaces_project_is_installed_and_its_tests_run_in_the_box(tmp_path, runner, fixture, lock, saying):
+    """Slice BR. The fixtures are the lockfiles the REAL tools wrote (Yarn 1.22.22, pnpm 9.15.9) for the same three packages as npm's: the lockfile is turned into an npm one by our code, the unchanged
+    `npm ci --ignore-scripts` installs it, and the tests start in `c`, which needs `@demo/a` (a sibling, written `workspace:^` for pnpm) and `is-odd`."""
+    files = {p.relative_to(fixture).as_posix(): p.read_text(encoding="utf-8") for p in sorted(fixture.rglob("*")) if p.is_file()}
+    assert lock in files and ("pnpm-workspace.yaml" in files) == (saying == "pnpm")
+    test = (
+        "const test = require('node:test');\nconst assert = require('node:assert');\n\n"
+        "test('workspace packages see each other and their own versions of a package', () => {\n"
+        "  const a = require('@demo/a');\n"
+        "  assert.strictEqual(a.ms, '2.0.0');\n"
+        "  assert.strictEqual(a.b.ms, '2.1.3');\n"
+        "  assert.strictEqual(require('ms/package.json').version, '2.0.0');\n"
+        "  assert.strictEqual(require('is-odd')(3), true);\n"
+        "});\n\n"
+        "test('a change proposed to a sibling is what its importers see', () => {\n"
+        "  assert.strictEqual(require('@demo/a').b.changed, true);\n"
+        "});\n"
+    )
+    sources = {
+        "packages/a/index.js": "module.exports = { ms: require('ms/package.json').version, b: require('b') };\n",
+        "packages/b/index.js": "module.exports = { ms: require('ms/package.json').version, changed: false };\n",
+        "packages/c/c.test.js": test,
+    }
+    root = project(tmp_path, {**files, **sources})
+    installer = PackageInstaller(InstallCache(tmp_path / "installs"), runner)
+    edit = {"packages/b/index.js": "module.exports = { ms: require('ms/package.json').version, changed: true };\n"}
+    report = run_checks(root, propose(root, edit), "node-test", runner, tmp_path / "work" / "copy", folder="packages/c", installer=installer)
+    packages = by_id(report)["packages"]
+    if packages.status != "passed" and "is not on this machine yet" in packages.detail:
+        pytest.skip(packages.detail)
+    assert packages.status == "passed" and "npm ci --ignore-scripts" in packages.detail and "workspace" in packages.detail, packages
+    assert f"{lock} was turned into an npm lockfile" in packages.detail, packages
+    before, after = report.tests["before"], report.tests["after"]
+    assert before["ran"] == 2 and after["ran"] == 2, report.as_dict()
+    assert len(before["failed"]) == 1 and after["failed"] == [], report.as_dict()
+    assert report.tests["newly_failing"] == [] and report.outcome == "nothing_found", report.as_dict()
+    assert not (root / "packages" / "b" / "node_modules").exists() and not (root / "node_modules").exists()
+    saved = installer.install("node", root, "packages/c")
+    assert saved.info["from_cache"] is True and [p.name for p in saved.workspaces] == ["@demo/a", "b", "c"]
+    assert (saved.workspaces[1].nested / "ms" / "package.json").is_file()  # b's own ms, below it

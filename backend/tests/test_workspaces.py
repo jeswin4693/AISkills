@@ -15,9 +15,9 @@ from skillforge.conductor.workspaces import MAX_WORKSPACES, WorkspaceRefused, ex
 from tests.test_deps import folder_link
 
 
-def refusal(call, *args) -> str:
+def refusal(call, *args, **kwargs) -> str:
     with pytest.raises(WorkspaceRefused) as caught:
-        call(*args)
+        call(*args, **kwargs)
     return " | ".join(caught.value.reasons)
 
 
@@ -314,3 +314,60 @@ def test_a_spelling_that_the_system_cannot_check_is_not_taken_as_right(tmp_path:
         patched.setattr(workspaces.os.path, "realpath", fails)
         with pytest.raises(WorkspaceRefused):
             expand(tmp_path, "", ("packages/a",))
+
+
+# ---- slice BR: Yarn's object form and pnpm's own list ------------------------------------------------------------------------------------------
+
+
+def test_yarns_object_form_is_read_when_it_is_asked_for():
+    assert read_patterns({"packages": ["packages/*", "apps/web"]}, allow_object=True) == ("packages/*", "apps/web")
+    assert read_patterns({"packages": ["a"], "nohoist": []}, allow_object=True) == ("a",)  # an empty nohoist asks for nothing
+
+
+def test_the_object_form_is_still_refused_unless_it_is_asked_for():
+    assert "object" in refusal(read_patterns, {"packages": ["a"]})
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"packages": ["a"], "nohoist": ["**/react"]},
+        {"packages": ["a"], "nohoist": {}},
+        {"packages": ["a"], "nohoist": ""},
+        {"packages": ["a"], "other": 1},
+        {"nohoist": []},
+        {},
+        {"packages": "a"},
+        {"packages": {"x": 1}},
+        {"packages": []},
+        {"packages": [".."]},
+        {"packages": ["**"]},
+    ],
+)
+def test_the_object_form_with_anything_but_a_plain_list_of_folders_is_refused_in_words(value: object):
+    assert refusal(read_patterns, value, allow_object=True)
+
+
+def test_a_refused_object_form_names_nohoist_and_never_repeats_what_it_held():
+    said = refusal(read_patterns, {"packages": ["a"], "nohoist": ["SECRET-MARKER-7Q"]}, allow_object=True)
+    assert "nohoist" in said and "SECRET-MARKER-7Q" not in said
+    said = refusal(read_patterns, {"packages": ["a"], "SECRET-MARKER-7Q": 1}, allow_object=True)
+    assert "SECRET-MARKER-7Q" not in said
+
+
+def test_the_words_of_a_refusal_name_the_list_they_are_about():
+    label = "'packages' in pnpm-workspace.yaml"
+    assert refusal(read_patterns, ["../x"], label=label).startswith(f"Entry 1 of {label}")
+    assert label in refusal(read_patterns, "packages/*", label=label)
+    assert label in refusal(read_patterns, [], label=label)
+    assert label in refusal(read_patterns, ["a"] * 51 + [str(i) for i in range(51)], label=label)
+    assert "'workspaces'" in refusal(read_patterns, ["../x"])  # the default is what it always was
+
+
+def test_the_object_form_and_nohoist_refusals_name_the_list_they_are_about_too():
+    label = "'packages' in pnpm-workspace.yaml"
+    assert label in refusal(read_patterns, {"packages": ["a"]}, label=label)  # the object form, where it is not read
+    assert label in refusal(read_patterns, {"packages": ["a"], "nohoist": ["x"]}, label=label, allow_object=True)
+    assert label in refusal(read_patterns, {"packages": ["a"], "other": 1}, label=label, allow_object=True)
+    assert "'workspaces'" in refusal(read_patterns, {"packages": ["a"]})
+    assert "'workspaces'" in refusal(read_patterns, {"packages": ["a"], "nohoist": ["x"]}, allow_object=True)

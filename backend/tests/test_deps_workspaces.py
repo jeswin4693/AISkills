@@ -236,12 +236,13 @@ def test_a_hostile_list_is_refused_in_words(tmp_path: Path):
     assert "Entry 1 of 'workspaces'" in refusal(tmp_path)
 
 
-def test_a_workspaces_project_with_a_yarn_or_pnpm_lockfile_says_what_is_not_read_yet(tmp_path: Path):
+def test_a_workspaces_project_with_a_yarn_lockfile_is_judged_by_the_yarn_reader_and_no_longer_skipped_as_not_read_yet(tmp_path: Path):
+    """Before slice BR a project with workspaces and a `yarn.lock` or `pnpm-lock.yaml` was refused outright; now the lockfile's own reader judges it (a file that lists nothing is refused in its words)."""
     target = ws_project(tmp_path)
     (target / "package-lock.json").unlink()
     write(tmp_path, "yarn.lock", "# yarn lockfile v1\n")
     said = refusal(tmp_path)
-    assert "workspaces" in said and "npm" in said and "yarn.lock" in said
+    assert "yarn.lock" in said and "does not list" in said and "not read yet" not in said
 
 
 def test_more_workspaces_than_the_limit_are_refused(tmp_path: Path):

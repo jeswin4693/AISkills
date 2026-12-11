@@ -170,7 +170,7 @@ def test_what_a_reader_returns_is_checked_again_by_the_npm_lockfile_rules(tmp_pa
     """A reader that let a package from somewhere else through (a bug, or a file that fooled it) still cannot reach the install: the written lockfile goes through `_check_lock` like npm's own."""
     project(tmp_path, "yarn1")
     evil = Pkg("ms", "2.1.3", "https://evil.example/ms-2.1.3.tgz", "sha512-" + "A" * 86 + "==")
-    monkeypatch.setattr(deps, "read_yarn", lambda _data, _package: Graph({"ms@2.1.3": evil}, (Edge("ms", "ms@2.1.3", "2.1.3"),)))
+    monkeypatch.setattr(deps, "read_yarn", lambda _data, _package, _members=(): Graph({"ms@2.1.3": evil}, (Edge("ms", "ms@2.1.3", "2.1.3"),)))
     assert "does not come from https://registry.npmjs.org" in refusal(read_node, tmp_path, "")
 
 

@@ -255,6 +255,20 @@ describe("what an install would do, in words", () => {
     expect(saved).toMatch(/saved copy from 2026-12-01 is used/); // both facts, whichever order
   });
 
+  it("names the package manager of a workspaces project by its lockfile, never calling a Yarn or pnpm project an npm one (slice BR)", () => {
+    const yarn = installSentence(install({ kind: "node", files: ["package.json", "packages/a/package.json", "yarn.lock"], packages: 4, workspaces: 1 }));
+    expect(yarn).toContain(" The project uses Yarn workspaces (1 workspace package): the packages of the project and of every workspace package are installed together,");
+    expect(yarn).not.toMatch(/\bnpm workspaces/); // `\b`: "pnpm workspaces" contains the letters "npm workspaces" too
+    expect(yarn).toContain("The Yarn lockfile is turned into an npm one before installing.");
+    const pnpm = installSentence(install({ kind: "node", files: ["package.json", "packages/a/package.json", "packages/b/package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml"], packages: 4, workspaces: 2 }));
+    expect(pnpm).toContain(" The project uses pnpm workspaces (2 workspace packages): ");
+    expect(pnpm).not.toMatch(/\bnpm workspaces/);
+    expect(pnpm).toContain("The pnpm lockfile is turned into an npm one before installing.");
+    const inner = installSentence(install({ kind: "node", files: ["web/package.json", "web/packages/a/package.json", "web/yarn.lock"], workspaces: 1 }));
+    expect(inner).toContain("The project uses Yarn workspaces"); // a lockfile in a sub-folder is still the project's
+    expect(installSentence(install({ kind: "node", files: ["package.json", "package-lock.json"], workspaces: 2 }))).toContain("The project uses npm workspaces");
+  });
+
   it("says a refused list cannot be installed, and leaves the reasons to be shown one by one as plain text", () => {
     const s = installSentence(install({ refused: ["requirements.txt line 3: x"], packages: 0 }));
     expect(s).toMatch(/cannot be installed/i);

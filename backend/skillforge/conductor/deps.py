@@ -820,16 +820,18 @@ def _translated(manifest: dict[str, Any], siblings: Mapping[str, str], owner: st
 def _workspace_list(root: Path, prefix: str, package: dict[str, Any], lock_name: str) -> tuple[bool, tuple[str, ...], tuple[str, ...]]:
     """Where a project says which folders are its workspace packages depends on the package manager whose lockfile it has (slice BR). npm reads `workspaces` of package.json, a list. Yarn 1 reads the
     same, as a list or as an object with a `packages` list. pnpm reads `packages` of `pnpm-workspace.yaml` and IGNORES the `workspaces` of package.json. Returns (whether the project lists workspaces at
-    all, the folders in one plain form each, the reasons the list cannot be used: fixed words, never a line of a file)."""
+    all, the folders in one plain form each, the reasons the list cannot be used: fixed words, never a line of a file). Slice BS: `**` and `!` are read; a Yarn list is read with `yarn=True` and a pnpm list with `pnpm=True`, which handle what the real
+    tools do differently (Yarn ignores `!`; npm and Yarn count the project's own folder for a bare `**`, pnpm does not)."""
     try:
         if lock_name == "pnpm-lock.yaml":
             rel = prefix + PNPM_WORKSPACE
             if not _present(root, rel):
                 return False, (), ()
-            return True, read_patterns(list(read_packages(_read(root, rel, PNPM_WORKSPACE_MAX))), label=_PNPM_LIST), ()
+            return True, read_patterns(list(read_packages(_read(root, rel, PNPM_WORKSPACE_MAX))), label=_PNPM_LIST, pnpm=True), ()
         if "workspaces" not in package:
             return False, (), ()
-        return True, read_patterns(package["workspaces"], allow_object=lock_name == "yarn.lock"), ()
+        yarn = lock_name == "yarn.lock"
+        return True, read_patterns(package["workspaces"], allow_object=yarn, yarn=yarn), ()
     except WorkspaceRefused as exc:
         return True, (), exc.reasons
     except Refused as exc:

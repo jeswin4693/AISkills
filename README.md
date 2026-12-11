@@ -548,7 +548,7 @@ A plan of tier 2 or 3 says "the person approves this phase". Until now that was 
 - **Packages for another system:** a Yarn file does not say which system a package is for, so `npm ci` installed every system's native binaries (389 MB against a 600 MB cache limit). The copier now leaves out a package whose own `os`, `cpu` or `libc` cannot be this system and says how many.
 - **Nothing else changed:** no model, no new route, no migration, no new library, nothing of any package runs.
 - **Tests:** backend **7,721 passed / 38 skipped / 0 failed** on Windows (about 385 new), Linux git 7,661 passed / 98 skipped / 0 failed in 3 min 28 s (34 of the skips are the copier tests: that container has no node), web 1,007 and a clean typecheck, browser suite not re-run (no route or page behaviour changed); **222 deliberate breaks in three rounds, all caught in the end** (52 first-round survivors: 48 closed with new tests, 4 dead checks deleted; one equivalent change); **one independent review: 0 Critical, 3 Important (a regular expression that took exponential time on a hostile pnpm key; a layout whose output size was not bounded; an empty lockfile ended in an unexpected error) and 6 Minor, all fixed test-first except one written down as a limit**.
-- **Limits, plainly:** Yarn 1 and pnpm 9/10 only; **no Yarn or pnpm workspaces yet (the next slice; npm workspaces are read since slice BQ)**; a few graphs where packages need each other in a circle and several versions exist are refused as "nested too deeply" although npm could lay them out; Yarn's file cannot say which packages have an install script; the layout is valid, not identical to npm's.
+- **Limits, plainly:** Yarn 1 and pnpm 9/10 only; **workspaces are read since slices BQ (npm) and BR (Yarn and pnpm)**; a few graphs where packages need each other in a circle and several versions exist are refused as "nested too deeply" although npm could lay them out; Yarn's file cannot say which packages have an install script; the layout is valid, not identical to npm's.
 
 ## npm workspaces in "Check the change" (slice BQ)
 
@@ -570,8 +570,30 @@ the tests of package `a` import ([doc](docs/npm-workspaces.md), [design](docs/su
 - **One independent review:** no Critical finding and no way out of the sandbox; **2 Important** (a package name that Windows folds or refuses, or two names that are one folder, passed the reader and failed only after the
   network install, or let one package's tests run against another's files; the listing cost was unbounded) and 6 Minor, all fixed test-first, then 24 more breaks of the fixes, all caught in the end.
 - **Limits, plainly:** a sibling is reached at `/node_modules/<name>`, not at its real folder (jest and vitest skip transforming files under `node_modules`); a sibling's built `dist/` is absent (nothing is built); at most 20
-  workspace packages, no nested workspaces; **Yarn and pnpm workspaces are the next slice (BR)**; a preview reads the package files once for each folder it offers (about 8 seconds on a hostile project, local only);
+  workspace packages, no nested workspaces; **Yarn and pnpm workspaces were added by slice BR**; a preview reads the package files once for each folder it offers (about 8 seconds on a hostile project, local only);
   no browser step shows the new sentence (the browser suite's scripted sandbox runs only a Python project).
+
+## Yarn 1 and pnpm workspaces in "Check the change" (slice BR)
+
+A workspaces project locked by `yarn.lock` or `pnpm-lock.yaml` was refused ("workspaces are read only with a package-lock.json"). "Check the change" now installs it the way slice BQ installs an npm one, and the tests of a
+workspace package run in the sandbox with the project's third-party packages **and the other workspace packages taken from the copy that holds the proposed change** ([doc](docs/yarn-pnpm-workspaces.md),
+[design](docs/superpowers/specs/2026-12-12-yarn-pnpm-workspaces-design.md)).
+
+- **The one idea:** the container, its flags and its one command (`npm ci --ignore-scripts`) are **unchanged**. Strict readers of ours read the file and the workspace list, lay the packages out as the `package-lock.json` npm
+  would write, and that file goes through the **same checks an npm lockfile gets**.
+- **Where the list is kept depends on the tool:** Yarn reads `workspaces` of `package.json` (a list, or `{packages}`; a non-empty `nohoist` is refused), pnpm reads `packages` of `pnpm-workspace.yaml` and **ignores**
+  `workspaces` of `package.json`. A small reader of our own (no YAML library) reads that file: only `packages`, everything else skipped and never evaluated, refusals by line number.
+- **Decisions copied from the real tools, then proved with them:** Yarn writes no entry for a workspace package or for a request a sibling satisfied, so a small **semver range reader** (`conductor/semver.py`) decides what Yarn
+  decided and answers "no" to anything it does not understand; pnpm's `workspace:*`, `^` and `~` are written for npm as plain ranges; **Yarn applies `resolutions` before it links a workspace** (shown with real Yarn 1.22.22), so a
+  resolution that names a workspace package is refused.
+- **Proven for real:** fixtures written by **real Yarn 1.22.22 and real pnpm 9.15.9**; the tree made from each equals the one made from real npm's file for the same project; 400 random workspace projects validated by the
+  **real npm library** (400 good, 0 bad; 30 also a real `npm ci --dry-run --offline`); the semver reader against npm's own `semver` (300,000 near-miss pairs, 0 unsafe "yes"); live with the real registry and the real sandbox.
+- **Tests:** backend **8,569 passed / 42 skipped / 0 failed** on Windows, Linux git **8,492 passed / 119 skipped / 0 failed**, web **1,009** and a clean typecheck, browser **214 of 214**; **122 deliberate breaks** (101 caught first time, 18 after a
+  stronger test, 1 dead check deleted, 2 harmless equivalents) and one in the page.
+- **One independent review:** no Critical finding and no way out of the sandbox; **2 Important** (a folder below a list that cannot be read was answered with untrue reasons; the semver reader said "yes" to `==1.0.0` and four
+  more shapes where npm says "no") and 5 Minor/suspected, one of them (Yarn `resolutions`) shown with real Yarn to be Important; all fixed test-first.
+- **Limits, plainly:** `**` and `!` in a list are still refused (pnpm projects often write `!`); Yarn `nohoist`, pnpm aliases, paths, `catalog:` and injected packages are refused in words; Yarn 2+ and other pnpm lockfile
+  versions are not read; a workspace package inside another's folder is refused for Yarn and pnpm; everything slice BQ lists still holds; the semver reader is checked against the host npm's copy of `semver`, not Yarn's own.
 
 ## Keep a suite in the plugin library (slice BH)
 

@@ -93,7 +93,7 @@ changes nothing (npm had already skipped those).
 ## Limits, said out loud
 
 - **Yarn 1 and pnpm 9/10 only.** Yarn 2+, pnpm 5-8 and Bun are not read.
-- **No workspaces** (`workspaces` in `package.json`, more than one importer in `pnpm-lock.yaml`): next slice (BR). npm's own workspaces have been read since slice BQ, [npm-workspaces.md](npm-workspaces.md).
+- **Workspaces** (`workspaces` in `package.json`, more than one importer in `pnpm-lock.yaml`) are read since slice BR, [yarn-pnpm-workspaces.md](yarn-pnpm-workspaces.md) (npm's own since slice BQ, [npm-workspaces.md](npm-workspaces.md)); without that, a `workspaces` list beside a `yarn.lock` or `pnpm-lock.yaml` was refused.
 - **Patched dependencies** (pnpm), **`dependenciesMeta`/injected packages**, packages with a non-registry `resolution`, and git/file/link/URL dependencies are refused.
 - **`resolutions` (Yarn) and `overrides` (pnpm)**: the lockfile already holds their outcome and is used as it is. But Yarn can rewrite a request so a key is not found; then the project is refused with a
   hint about `resolutions`.

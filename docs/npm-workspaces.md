@@ -8,7 +8,7 @@ every package's third-party packages together, and joins the packages to each ot
 2. the **other workspace packages**, taken from the **copy that holds the proposed change**, so a change proposed to package `b` is what the tests of package `a` import.
 
 Design and the measurements behind it: [design](superpowers/specs/2026-12-11-npm-workspaces-design.md). Related: [install-packages.md](install-packages.md) (the install, the cache, the sandbox),
-[yarn-pnpm.md](yarn-pnpm.md) (the other lockfiles), [check-the-change.md](check-the-change.md).
+[yarn-pnpm.md](yarn-pnpm.md) (the other lockfiles), [yarn-pnpm-workspaces.md](yarn-pnpm-workspaces.md) (Yarn and pnpm workspaces, slice BR, which reuse all of this), [check-the-change.md](check-the-change.md).
 
 ## What a person sees
 
@@ -33,7 +33,7 @@ Design and the measurements behind it: [design](superpowers/specs/2026-12-11-npm
 | Each package | Its `package.json` is read like the root's (size limit, strict JSON, no link), judged by the same request checks (no git, file or http packages, ...), and **written again** from what was understood: npm is given the checked text, never the project's. A package needs a plain **name** (with an optional `@scope/`, each part at most 100 characters, never `node_modules`) because the name is a folder in the box. Two packages with one name, or a package with `workspaces` of its own, are refused. **A name Windows cannot make a folder of** (a device name such as `nul`, `con` or `com1`, also with an extension, or a name that ends in a dot) is refused on every system, and so are **two names that differ only in capitals** (one folder on Windows and macOS): the host makes an empty folder with each name in the cache, and two names would share one mount point, so one package's tests would run against the other's files. |
 | Which project a folder belongs to | A folder with a lockfile of its own is read on its own. Otherwise the nearest ancestor whose `workspaces` list matches the folder is the workspace root, and the whole project is read from there. |
 | The lockfile | It must say what the folders say: the root entry lists the same workspaces; each workspace folder has an entry (no address, no hash, no link) and each `node_modules/<name>` is exactly `{"resolved": "<folder>", "link": true}`; a package below a workspace (`packages/b/node_modules/ms`) is judged like any other package (registry only, integrity hash). Those entries are not counted as packages. The project's own entry (`""`) must be there: without it the list in `package.json` would be compared with nothing. |
-| Yarn and pnpm | `workspaces` with a `yarn.lock` or `pnpm-lock.yaml` is refused in words that say so (slice BR). |
+| Yarn and pnpm | read since slice BR: their lockfile is turned into the npm one and goes through these same rules ([yarn-pnpm-workspaces.md](yarn-pnpm-workspaces.md)). |
 
 ## How it is installed
 
@@ -109,7 +109,7 @@ Not changed, on purpose: the reads are **not shared** between the folders a prev
 
 ## Limits, plainly
 
-- **npm workspaces only.** Yarn and pnpm workspaces are the next slice (BR).
+- **npm workspaces only, in this slice.** Yarn and pnpm workspaces were added by slice BR, [yarn-pnpm-workspaces.md](yarn-pnpm-workspaces.md).
 - A sibling is reached at `/node_modules/<name>`, not at its real folder. A runner that skips files under `node_modules` (jest's default `transformIgnorePatterns`) will not transform a sibling's TypeScript
   source, and a sibling loaded both by name and by a relative path is two module instances. Such failures appear in the "before" run too, and the before run decides what is compared.
 - A package that needs a sibling's **built output** (`dist/`) fails in both runs: nothing is built, because nothing of the project may run while installing.

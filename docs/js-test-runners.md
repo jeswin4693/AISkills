@@ -80,7 +80,7 @@ Real runs on 2026-12-10: Docker in WSL, the real install, the real registry, the
 - **A report longer than about 800 tests** is cut by the sandbox's output limit and cannot be read: "could not run", with that reason.
 - **vitest's output box shows the JSON the runner printed**, not a summary (it prints nothing else).
 - **Python 3.13 and Node 22 only**, whatever the project targets; tests that need a compiled native package, a database or the network are "could not run" or failures, like any other.
-- **Not here:** mocha, ava, tap and jasmine; workspaces (the next slice; Yarn 1 and pnpm projects are read since slice BP, [yarn-pnpm.md](yarn-pnpm.md)); running TypeScript through a compiler of ours.
+- **Not here:** mocha, ava, tap and jasmine; Yarn and pnpm workspaces (the next slice; npm workspaces are read since slice BQ, [npm-workspaces.md](npm-workspaces.md), and Yarn 1 and pnpm projects since slice BP, [yarn-pnpm.md](yarn-pnpm.md)); running TypeScript through a compiler of ours.
 - A test's name is the project's text. It reaches a person only as a plain name (printable, bounded), never as markup.
 
 ## Files

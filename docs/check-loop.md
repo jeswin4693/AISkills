@@ -74,7 +74,7 @@ Section **8. Run it** has, before **Start**, a section **Let the model check its
 
 ## Limits, said out loud
 
-- A check **cannot be stopped once started**; **Stop after this step** takes effect after it (up to about ten minutes). Three checks can take about half an hour at worst.
+- A check the model asks for **cannot be stopped once started**; **Stop after this step** takes effect after it (up to about ten minutes). Three checks can take about half an hour at worst. (A check you start yourself on the page has a **Stop this check** button since slice BT: [stop-a-check.md](stop-a-check.md); the model's own check does not read it, and giving it the run's stop is a possible next step.)
 - **The model can weaken a test.** The page shows which test files were changed; it does not prevent it.
 - The stop rule needs names: when slice AU could only compare exit codes it cannot apply, and a test that fails differently each time under one name still counts as the same test. **A real model has not yet been seen to trigger it.**
 - A pass is **evidence, never proof**: slice AU's wording is unchanged. Tests that need nothing the box lacks, Python 3.13 and Node 22 only, unless the person ticks the install (slice AV's limits apply unchanged).

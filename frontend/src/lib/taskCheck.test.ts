@@ -8,7 +8,7 @@ import type { TaskCheck, TaskCheckInstall, TaskCheckOffer, TaskCheckOutcome, Tas
 const OUTCOMES: TaskCheckOutcome[] = ["stale", "patch_fails", "syntax_errors", "tests_regressed", "nothing_found", "not_run"];
 
 function install(over: Partial<TaskCheckInstall> = {}): TaskCheckInstall {
-  return { kind: "python", files: ["requirements.txt"], packages: 12, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, ...over };
+  return { kind: "python", files: ["requirements.txt"], packages: 12, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, workspaces: 0, ...over };
 }
 
 function offer(over: Partial<TaskCheckOffer> = {}): TaskCheckOffer {
@@ -241,6 +241,20 @@ describe("what an install would do, in words", () => {
     expect(installSentence(install({ kind: "python", files: ["requirements.txt"] }))).not.toMatch(/turned into/i);
   });
 
+  it("says an npm workspaces project is installed together and that the tests are given the workspace packages from the copy (slice BQ)", () => {
+    const files = ["package.json", "packages/a/package.json", "packages/b/package.json", "package-lock.json"];
+    const ws = installSentence(install({ kind: "node", files, packages: 7, workspaces: 3 }));
+    expect(ws).toContain("7 packages listed in package.json, packages/a/package.json, packages/b/package.json, package-lock.json");
+    expect(ws).toContain(" The project uses npm workspaces (3 workspace packages): the packages of the project and of every workspace package are installed together,");
+    expect(ws).toContain("the tests are given the workspace packages themselves from the copy, so a proposed change to one is seen by the others.");
+    expect(installSentence(install({ kind: "node", workspaces: 1 }))).toContain("(1 workspace package)");
+    expect(installSentence(install({ kind: "node", workspaces: 0 }))).not.toMatch(/workspace/i); // a project without them says nothing about them
+    expect(installSentence(install({ kind: "node", workspaces: 3, refused: ["x"], packages: 0 }))).not.toMatch(/workspace/i); // a refused list says it is refused and nothing else
+    const saved = installSentence(install({ kind: "node", workspaces: 2, needs_network: false, cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }));
+    expect(saved).toMatch(/workspaces \(2 workspace packages\)/);
+    expect(saved).toMatch(/saved copy from 2026-12-01 is used/); // both facts, whichever order
+  });
+
   it("says a refused list cannot be installed, and leaves the reasons to be shown one by one as plain text", () => {
     const s = installSentence(install({ refused: ["requirements.txt line 3: x"], packages: 0 }));
     expect(s).toMatch(/cannot be installed/i);
@@ -250,7 +264,7 @@ describe("what an install would do, in words", () => {
   it("never calls an install safe, trusted or verified", () => {
     const all = [
       install(), install({ kind: "node", install_scripts: 2 }), install({ floating: true }), install({ refused: ["a"] }), install({ cached: { installed_at: "2026-12-01T10:00:00+00:00", floating: false } }),
-      install({ files: ["pyproject.toml"], not_read: ["docs", "and 3 more"] }),
+      install({ files: ["pyproject.toml"], not_read: ["docs", "and 3 more"] }), install({ kind: "node", workspaces: 3 }),
     ];
     for (const i of all) expect(installSentence(i)).not.toMatch(/\b(safe|secure|trusted|verified|harmless)\b/i);
   });

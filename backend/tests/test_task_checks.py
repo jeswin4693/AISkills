@@ -603,8 +603,8 @@ FOLDERS = {
 SAVED = Entry("k" * 32, Path("/never/shown/entry"), "2026-12-01T10:00:00+00:00", False, 1)
 
 
-def to_install(kind: str = "python", packages: int = 1, *, cached: Entry | None = None, pytest: bool = False, refused: tuple[str, ...] = (), not_read: tuple[str, ...] = ()) -> InstallPlan:
-    return InstallPlan(kind, () if refused else ("requirements.txt",), 0 if refused else packages, 0, False, refused, cached, has_pytest=pytest, not_read=not_read)
+def to_install(kind: str = "python", packages: int = 1, *, cached: Entry | None = None, pytest: bool = False, refused: tuple[str, ...] = (), not_read: tuple[str, ...] = (), workspaces: int = 0) -> InstallPlan:
+    return InstallPlan(kind, () if refused else ("requirements.txt",), 0 if refused else packages, 0, False, refused, cached, has_pytest=pytest, not_read=not_read, workspaces=workspaces)
 
 
 class ScriptedInstaller:
@@ -649,7 +649,7 @@ def test_the_preview_offers_every_folder_and_says_what_an_install_would_do_witho
     assert [(t["folder"], t["id"]) for t in view["tests"]] == [("", "python-unittest"), ("backend", "python-pytest"), ("backend", "python-unittest"), ("svc", "python-unittest")]
     by = {(t["folder"], t["id"]): t for t in view["tests"]}
     assert by[("backend", "python-unittest")]["install"] == {
-        "kind": "python", "files": ["requirements.txt"], "packages": 1, "install_scripts": 0, "floating": False, "refused": [], "cached": None, "needs_network": True, "not_read": [],
+        "kind": "python", "files": ["requirements.txt"], "packages": 1, "install_scripts": 0, "floating": False, "refused": [], "cached": None, "needs_network": True, "not_read": [], "workspaces": 0,
     }
     assert by[("svc", "python-unittest")]["install"]["cached"] == {"installed_at": "2026-12-01T10:00:00+00:00", "floating": False}  # a saved entry: its date, never its place on disk
     assert by[("svc", "python-unittest")]["install"]["needs_network"] is False

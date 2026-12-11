@@ -6,7 +6,7 @@ import type { TaskCheckInstall, TaskCheckOffer, TaskCheckPreview } from "./types
 // that a runner has to be one of the project's own packages, so the install has to be ticked for it, exactly as for pytest.
 
 function install(over: Partial<TaskCheckInstall> = {}): TaskCheckInstall {
-  return { kind: "node", files: ["package.json", "package-lock.json"], packages: 40, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, ...over };
+  return { kind: "node", files: ["package.json", "package-lock.json"], packages: 40, install_scripts: 0, floating: false, refused: [], not_read: [], cached: null, needs_network: true, workspaces: 0, ...over };
 }
 
 function offer(over: Partial<TaskCheckOffer> = {}): TaskCheckOffer {

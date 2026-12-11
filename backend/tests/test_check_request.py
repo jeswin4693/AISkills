@@ -107,3 +107,10 @@ def test_the_sandbox_state_says_ready_not_ready_none_and_a_sandbox_that_cannot_b
 def test_the_manual_check_uses_the_moved_names_and_rules():
     assert tc.SENDS_PACKAGES is cr.SENDS_PACKAGES and tc.Bound is cr.Bound and tc.offers is cr.offers and tc.request_for is cr.request_for
     assert cr.Bound(ScriptedInstaller(), False)._allow_network is False
+
+
+def test_the_preview_says_how_many_workspace_packages_the_project_has():
+    """Slice BQ: an npm workspaces project is installed together and the box is given its own packages from the copy; the page says so before anything is sent. 0 for every other project."""
+    assert cr.install_view(to_install(workspaces=3))["workspaces"] == 3
+    assert cr.install_view(to_install())["workspaces"] == 0
+    assert cr.install_view(to_install(refused=("The 'workspaces' of package.json cannot be used.",), workspaces=0))["workspaces"] == 0  # a refused list installs nothing

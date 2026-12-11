@@ -66,7 +66,10 @@ export function canCheck(run: Pick<TaskRun, "status" | "proposed">): string | nu
   return null;
 }
 
-/** Polling while the check works (a copy is being made, or the sandbox is running tests). A finished or failed check is final. */
+/** What the page says when the server's own words are missing from a stopped check (it always sends them): the same sentence the server writes. */
+export const STOPPED_SENTENCE = "You stopped this check before it finished. Nothing it found is shown, because part of a check is not a check.";
+
+/** Polling while the check works (a copy is being made, or the sandbox is running tests). A finished, failed or stopped check is final. */
 export const pollAfterCheck = (status: TaskCheckStatus): number | null => (status === "working" ? 1500 : null);
 
 const TEST_LABELS: Record<string, string> = {
@@ -259,6 +262,7 @@ export function suiteLine(run: TaskCheckSuiteRun | null): string {
 export function checkLine(c: Pick<TaskCheck, "created_at" | "status" | "outcome" | "tests_choice" | "request">): string {
   const when = formatWhen(c.created_at);
   if (c.status === "working") return `${when} · Checking…`;
+  if (c.status === "stopped") return `${when} · You stopped this check`;
   if (c.status === "failed" || c.outcome === "") return `${when} · The check did not finish`;
   return `${when} · ${OUTCOME_LABEL[c.outcome]} · ${requestLine(c.tests_choice, c.request)}`;
 }

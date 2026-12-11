@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import secrets
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -186,10 +187,13 @@ class PackageInstaller:
 
     # ---- installing -----------------------------------------------------------------------------------------------------------------------
 
-    def install(self, kind: str, root: Path, folder: str, *, allow_network: bool = True) -> InstallResult:
+    def install(self, kind: str, root: Path, folder: str, *, allow_network: bool = True, stop: threading.Event | None = None) -> InstallResult:
         """Install the packages in `folder` unless an entry already holds them; return what the tests are given. A project's problem is a result ("could not run"), never an exception, and
         nothing is kept after one. With `allow_network` false a saved entry is still used, but when there is none nothing is made: the container (which has a network) is not started. A check
-        asked for without the confirmation that package names are sent (because the packages were saved then) is run this way, so it can never send them after all if the entry was removed."""
+        asked for without the confirmation that package names are sent (because the packages were saved then) is run this way, so it can never send them after all if the entry was removed.
+
+        A `stop` (slice BT) that is set ends the install container and raises `sandbox.Cancelled`, which is a `BaseException` and so passes the catch-all below on purpose: the person asked
+        for the check to end, which is not "could not run". Nothing is kept (the cache removes its private folder on any exit, `_discard` removes the staging folder)."""
         spec = _kind(kind)
         try:
             deps = self._read(kind, root, folder)
@@ -214,7 +218,7 @@ class PackageInstaller:
                     "Ask for the check again and confirm.", info,
                 )
             else:
-                entry = self.cache.make(key, floating=floating, packages=deps.packages, build=lambda out: self._build(spec, deps, out))
+                entry = self.cache.make(key, floating=floating, packages=deps.packages, build=lambda out: self._build(spec, deps, out, stop))
         except InstallFailed as exc:
             return _could_not_run(str(exc), info)
         except SandboxUnavailable as exc:  # no engine, or the image is not on this machine (the message carries the pull command)
@@ -272,7 +276,7 @@ class PackageInstaller:
             return f"Installed {deps.packages} packages from {files} with npm ci --ignore-scripts, so no package's setup code ran.{skipped}{converted}"
         return f"Installed {deps.packages} packages from {files}, wheels only, so no setup code ran.{left_out}"
 
-    def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path) -> None:
+    def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path, stop: threading.Event | None = None) -> None:
         """Fill `out` (the cache's private folder, mounted writable as /out): stage the inputs and our copier, run the install container, check how it ended."""
         if isinstance(deps, NodeDeps):
             for ws in deps.workspaces:  # the host makes an empty folder with each name once the install is done: a path the disk cannot hold is found now, not after minutes of npm
@@ -293,7 +297,7 @@ class PackageInstaller:
                     (inputs / ws.path / "package.json").write_bytes(ws.manifest)
             (tools / spec.tool).write_bytes((ASSETS / spec.tool).read_bytes())
             mounts = (Mount(inputs, "/in"), Mount(tools, "/tools"), Mount(out, "/out", writable=True))
-            watch = Watch(lambda: measure(out), ENTRY_MAX_BYTES, ENTRY_MAX_FILES)
+            watch = Watch(lambda: measure(out), ENTRY_MAX_BYTES, ENTRY_MAX_FILES, stop=stop)
             script = NODE_WS_INSTALL_SCRIPT if isinstance(deps, NodeDeps) and deps.workspaces else spec.script
             run = self.runner.install(spec.image, mounts, ("sh", "-c", script), INSTALL_LIMITS, workdir="/tmp", env=dict(spec.env), watch=watch)
         finally:

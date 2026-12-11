@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import {
   LIMITS_SENTENCE, NONE, OUTCOME_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence, notOfferedLine,
-  offerKey, offerOf, outcomeTone, outputCutNote, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
+  STOPPED_SENTENCE, offerKey, offerOf, outcomeTone, outputCutNote, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
 } from "@/lib/taskCheck";
 import type { TaskCheck, TaskCheckOffer, TaskCheckPreview, TaskRun } from "@/lib/types";
 import { useTaskCheck } from "@/lib/useTaskCheck";
@@ -42,6 +42,8 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
   const [startError, setStartError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false); // Stop was pressed and the server has been asked: the check ends by itself within a couple of seconds, and the polling shows it
+  const [stopError, setStopError] = useState<string | null>(null);
   const { check, error, adopt, stalled, recheck } = useTaskCheck(run.id, checkId);
 
   async function refresh(select = false) {
@@ -96,9 +98,15 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
   useEffect(() => {
     if (status) void refresh(); // a check that ended changes the list
     if (status) onChanged?.(); // and what section 10 shows: the last check of the change, and whether one is going (it refuses an apply meanwhile)
-    if (status === "done" || status === "failed") void reloadPreview(); // and may have saved the project's packages
+    if (status === "done" || status === "failed" || status === "stopped") void reloadPreview(); // and may have saved the project's packages (a check stopped after its install did)
+    if (status !== "working") setStopping(false); // the press has had its effect (or the check ended on its own first)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status]);
+
+  useEffect(() => {
+    setStopping(false); // another check is shown: the press belonged to the one before
+    setStopError(null);
+  }, [checkId]);
 
   const choice = picked ?? (preview ? defaultChoice(preview) : NONE);
   const offer: TaskCheckOffer | null = preview ? offerOf(preview, choice) : null;
@@ -137,6 +145,18 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
       void reloadPreview(); // the refusal may be about what the page believed (a saved copy that is gone): show what is true now
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function stop(c: TaskCheck) {
+    setStopping(true);
+    setStopError(null);
+    try {
+      adopt(await api.stopTaskCheck(run.id, c.id)); // the check as it is now (still working): polling goes on until the server says it was stopped
+    } catch (err) {
+      setStopping(false); // a refusal (it ended first, or it is not yours): say it, and let the person press again if it is still going
+      setStopError(err instanceof Error ? err.message : String(err));
+      recheck();
     }
   }
 
@@ -312,13 +332,32 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
           <div className="flex flex-wrap items-center gap-2">
             {check.status === "working" && <Badge tone="info">Checking</Badge>}
             {check.status === "failed" && <Badge tone="bad">Did not finish</Badge>}
+            {check.status === "stopped" && <Badge tone="warn">Stopped</Badge>}
             {check.status === "done" && check.outcome !== "" && <Badge tone={TONE[outcomeTone(check.outcome)]}>{OUTCOME_LABEL[check.outcome]}</Badge>}
             <span className="text-muted">{requestLine(check.tests_choice, check.request)}</span>
           </div>
           {check.status === "working" && (
-            <p role="status" aria-live="polite" className="flex items-center gap-2">
-              <Spinner /> {workingSentence(check)}
-            </p>
+            <div className="space-y-1.5">
+              <p role="status" aria-live="polite" className="flex items-center gap-2">
+                <Spinner /> {workingSentence(check)}
+              </p>
+              <Button variant="secondary" disabled={stopping} onClick={() => void stop(check)}>
+                {stopping ? "Stopping…" : "Stop this check"}
+              </Button>
+              {stopError && (
+                <Alert tone="bad" title="The check could not be stopped" onDismiss={() => setStopError(null)}>
+                  {stopError}
+                </Alert>
+              )}
+            </div>
+          )}
+          {check.status === "stopped" && (
+            <div className="space-y-1">
+              <p role="status" aria-live="polite">
+                {check.error || STOPPED_SENTENCE}
+              </p>
+              <p className="text-muted">Press &ldquo;Check the change&rdquo; to run it again.</p>
+            </div>
           )}
           {check.status === "failed" && (
             <Alert tone="bad" title="The check did not finish">

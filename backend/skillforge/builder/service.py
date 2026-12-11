@@ -48,7 +48,7 @@ from .repository import check_seed, record_evidence, seed_view
 from .retention import UsageRetention, keep_days_from_env
 from .scans import ScanRuns
 from .task_applies import TaskApplies
-from .task_checks import TaskChecks
+from .task_checks import CheckStops, TaskChecks
 from .task_commits import TaskCommits, UnsavedEndings
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
@@ -101,6 +101,8 @@ class Builder:
         self.space = PersonSpace(self.db, limits, self._person_folders)
         # Commit endings the database refused (slice BA, task 5): `task_commits` is made again for every request, so what one request could not write must live here, where the next one finds it.
         self.unsaved_commits = UnsavedEndings()
+        # The stop signal of every check that is working (slice BT): `task_checks` is made again for every request too, and the request that presses Stop is not the one that started the check.
+        self.check_stops = CheckStops()
 
     @classmethod
     def default(
@@ -194,7 +196,7 @@ class Builder:
     def task_checks(self) -> TaskChecks:
         """Checks of a run's proposed change (slice AU): the edits are put into a throwaway copy of the project and four checks run on the copy in the Docker sandbox. No model is asked and the
         person's folder is only read. It is off in the hosted version (the routes say so)."""
-        return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks", self.installer)
+        return TaskChecks(self.db, self.runner, self.check_runner, self.task_runs, self.builds_root.parent / "checks", self.installer, self.check_stops)
 
     @property
     def task_applies(self) -> TaskApplies:

@@ -40,8 +40,9 @@ class Bound:
         self._installer = installer
         self._allow_network = allow_network
 
-    def install(self, kind: str, root: Path, folder: str = "") -> InstallResult:
-        return self._installer.install(kind, root, folder, allow_network=self._allow_network)
+    def install(self, kind: str, root: Path, folder: str = "", **more: Any) -> InstallResult:
+        """`more` is the installer's own extras (slice BT: `stop`), handed on only when `run_checks` gave them."""
+        return self._installer.install(kind, root, folder, allow_network=self._allow_network, **more)
 
 
 def sandbox_state(runner: CheckRunner | None) -> dict[str, Any]:

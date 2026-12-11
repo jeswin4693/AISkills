@@ -16,11 +16,12 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from ..conductor import check_copy
 from ..conductor.actions import Proposal
@@ -32,7 +33,7 @@ from ..conductor.loop_check import digest_of
 from ..conductor.runner import RunState
 from ..db import LOCAL_USER_ID, Database, TaskApply, TaskCheck, TaskRun
 from ..library.remove import remove_tree
-from ..sandbox import INSTALL_LIMITS
+from ..sandbox import INSTALL_LIMITS, Cancelled
 from .check_request import SENDS_PACKAGES, Bound, offers, request_for, sandbox_state
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
@@ -58,6 +59,42 @@ NOT_RUN = (
     "Whether the change is right: a check finds the problems it can see, and a change can pass every check and still be wrong.",
 )
 _NO_REQUEST = {"folder": "", "install": False, "confirmed": False}  # what a record without a usable request is run as: exactly the check that existed before packages could be installed
+STOPPED_WORDS = "You stopped this check before it finished. Nothing it found is shown, because part of a check is not a check."  # the whole record of a stopped check: no verdict, no report
+
+
+class CheckStops:
+    """The stop signal of every check that is working in this server (slice BT, docs/stop-a-check.md): one `threading.Event` for each, by the check's id.
+
+    It is a plain in-memory registry and not a database column on purpose: a check lives only in this server's job runner (a restart fails every working check, `Database.recover_interrupted`), so
+    the signal needs to live no longer than the process. It is kept on the `Builder`, because `Builder.task_checks` makes a new `TaskChecks` for every request, and the press that stops a check
+    comes in a different request from the one that started it. An event is made when a check is started (so a press can never miss it, even before a worker picks the job up) and dropped when
+    the job ends."""
+
+    def __init__(self) -> None:
+        self._events: dict[str, threading.Event] = {}
+        self._lock = threading.Lock()
+
+    def event(self, cid: str) -> threading.Event:
+        """The signal of this check: made if there is none yet."""
+        with self._lock:
+            return self._events.setdefault(cid, threading.Event())
+
+    def request(self, cid: str) -> bool:
+        """Set the signal of this check. False when no job holds one (nobody is working on it)."""
+        with self._lock:
+            found = self._events.get(cid)
+        if found is None:
+            return False
+        found.set()
+        return True
+
+    def drop(self, cid: str) -> None:
+        with self._lock:
+            self._events.pop(cid, None)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._events)
 
 
 def request_of(row: TaskCheck) -> dict[str, Any]:
@@ -87,13 +124,16 @@ def check_view(row: TaskCheck) -> dict[str, Any]:
 
 
 class TaskChecks:
-    def __init__(self, db: Database, runner: JobRunner, checks: CheckRunner, runs: TaskRuns, work_root: Path, installer: PackageInstaller) -> None:
+    def __init__(
+        self, db: Database, runner: JobRunner, checks: CheckRunner, runs: TaskRuns, work_root: Path, installer: PackageInstaller, stops: CheckStops | None = None,
+    ) -> None:
         self.db = db
         self.runner = runner
         self.checks = checks  # the sandbox: the real one, or a scripted one in a test
         self.runs = runs
         self.work_root = Path(work_root)  # where a check's throwaway copy is made; each is its own folder, named by the check's id
         self.installer = installer  # the project's packages (slice AV): read, installed into a saved folder, and handed to the tests
+        self.stops = stops if stops is not None else CheckStops()  # the Builder's, so a press in one request reaches a check started in another (slice BT)
 
     # ---- what would run ---------------------------------------------------------------------------------------------
 
@@ -188,7 +228,12 @@ class TaskChecks:
                 id=cid, created_at=stamp, updated_at=stamp, user_id=run.user_id, run_id=run.id, status="working", outcome="", tests_choice=tests, result={"request": request}, error="",
                 proposals_digest=digest_of(proposals),  # which change this check is about: the apply step shows what the last check found about THESE proposals and nothing else
             ))
-        self.runner.submit(self._execute, cid)
+            self.stops.event(cid)  # its stop signal exists from the moment the row does, so a press can never find a working check with none
+        try:
+            self.runner.submit(self._execute, cid)
+        except BaseException:
+            self.stops.drop(cid)
+            raise
         return self.get(run.id, cid, user)
 
     def get(self, rid: str, cid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
@@ -206,8 +251,21 @@ class TaskChecks:
         with self.db.session() as s:
             row = self._check_row(s, rid, cid, user)
             if row.status == "working":
-                raise WrongState("This check is still going. Wait for it to finish, then delete it.")
+                raise WrongState("This check is still going. Stop it or wait for it to finish, then delete it.")
             s.delete(row)
+
+    def stop(self, rid: str, cid: str, user: str = LOCAL_USER_ID) -> dict[str, Any]:
+        """Ask a working check to stop (slice BT, docs/stop-a-check.md). The check is returned as it is NOW: still `working`, because its own job ends it (the sandbox call in progress is killed and
+        no other starts, normally within a couple of seconds); a page polls until it says `stopped`. 404 for a check that is not this person's, 409 for one that is not working. A working check that no
+        job holds a signal for (a worker that died) is ended here, so it is never left `working` for ever."""
+        with self.db.session() as s:
+            row = self._check_row(s, rid, cid, user)
+            working = row.status == "working"
+        if not working:
+            raise WrongState("This check is not going, so there is nothing to stop.")
+        if not self.stops.request(cid):
+            self._stopped(cid)
+        return self.get(rid, cid, user)
 
     # ---- the background job -----------------------------------------------------------------------------------------
 
@@ -224,12 +282,29 @@ class TaskChecks:
                 # what the check was asked for stays on the failed row too, so the page can still say "Install: yes, in backend"
                 row.status, row.outcome, row.result, row.error, row.updated_at = "failed", "", {"request": request_of(row)}, message, _stamp()
 
+    def _stopped(self, cid: str) -> None:
+        """Record that the person stopped this check: `stopped`, with no outcome and no report (what it was asked for stays, as on a failed one). Only a check that is still `working` is changed, in
+        one statement: a stop that comes just after the check finished must not turn its report into a stop."""
+        with self.db.session() as s:
+            row = s.get(TaskCheck, cid)
+            if row is None:  # a run deleted while its check worked takes the check with it
+                return
+            asked = request_of(row)
+            s.execute(
+                update(TaskCheck).where(TaskCheck.id == cid, TaskCheck.status == "working").values(
+                    status="stopped", outcome="", result={"request": asked}, error=STOPPED_WORDS, updated_at=_stamp(),
+                )
+            )
+
     def _execute(self, cid: str) -> None:
         """Make the copy, run the checks, record how it ended. Never raises: a thread pool would swallow it. The copy is removed by `run_checks` whatever happens.
+
+        A stop (`Cancelled`, a `BaseException` on purpose: see `sandbox.docker.Cancelled`) is caught here by name and recorded as `stopped`; the signal is dropped when the job ends, whichever way.
 
         The request (folder, install, confirmation) is read back from the saved row, not carried in memory, so a check that a restart re-runs asks for exactly what the person asked for. When
         the person did not confirm that package names are sent, the installer is bound to `allow_network=False`: a saved copy that has gone by now is a plain "could not install", never a
         silent download."""
+        stop = self.stops.event(cid)
         try:
             with self.db.session() as s:
                 check = s.get(TaskCheck, cid)
@@ -239,14 +314,18 @@ class TaskChecks:
                 return
             installer = Bound(self.installer, request["confirmed"]) if request["install"] else None
             report = run_checks(
-                self._folder(run), self._proposals(run), check.tests_choice, self.checks, self.work_root / cid, folder=request["folder"], installer=installer,
+                self._folder(run), self._proposals(run), check.tests_choice, self.checks, self.work_root / cid, folder=request["folder"], installer=installer, stop=stop,
             )
             self._finish(cid, {**report.as_dict(), "request": request})
+        except Cancelled:
+            self._stopped(cid)
         except (CheckRefused, BuilderError, FolderRefused) as exc:  # said in words: a project too large to copy, a folder that moved, a test folder that is not in the project
             self._fail(cid, str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("task check %s failed", cid)
             self._fail(cid, f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+        finally:
+            self.stops.drop(cid)
 
     # ---- leftovers --------------------------------------------------------------------------------------------------
 

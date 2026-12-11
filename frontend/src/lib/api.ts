@@ -238,6 +238,8 @@ export const api = {
   startTaskCheck: (run: string, body: TaskCheckStartBody) => post<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks`, body),
   taskChecks: (run: string) => get<TaskCheck[]>(`/api/task-runs/${encodeURIComponent(run)}/checks`),
   taskCheck: (run: string, id: string) => get<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`),
+  /** Ask a working check to stop (slice BT). It answers with the check as it is now, still `working`; it ends as `stopped` within a couple of seconds, so keep polling. 409 when it is not working. */
+  stopTaskCheck: (run: string, id: string) => post<TaskCheck>(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}/stop`, {}),
   deleteTaskCheck: async (run: string, id: string) =>
     json<{ deleted: boolean }>(await send(`/api/task-runs/${encodeURIComponent(run)}/checks/${encodeURIComponent(id)}`, { method: "DELETE" })),
 

@@ -262,10 +262,17 @@ def task_runs_router() -> APIRouter:
 
     @r.delete("/task-runs/{rid}/checks/{cid}")
     def delete_check(rid: str, cid: str, request: Request) -> dict:
-        """Delete a finished check. 409 while it is still going."""
+        """Delete a finished check. 409 while it is still going: stop it first (below) or wait."""
         _off(request)
         get_builder(request.app).task_checks.delete(rid, cid, user=user_id(request))
         return {"deleted": True}
+
+    @r.post("/task-runs/{rid}/checks/{cid}/stop")
+    def stop_check(rid: str, cid: str, request: Request) -> dict:
+        """Ask a working check to stop (slice BT, docs/stop-a-check.md). The running sandbox call is ended and no other starts; the check is returned as it is now, still `working`, and ends as
+        `stopped` (no verdict, no report) within a couple of seconds: poll it. 409 when it is not working, 404 when it is not this person's."""
+        _off(request)
+        return get_builder(request.app).task_checks.stop(rid, cid, user=user_id(request))
 
     # ---- writing a run's change into the folder, and taking it back (slice AX, docs/apply-change.md) -----------------------
     # These are the only routes of a run that write to the person's own folder. They ask for a typed confirmation of exactly the change that was read, never run a model, a command or the

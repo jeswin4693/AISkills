@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ..library.remove import remove_tree
-from ..sandbox import DockerRunner, ImageNotPulled, InstallRun, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable, Watch, probe_sandbox, run_install
+from ..sandbox import Cancelled, DockerRunner, ImageNotPulled, InstallRun, Limits, Mount, RunResult, SandboxStatus, SandboxUnavailable, Watch, probe_sandbox, run_install
 from ..sandbox.docker import SAFE_SEGMENT, bounded_run
 from ..sandbox.images import RUNNERS
 from .actions import FILE_MAX_BYTES, Proposal, Refused, patch_text, plain_relative
@@ -148,12 +149,14 @@ def runner_problem(command: str, runners: tuple[tuple[str, str], ...]) -> str:
 
 class CheckRunner(Protocol):
     """What a check needs of a sandbox: whether there is one, to run one command in it on a folder mounted read-only (with, when given, more read-only folders, environment variables and a
-    sub-folder to start in), and to run the INSTALL container (slice AV: the one step with a network). It raises `SandboxUnavailable` (or `ImageNotPulled`) when it cannot."""
+    sub-folder to start in), and to run the INSTALL container (slice AV: the one step with a network). It raises `SandboxUnavailable` (or `ImageNotPulled`) when it cannot. With a `cancel` event
+    (slice BT) a stop ends the command in progress and raises `Cancelled`; it is passed only when there is one, so a runner written before it existed keeps working."""
 
     def status(self) -> tuple[bool, str]: ...
 
     def __call__(
         self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+        cancel: threading.Event | None = None,
     ) -> RunResult: ...
 
     def install(
@@ -181,13 +184,14 @@ class SandboxCheckRunner:
 
     def __call__(
         self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+        cancel: threading.Event | None = None,
     ) -> RunResult:
         status = self._current()
         if not status.available:
             raise SandboxUnavailable(f"Not run. {status.reason}")
         box = DockerRunner(image, limits, probe=lambda: status, runner=self._execute)
         try:
-            result = box.run(folder, argv, mounts=mounts, env=env, workdir=workdir)
+            result = box.run(folder, argv, mounts=mounts, env=env, workdir=workdir, cancel=cancel)  # `DockerRunner.run` hands it on only when it is not None
         except OSError as exc:  # docker went away between the probe and the run
             raise SandboxUnavailable("Not run. The sandbox could not be started.") from exc
         if result.exit_code == 125 and "Unable to find image" in result.stderr:
@@ -552,23 +556,36 @@ def _remove(path: Path) -> None:
 
 class _Deadline:
     """The runner, but no call STARTS once the checks have used up their overall time. A check cannot be stopped, and up to twenty changed files are compiled one call each, so without this the
-    time it could hold a worker was the sum of every limit (the independent review). The refusal is the same exception as "no sandbox", so every check says "could not run" with the reason."""
+    time it could hold a worker was the sum of every limit (the independent review). The refusal is the same exception as "no sandbox", so every check says "could not run" with the reason.
 
-    def __init__(self, runner: CheckRunner, seconds: float, clock: Callable[[], float]) -> None:
+    Since slice BT it also carries the person's stop: no call starts once the stop is set (`Cancelled`, not "could not run": a stop is not a finding), and the call that is running is given the event so
+    it can be ended at once."""
+
+    def __init__(self, runner: CheckRunner, seconds: float, clock: Callable[[], float], stop: threading.Event | None = None) -> None:
         self._runner = runner
         self._seconds = seconds
         self._clock = clock
+        self._stop = stop
         self._start = clock()
 
+    def check_stop(self) -> None:
+        if self._stop is not None and self._stop.is_set():
+            raise Cancelled()
+
     def _check_time(self) -> None:
+        self.check_stop()
         if self._clock() - self._start > self._seconds:
             raise SandboxUnavailable(f"Not run. The checks used up their overall time ({int(self._seconds)} seconds).")
 
     def __call__(
         self, image: str, folder: Path, argv: list[str], limits: Limits, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+        cancel: threading.Event | None = None,
     ) -> RunResult:
         self._check_time()
         extra: dict[str, Any] = {}  # passed on only when given, so a runner written before they existed keeps working
+        event = cancel if cancel is not None else self._stop
+        if event is not None:
+            extra["cancel"] = event
         if mounts:
             extra["mounts"] = mounts
         if env:
@@ -580,7 +597,7 @@ class _Deadline:
     def install(
         self, image: str, mounts: Sequence[Mount], argv: Sequence[str], limits: Limits, *, workdir: str, env: Mapping[str, str], watch: Watch | None,
     ) -> InstallRun:
-        self._check_time()  # the install counts against the same overall time as every other sandbox call
+        self._check_time()  # the install counts against the same overall time as every other sandbox call (and does not start once a stop is set)
         return self._runner.install(image, mounts, argv, limits, workdir=workdir, env=env, watch=watch)
 
     def status(self) -> tuple[bool, str]:
@@ -625,10 +642,13 @@ def _dependency_edit_problem(proposals: Sequence[Proposal], read: Iterable[str] 
 
 def run_checks(
     root: Path, proposals: Sequence[Proposal], tests: str, runner: CheckRunner, work: Path, *, folder: str = "", installer: Installer | None = None,
-    deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic,
+    deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic, stop: threading.Event | None = None,
 ) -> CheckReport:
     """Make the copy in `work` (which must not exist), run the checks and return what they found. The copy is removed whatever happens. A project too large to copy raises `CheckRefused`;
     a problem of the project's (a missing package, a failing test) is a result, never an exception. No sandbox call starts after `deadline_s` seconds.
+
+    `stop` (slice BT, docs/stop-a-check.md): when the event is set the check ends with `Cancelled` (a `BaseException`, so no `except Exception` turns it into a finding), at the next look: before the copy, after
+    it, before each sandbox call, inside the call and inside the install. It reports nothing: half of a check is not a check. The copy is removed all the same.
 
     `folder` is the sub-folder of the project the tests start in ("" for the project itself); it must be a plain one and must exist in the copy, else `ValueError`. With an `installer` (and a test
     command chosen) the project's packages are installed after the files are found unchanged and given to the tests; without one nothing is installed, as before slice AV."""
@@ -641,11 +661,13 @@ def run_checks(
     suite = SUITES.get(tests)
     install = installer if suite is not None else None  # with no tests chosen there is nothing to install for
     copy_root = Path(work)
-    runner = _Deadline(runner, deadline_s, clock)
+    runner = _Deadline(runner, deadline_s, clock, stop)
     extra: dict[str, Any] = {"folder": clean} if clean or installer is not None else {}  # what the report says beyond what it said before slice AV
     where = _Where(workdir=f"/skill/{clean}" if clean else "")
     try:
+        runner.check_stop()  # a stop that came before anything was made makes nothing
         plan = make_copy(root, copy_root)
+        runner.check_stop()  # copying a big project takes a while: a press during it is seen now, not after the install
         copy = {"files": plan.files, "bytes": plan.bytes, "skipped": dict(plan.skipped)}
         if clean and not (copy_root / clean).is_dir():
             raise FolderRefused(f"The folder '{clean}' is not in the project, so the tests cannot start there.")
@@ -658,7 +680,7 @@ def run_checks(
         not_installed = ""
         read_files: Sequence[str] = ()  # the files the install read: a change to one of them is a change to what is installed
         if install is not None and suite is not None:
-            got = install.install(suite.kind, root, clean)  # read from the person's folder, never from the copy
+            got = install.install(suite.kind, root, clean, **({"stop": stop} if stop is not None else {}))  # read from the person's folder, never from the copy
             status, detail, workspace_mounts = got.status, got.detail, ()
             if status == PASSED and got.workspaces:
                 try:
@@ -672,6 +694,7 @@ def run_checks(
                 where = _Where(tuple(got.mounts) + workspace_mounts, dict(got.env), where.workdir)
             else:
                 not_installed = detail
+        runner.check_stop()  # the patch check starts git (up to 30 s): do not begin it for a person who has already pressed Stop
         results.append(_patch_check(copy_root, ordered))
         before: _Ran | None = None
         blocked = ""

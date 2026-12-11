@@ -1810,7 +1810,8 @@ export interface TaskRunStart {
 
 // ---- a check of a run's proposed change (slice AU, docs/check-the-change.md): on a throwaway copy, in the sandbox, nothing in the person's folder touched ----
 
-export type TaskCheckStatus = "working" | "done" | "failed";
+/** `stopped` (slice BT): the person pressed Stop. It has no outcome and no result: part of a check is not a check. */
+export type TaskCheckStatus = "working" | "done" | "failed" | "stopped";
 /** The worst thing the checks found, by code: stale, patch_fails, syntax_errors, tests_regressed, nothing_found, or not_run. Never "safe" or "works". */
 export type TaskCheckOutcome = "stale" | "patch_fails" | "syntax_errors" | "tests_regressed" | "nothing_found" | "not_run";
 export type TaskCheckItemStatus = "passed" | "failed" | "could_not_run";

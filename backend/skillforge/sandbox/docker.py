@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,6 +23,14 @@ DOCKER = ("docker",)
 
 class SandboxUnavailable(Exception):
     """There is no safe place to run this. The script was NOT run anywhere."""
+
+
+class Cancelled(BaseException):
+    """A person asked for this work to stop (slice BT, docs/stop-a-check.md). What was running was ended, and its container killed by name.
+
+    It derives from `BaseException`, like `KeyboardInterrupt`, ON PURPOSE: code between the sandbox and the person's button has `except Exception` handlers that turn a surprise into "could not
+    run" (the package installer has one). A stop that such a handler swallowed would be a lie: the page would say "stopping" while the work went on, or report a made-up reason. The one place
+    that catches it by name is the job that owns the work (`builder/task_checks.py`)."""
 
 
 class ImageNotPulled(SandboxUnavailable):
@@ -294,14 +303,43 @@ def _clip(data: bytes | str | None, limit: int) -> tuple[str, bool]:
 KEEP_BYTES = 1_000_000  # what `bounded_run` keeps of each stream: more than any `Limits.max_output_bytes`, so `_clip` still sees that a run printed more than it may
 
 
-def bounded_run(cmd: list[str], *, capture_output: bool = True, timeout: float | None = None, input: bytes | None = None, keep: int = KEEP_BYTES) -> subprocess.CompletedProcess:
+STOP_LOOK_S = 0.25  # how often a run that can be stopped looks at its stop: a press ends the program within about this long (a finished program is never held up by it)
+
+
+def _wait(proc: subprocess.Popen, timeout: float | None, cancel: threading.Event | None) -> None:
+    """Wait for `proc` to end. With a `cancel` the wait is made of short steps so a stop is seen within `STOP_LOOK_S`: `Cancelled` is raised, the program is NOT touched here (the caller kills it).
+    `subprocess.TimeoutExpired` is raised at the time limit, as `proc.wait` does."""
+    if cancel is None:
+        proc.wait(timeout=timeout)
+        return
+    limit = None if timeout is None else time.monotonic() + timeout
+    while True:
+        if cancel.is_set():
+            raise Cancelled()
+        step = STOP_LOOK_S if limit is None else min(STOP_LOOK_S, limit - time.monotonic())
+        if step <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout if timeout is not None else 0)
+        try:
+            proc.wait(timeout=step)
+            return
+        except subprocess.TimeoutExpired:
+            continue  # not over yet: look at the stop again
+
+
+def bounded_run(
+    cmd: list[str], *, capture_output: bool = True, timeout: float | None = None, input: bytes | None = None, keep: int = KEEP_BYTES, cancel: threading.Event | None = None,
+) -> subprocess.CompletedProcess:
     """`subprocess.run(cmd, capture_output=True, timeout=timeout, input=input)` that holds only the first `keep` bytes of each of standard output and standard error in memory.
 
     `subprocess.run` keeps everything a run prints until it ends, so a test that prints in a loop for two minutes would grow the server by gigabytes before anything clipped it (slice AU's
     independent review). Here two reader threads read as fast as the program writes and throw away what is past `keep`, so memory is bounded and neither stream can block the other. The result and
     the way a timeout is raised (`subprocess.TimeoutExpired`, with what was printed so far) are the same as `subprocess.run`'s, which is why `DockerRunner` can use either. `capture_output` exists
     only to take the same call: output is always captured. Without `input` the program gets no input at all (not this process's terminal).
+
+    With a `cancel` event (slice BT) a stop ends the program within `STOP_LOOK_S`: it is killed, its readers are drained and `Cancelled` is raised. A `cancel` that is already set starts nothing.
     """
+    if cancel is not None and cancel.is_set():
+        raise Cancelled()
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out, err = bytearray(), bytearray()
 
@@ -335,13 +373,19 @@ def bounded_run(cmd: list[str], *, capture_output: bool = True, timeout: float |
     for worker in workers:
         worker.start()
     try:
-        proc.wait(timeout=timeout)
+        _wait(proc, timeout, cancel)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
         for worker in workers:
             worker.join(timeout=5)
         raise subprocess.TimeoutExpired(cmd, timeout if timeout is not None else 0, output=bytes(out), stderr=bytes(err)) from None
+    except Cancelled:
+        proc.kill()
+        proc.wait()
+        for worker in workers:
+            worker.join(timeout=5)
+        raise
     except BaseException:
         proc.kill()
         proc.wait()
@@ -367,8 +411,12 @@ class DockerRunner:
 
     def run(
         self, skill_dir: Path, argv: list[str], stdin: str | None = None, *, mounts: Sequence[Mount] = (), env: Mapping[str, str] | None = None, workdir: str = "",
+        cancel: threading.Event | None = None,
     ) -> RunResult:
-        """Run `argv` in the box. `stdin` is text piped to the program; None (or empty) means no input at all. `mounts` (read-only), `env` and `workdir` are `docker_run_args`'s."""
+        """Run `argv` in the box. `stdin` is text piped to the program; None (or empty) means no input at all. `mounts` (read-only), `env` and `workdir` are `docker_run_args`'s.
+
+        With a `cancel` event (slice BT) a stop kills the container by name, as a timeout does, and raises `Cancelled`. The event is handed to the runner only when given, so a runner that does not know it
+        (`subprocess.run`) keeps working."""
         status = self._probe()
         if not status.available:
             raise SandboxUnavailable(f"Not run. {status.reason}")
@@ -378,7 +426,9 @@ class DockerRunner:
             self.image, skill_dir, argv, self.limits, name,
             prefix=status.prefix, wsl_paths=status.wsl, stdin=piped is not None, mounts=mounts, env=env, workdir=workdir,
         )
-        extra = {"input": piped} if piped is not None else {}
+        extra: dict[str, object] = {"input": piped} if piped is not None else {}
+        if cancel is not None:
+            extra["cancel"] = cancel
         try:
             proc = self._runner(cmd, capture_output=True, timeout=self.limits.timeout_s, **extra)
         except subprocess.TimeoutExpired as exc:
@@ -386,6 +436,12 @@ class DockerRunner:
             out, t1 = _clip(exc.stdout, self.limits.max_output_bytes)
             err, t2 = _clip(exc.stderr, self.limits.max_output_bytes)
             return RunResult(None, out, err, True, t1 or t2)
+        except Cancelled:
+            try:  # the program that held the container's output is gone; the container itself is ended by name. A kill that fails must not hide the stop.
+                self._runner([*status.prefix, "kill", name], capture_output=True, timeout=10)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            raise
         out, t1 = _clip(proc.stdout, self.limits.max_output_bytes)
         err, t2 = _clip(proc.stderr, self.limits.max_output_bytes)
         return RunResult(proc.returncode, out, err, False, t1 or t2)
@@ -396,11 +452,13 @@ class DockerRunner:
 
 @dataclass(frozen=True)
 class Watch:
-    """What `run_install` checks while the install container runs: `measure()` says (bytes, files) of what the install has written so far; passing either bound ends the container."""
+    """What `run_install` checks while the install container runs: `measure()` says (bytes, files) of what the install has written so far; passing either bound ends the container. A `stop`
+    (slice BT) that is set ends it too, and `run_install` then raises `Cancelled`."""
 
     measure: Callable[[], tuple[int, int]]
     max_bytes: int
     max_files: int
+    stop: threading.Event | None = None
 
 
 @dataclass(frozen=True)
@@ -422,6 +480,9 @@ def run_install(
     status = probe()
     if not status.available:
         raise SandboxUnavailable(f"Not run. {status.reason}")
+    stop = watch.stop if watch is not None else None
+    if stop is not None and stop.is_set():
+        raise Cancelled()  # asked to stop before it began: no container is started
     name = f"skillforge-install-{uuid.uuid4().hex[:12]}"
     cmd = docker_install_args(image, mounts, list(argv), limits, name, workdir=workdir, env=env, prefix=status.prefix, wsl_paths=status.wsl)
     ended = threading.Event()
@@ -447,8 +508,13 @@ def run_install(
     worker = threading.Thread(target=start, daemon=True)
     worker.start()
     killed_for = ""
+    stopped = False
     try:
         while not ended.is_set():
+            if stop is not None and stop.is_set():
+                stopped = True
+                kill()
+                break
             if watch is not None and not killed_for:
                 try:
                     used, count = watch.measure()
@@ -459,9 +525,11 @@ def run_install(
                     kill()
             pause(poll_s)
     finally:
-        if not ended.is_set():  # we are leaving early (an interrupt): do not leave a container running
+        if not ended.is_set() and not stopped:  # we are leaving early (an interrupt): do not leave a container running (a stop has killed it already)
             kill()
     worker.join(timeout=30)
+    if stopped:
+        raise Cancelled()
     error = done.get("error")
     if isinstance(error, BaseException):
         raise error

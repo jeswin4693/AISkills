@@ -232,7 +232,7 @@ def test_a_workspace_manifest_that_is_not_json_is_refused_by_its_folder(tmp_path
 
 def test_a_hostile_list_is_refused_in_words(tmp_path: Path):
     target = ws_project(tmp_path)
-    edit_json(target / "package.json", lambda p: p.update(workspaces=["packages/**"]))
+    edit_json(target / "package.json", lambda p: p.update(workspaces=["packages/{a,b}"]))
     assert "Entry 1 of 'workspaces'" in refusal(tmp_path)
 
 
@@ -308,7 +308,7 @@ def test_a_key_of_300_characters_is_read_and_one_of_301_is_not(tmp_path: Path):
 def test_an_ancestor_with_a_list_that_cannot_be_read_does_not_hide_the_workspace_root_above_it(tmp_path: Path):
     """`packages/` itself has a package.json whose `workspaces` is unusable: it names nothing, so the search goes on to the root, which lists `packages/*`."""
     ws_project(tmp_path)
-    write(tmp_path, "packages/package.json", json.dumps({"name": "not-a-root", "workspaces": ["**"]}))
+    write(tmp_path, "packages/package.json", json.dumps({"name": "not-a-root", "workspaces": ["{a,b}"]}))
     found = read_node(tmp_path, "packages/b")
     assert found.base == "" and [w.path for w in found.workspaces] == ["packages/a", "packages/b", "packages/c"]
 
@@ -321,7 +321,7 @@ def test_a_folder_the_list_covers_but_that_holds_no_package_is_said_not_to_be_a_
 
 def test_a_refused_list_gives_its_own_reasons_and_nothing_misleading_on_top(tmp_path: Path):
     target = ws_project(tmp_path)
-    edit_json(target / "package.json", lambda p: p.update(workspaces=["packages/**"]))
+    edit_json(target / "package.json", lambda p: p.update(workspaces=["packages/{a,b}"]))
     said = refusal(tmp_path)
     assert "Entry 1 of 'workspaces'" in said
     assert "lists none" not in said and "workspaces, but" not in said  # the lockfile is not judged against a list that was refused

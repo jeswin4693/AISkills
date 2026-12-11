@@ -1,7 +1,8 @@
 """Slice BQ, task 1: the strict reader of npm `workspaces` (`conductor/workspaces.py`, docs/npm-workspaces.md).
 
 A root `package.json` lists the folders that hold the project's other packages (`"workspaces": ["packages/*"]`). The file is the project's, so the list is read as strictly as everything else here:
-only plain relative folder names, at most one `*` and only as the last name, nothing that npm's glob would read as something else. Folders are listed with links never followed.
+only plain relative folder names, `*` and `**` as names and `!` in front of an entry (slice BS; those are in `test_workspace_globs.py`), nothing else that npm's glob would read as something else.
+Folders are listed with links never followed.
 """
 
 from __future__ import annotations
@@ -55,17 +56,12 @@ def test_a_plain_list_of_folders_is_read(value: list[str], expected: tuple[str, 
         [""],
         ["."],
         ["./"],
-        ["packages/**"],  # a glob that looks in every folder below
-        ["**"],
-        ["**/pkg"],
-        ["*/pkg"],  # a `*` that is not the last name
         ["pa*ges/*"],  # a `*` inside a name
         ["packages/p*"],
         ["packages/?"],
         ["packages/[ab]"],
         ["packages/{a,b}"],
-        ["!packages/skip"],  # a negation
-        ["packages/*", "!packages/skip"],
+        ["!packages/skip"],  # only an exclusion: nothing is included (an exclusion after an inclusion is read since slice BS)
         ["../outside"],
         ["packages/../outside"],
         ["packages/./a"],
@@ -341,7 +337,7 @@ def test_the_object_form_is_still_refused_unless_it_is_asked_for():
         {"packages": {"x": 1}},
         {"packages": []},
         {"packages": [".."]},
-        {"packages": ["**"]},
+        {"packages": ["packages/{a,b}"]},
     ],
 )
 def test_the_object_form_with_anything_but_a_plain_list_of_folders_is_refused_in_words(value: object):

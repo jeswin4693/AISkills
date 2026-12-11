@@ -100,10 +100,10 @@ def test_every_folder_of_the_project_gets_the_same_install(tmp_path: Path, manag
 
 
 def test_a_workspace_folder_is_refused_with_the_reason_the_list_above_it_cannot_be_read_not_with_untrue_ones(tmp_path: Path):
-    """Found by the independent review: with `!packages/c` in `pnpm-workspace.yaml` the ROOT said why, but picking `packages/a` was read as a project of its own and answered "package-lock.json does not exist"
+    """Found by the independent review: with a list in `pnpm-workspace.yaml` that cannot be read (then `!packages/c`, which slice BS made readable; now a brace set) the ROOT said why, but picking `packages/a` was read as a project of its own and answered "package-lock.json does not exist"
     and "not a plain version range", which are not what is wrong with the project. A folder that has no lockfile of its own and sits below a list that cannot be read is told the list's reason."""
     target = project(tmp_path, PNPM)
-    (target / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/*"\n  - "!packages/c"\n', encoding="utf-8")
+    (target / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/*"\n  - "packages/{a,b}"\n', encoding="utf-8")
     from_root = refusal(tmp_path)
     for folder in ("packages/a", "packages/b"):
         said = refusal(tmp_path, folder)
@@ -124,7 +124,7 @@ def test_the_nearest_list_that_cannot_be_read_is_the_one_whose_reason_is_given(t
     """Two lists above the folder cannot be read, for different reasons: the pnpm list at the top of the project ('not a plain folder') and a Yarn list in `inner` ('nohoist'). The folder sits below
     both, so the closer one is what the person should fix first, and the farther one's reason is not given (a break that kept the farthest one was not caught by the tests of the first review fix)."""
     project(tmp_path, PNPM)
-    (tmp_path / "pnpm-workspace.yaml").write_text('packages:\n  - "!packages/c"\n', encoding="utf-8")
+    (tmp_path / "pnpm-workspace.yaml").write_text('packages:\n  - "packages/{a,b}"\n', encoding="utf-8")
     inner = project(tmp_path, YARN, "inner")
     edit_json(inner / "package.json", lambda p: p.update(workspaces={"packages": ["packages/*"], "nohoist": ["**/ms"]}))
     said = refusal(tmp_path, "inner/packages/b")
@@ -433,8 +433,9 @@ def test_the_object_form_is_yarns_and_npm_refuses_it_as_before(tmp_path: Path):
     "text, words",
     [
         ("packages:\n  - &x 'packages/*'\n", "pnpm-workspace.yaml' line 2"),  # an anchor
-        ("packages:\n  - 'packages/*'\n  - '!**/test/**'\n", "Entry 2 of 'packages' in 'pnpm-workspace.yaml'"),  # pnpm's exclusion pattern
-        ("packages:\n  - 'packages/**'\n", "Entry 1 of 'packages' in 'pnpm-workspace.yaml'"),
+        ("packages:\n  - 'packages/*'\n  - 'packages/{a,b}'\n", "Entry 2 of 'packages' in 'pnpm-workspace.yaml'"),  # a brace set
+        ("packages:\n  - 'packages/*'\n  - '!packages/c'\n  - 'tools/*'\n", "Entry 3 of 'packages' in 'pnpm-workspace.yaml'"),  # an inclusion after an exclusion
+        ("packages:\n  - '!packages/c'\n", "only entries that start with '!'"),
         ("catalog:\n  ms: 2.0.0\n", "has no 'packages' list"),  # no list at all
         ("packages: []\n", "lists no folder"),
     ],

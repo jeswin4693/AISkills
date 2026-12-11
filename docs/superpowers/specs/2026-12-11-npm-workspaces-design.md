@@ -67,7 +67,7 @@ A fixed script (a third constant beside the two; no text of the project is part 
 - **npm workspaces only.** Yarn and pnpm workspaces: slice BR.
 - A sibling package is reached at `/node_modules/<name>`, not at its real folder, so a runner that skips files under `node_modules` (jest's default `transformIgnorePatterns`) will not transform a sibling's TypeScript source; and a sibling loaded both by name and by a relative path is two module instances. Failures of this kind appear in both the before and the after run and the before run decides.
 - A workspace package that needs a sibling's **built output** (`dist/`) fails in both runs, because nothing is built.
-- At most 20 workspace packages, no nested workspaces, no `**`, no negation.
+- At most 20 workspace packages, no nested workspaces, no `**`, no negation. (Slice BS later added `**` and `!`: see [workspace-globs.md](../../workspace-globs.md).)
 - Root scripts (`npm test --workspaces`) are never used: the test commands are the fixed ones.
 
 ## Verification plan

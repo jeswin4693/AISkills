@@ -50,7 +50,7 @@ The installer, its one fixed script, the cache key and the copier (`--workspaces
 
 ## Limits, said out loud (written in the doc)
 
-- `**` and `!` in the list are still refused (npm's and Yarn's globs are measured only for the plain forms; pnpm's `packages` very often use `!`, and that is the commonest reason a pnpm project would still be refused).
+- `**` and `!` in the list are still refused (npm's and Yarn's globs are measured only for the plain forms; pnpm's `packages` very often use `!`, and that is the commonest reason a pnpm project would still be refused). (Slice BS later added them: see [workspace-globs.md](../../workspace-globs.md).)
 - Yarn `nohoist`, pnpm `workspace:` aliases and paths, `catalog:` specifiers, injected workspace packages and a `.npmrc`/`.yarnrc` per package are refused in words, never guessed.
 - Everything slice BQ lists: a sibling is reached at `/node_modules/<name>`, a sibling's built `dist/` is absent, at most 20 packages, no nested workspaces.
 - A Yarn file cannot say which packages have an install script (nothing runs one anyway) or which are for another system.

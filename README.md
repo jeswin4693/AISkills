@@ -592,8 +592,26 @@ workspace package run in the sandbox with the project's third-party packages **a
   stronger test, 1 dead check deleted, 2 harmless equivalents) and one in the page.
 - **One independent review:** no Critical finding and no way out of the sandbox; **2 Important** (a folder below a list that cannot be read was answered with untrue reasons; the semver reader said "yes" to `==1.0.0` and four
   more shapes where npm says "no") and 5 Minor/suspected, one of them (Yarn `resolutions`) shown with real Yarn to be Important; all fixed test-first.
-- **Limits, plainly:** `**` and `!` in a list are still refused (pnpm projects often write `!`); Yarn `nohoist`, pnpm aliases, paths, `catalog:` and injected packages are refused in words; Yarn 2+ and other pnpm lockfile
+- **Limits, plainly:** `**` and `!` in a list were refused here and are read since slice BS (next section); Yarn `nohoist`, pnpm aliases, paths, `catalog:` and injected packages are refused in words; Yarn 2+ and other pnpm lockfile
   versions are not read; a workspace package inside another's folder is refused for Yarn and pnpm; everything slice BQ lists still holds; the semver reader is checked against the host npm's copy of `semver`, not Yarn's own.
+
+## `**` and `!` in workspace lists (slice BS)
+
+Most pnpm projects write their workspace list with `packages/**` (every package at any depth) and `!**/test/**` (but not those). Such a project was refused. "Check the change" now reads those lists **the way the tool that
+wrote the lockfile read them** ([doc](docs/workspace-globs.md), [design](docs/superpowers/specs/2026-12-12-workspace-globs-design.md)).
+
+- **The one idea: ask the real tools first.** What `*`, `**` and `!` mean was not guessed: the same tree and **819 lists** were given to real npm 10.9.9, Yarn 1.22.22 and pnpm 9.15.9, and the answers were saved as data
+  (`backend/tests/fixtures/workspace_globs/golden.json`; `scripts/workspace-globs/` makes them again). The tools agree on most shapes and **disagree in five places**; each of those is a refusal (or one rewrite) with a test, never a guess.
+- **What changed:** `conductor/workspaces.py` has a new reader (`read_patterns`), a table-based matcher (no recursion) and a bounded, remembered walk of the folders (`expand`). The container, its flags and its one command
+  (`npm ci --ignore-scripts`) are unchanged, and no page or route changed.
+- **The five disagreements, in words:** a positive entry after a `!` entry is refused; Yarn 1 ignores `!`, so a Yarn project that uses one is refused; `**` alone is refused for npm and Yarn (they count the project's own
+  folder) and read as `*/**` for pnpm; a `!` entry whose text pattern matches an inclusion's text makes npm drop the inclusion (found in npm's source) and is refused; `bower_components` is never matched.
+- **Proven for real:** three lockfile projects written by the real tools (`packages/**`, with `packages/skip` left out by npm and pnpm); the golden replay; npm's own `minimatch` on 3,566 pairs (it found a trailing-`**` mistake in the
+  first version of the rule); and real npm's `validateLockfile` and `npm ci --dry-run --offline` on seven converted projects (7 good, 0 bad).
+- **Tests:** backend **8,762 passed / 42 skipped / 0 failed** on Windows (193 more than before), Linux git **8,685 passed / 119 skipped / 0 failed** in 3 min 55 s; the web and browser suites were not run because no page or route changed; **37 deliberate breaks**: 34 caught first
+  time, 2 survivors strengthened and then caught, 1 harmless equivalent. No independent review (a reader and a proof, no new surface).
+- **Limits, plainly:** only npm 10.9.9, Yarn 1.22.22 and pnpm 9.15.9 on one tree were measured; the rule about a `!` entry matching an inclusion's text is cautious (it refuses 111 lists; for 109 of them the tools agreed, and
+  a finer rule is not built); links are never followed; braces, `?`, `[]` and a star inside a name are still refused.
 
 ## Keep a suite in the plugin library (slice BH)
 

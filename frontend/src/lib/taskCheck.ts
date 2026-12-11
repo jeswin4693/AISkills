@@ -151,6 +151,18 @@ export function startBody(preview: Pick<TaskCheckPreview, "tests">, choice: stri
 /** The day a saved copy was made, as the server wrote it (so it reads the same in every time zone). Anything that is not a date is shown as it came, as text. */
 const savedDay = (iso: string): string => /^\d{4}-\d{2}-\d{2}/.exec(iso)?.[0] ?? iso;
 
+/**
+ * A Yarn or pnpm lockfile is read by this program and written again as an npm one, so `npm ci --ignore-scripts` is the only thing that installs (slice BP, docs/yarn-pnpm.md). Said when one of the files
+ * read is such a lockfile. Yarn's file cannot say which packages have an install script or which systems a package is for, so a Yarn project can get more packages than npm would install; pnpm's can.
+ */
+function convertedNote(files: string[]): string {
+  const lock = files.map((file) => file.split("/").pop()).find((name) => name === "yarn.lock" || name === "pnpm-lock.yaml");
+  if (lock === "yarn.lock") {
+    return " The Yarn lockfile is turned into an npm one before installing. Yarn's file does not say which packages have an install script or which systems a package is for, so install scripts are not counted, and the packages for other systems are downloaded and then left out of the saved copy.";
+  }
+  return lock === "pnpm-lock.yaml" ? " The pnpm lockfile is turned into an npm one before installing." : "";
+}
+
 /** What an install of this list would do, in words. The reasons a list was refused are NOT in it: the page lists each one, as plain text. Nothing here calls an install safe. */
 export function installSentence(install: TaskCheckInstall): string {
   if (install.refused.length > 0) return "The project's packages cannot be installed (the reasons are below), so tests that need them cannot run.";
@@ -170,7 +182,7 @@ export function installSentence(install: TaskCheckInstall): string {
   // A pyproject.toml lists the project's packages, but the project itself (its own code, which a src/ layout needs on the path) is never installed: that would run its build code.
   const itself = install.files.some((file) => /(^|\/)pyproject\.toml$/.test(file)) ? " The project itself is not installed, only the packages it lists." : "";
   const leftOut = install.not_read.length > 0 ? ` Left out of the install: ${install.not_read.join(", ")}.` : "";
-  return `${listed}, ${how}.${scripts}${where}${floating}${itself}${leftOut}`;
+  return `${listed}, ${how}.${scripts}${where}${floating}${itself}${leftOut}${convertedNote(install.files)}`;
 }
 
 /** What the page says while a check works: an install comes first and can take minutes, which a plain check never does. */

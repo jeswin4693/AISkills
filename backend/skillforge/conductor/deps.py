@@ -11,7 +11,9 @@ hostile file cannot put terminal escapes or a lookalike sentence on the page.
 
 Python: `read_python` reads every top-level `requirements*.txt` in the chosen folder (and the files they include with `-r`, inside the folder, at most three levels deep) and the standard
 `[project]` table of its `pyproject.toml` (slice BC: `dependencies` and the test-like groups, every string through the SAME requirement parser; nothing of the project is ever built or run).
-Node: `read_node` reads `package.json` and `package-lock.json` (lockfile version 2 or 3) and checks that every package is a registry package with an integrity hash.
+Node: `read_node` reads `package.json` and `package-lock.json` (lockfile version 2 or 3) and checks that every package is a registry package with an integrity hash. A project that has `yarn.lock`
+(Yarn 1) or `pnpm-lock.yaml` (version 9) instead gets it read by `lock_yarn.py` or `lock_pnpm.py` and written again as an npm lockfile (`lock_convert.py`, slice BP); that file then goes through
+the very same checks, so what the install container is given is always an npm lockfile that passed them.
 `edits_dependencies` names the files of a proposed change that would change what is installed.
 """
 
@@ -29,6 +31,16 @@ from typing import Any, Iterable
 from urllib.parse import unquote
 
 from .actions import Refused, check_inside, plain_relative
+from .lock_convert import ALIAS as _ALIAS
+from .lock_convert import EXACT_VERSION as _EXACT_VERSION
+from .lock_convert import INTEGRITY as _INTEGRITY
+from .lock_convert import PACKAGE as _PACKAGE
+from .lock_convert import PACKAGE_NAME as _PACKAGE_NAME
+from .lock_convert import PLAIN_RANGE as _PLAIN_RANGE
+from .lock_convert import RANGE as _RANGE
+from .lock_convert import ConvertError, layout
+from .lock_pnpm import read_pnpm
+from .lock_yarn import read_yarn
 
 REQ_FILE_MAX = 200_000  # bytes of one requirements file
 PACKAGE_JSON_MAX = 1_000_000  # bytes of package.json
@@ -489,20 +501,11 @@ def read_python(root: Path, folder: str = "") -> PythonDeps:
 
 # ---- Node: package.json and package-lock.json -------------------------------------------------------------------------------------------------
 
-_PACKAGE = r"(?:@[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}/)?[A-Za-z0-9_][A-Za-z0-9._~-]{0,213}"
 _LOCK_KEY = re.compile(rf"^node_modules/{_PACKAGE}(?:/node_modules/{_PACKAGE})*\Z")
 _REGISTRY_URL = re.compile(r"(?i)^https://registry\.npmjs\.org/([A-Za-z0-9._~%@+/-]+)(?:#[0-9a-f]{40})?\Z")
-_INTEGRITY = re.compile(r"^sha(?:1|256|384|512)-[A-Za-z0-9+/]{20,130}={0,2}\Z")
 _DEP_MAPS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
-# A version npm looks up in the REGISTRY: a range or a tag. The characters leave out every way of naming somewhere else to fetch from: `:` (a URL, `git+`, `file:`, `link:`, `workspace:`), `/` (a
-# path or `user/repo`), `#` (a git commit), `%`, `@` and a leading `.` (a folder). `\Z`, not `$`, so a trailing line break is not accepted.
-_RANGE = r"[A-Za-z0-9*^~<>=][A-Za-z0-9 .+*^~<>=|_-]{0,99}"
-_PLAIN_RANGE = re.compile(rf"^{_RANGE}\Z")
-_ALIAS = re.compile(rf"^npm:{_PACKAGE}(?:@{_RANGE})?\Z")  # `npm:string-width@^4.2.0`: another registry package under this name
-_PACKAGE_NAME = re.compile(rf"^{_PACKAGE}\Z")
 _PLAIN_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+-]{0,99}\Z")
 RUNNERS = ("jest", "vitest")  # the test runners whose JSON report the check reads (slice BO, docs/js-test-runners.md)
-_EXACT_VERSION = re.compile(r"^\d{1,9}\.\d{1,9}\.\d{1,9}(?:-[0-9A-Za-z.-]{1,50})?(?:\+[0-9A-Za-z.-]{1,50})?\Z")  # what a lockfile writes for an installed package: never a range, a tag or an address
 
 
 @dataclass(frozen=True)
@@ -516,6 +519,7 @@ class NodeDeps:
     install_scripts: int
     files: tuple[str, ...]
     runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each test runner in `RUNNERS` that the project lists AND the lockfile holds, sorted by name; changes nothing that is installed
+    manager: str = "npm"  # which lockfile the project has: "npm", "yarn" or "pnpm" (the last two were turned into an npm lockfile by `lock_convert`)
 
 
 def _too_deep(value: Any, limit: int = MAX_JSON_DEPTH) -> bool:
@@ -622,27 +626,27 @@ def _minimal(entry: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
-def _check_lock(lock: Any, problems: list[str]) -> tuple[int, int]:
-    """Check the lockfile; add one problem per fault; return (packages, packages with an install script)."""
+def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json") -> tuple[int, int]:
+    """Check the lockfile; add one problem per fault; return (packages, packages with an install script). `name` is what the problems call it (a lockfile made from a Yarn or pnpm one is checked by the same rules)."""
     if not isinstance(lock, dict):
-        problems.append("'package-lock.json' is not a lockfile (it is not a JSON object).")
+        problems.append(f"'{name}' is not a lockfile (it is not a JSON object).")
         return 0, 0
     version = lock.get("lockfileVersion")
     if type(version) is not int or version not in (2, 3):
         shown = f"lockfile version {version}" if type(version) is int else "an unknown lockfile version"
-        problems.append(f"'package-lock.json' is {shown}; only versions 2 and 3 can be installed (npm install with a recent npm writes one).")
+        problems.append(f"'{name}' is {shown}; only versions 2 and 3 can be installed (npm install with a recent npm writes one).")
     packages = lock.get("packages")
     if not isinstance(packages, dict):
-        problems.append("'package-lock.json' lists no packages (it needs a 'packages' object).")
+        problems.append(f"'{name}' lists no packages (it needs a 'packages' object).")
         return 0, 0
     own = packages.get("")
     if "" in packages and (not isinstance(own, dict) or "workspaces" in own):
-        problems.append("'package-lock.json' describes a project with workspaces (or a project entry that is not an object); that is not supported.")
+        problems.append(f"'{name}' describes a project with workspaces (or a project entry that is not an object); that is not supported.")
     elif isinstance(own, dict):
-        _check_requests("'package-lock.json' (the project's own entry)", own, problems)
+        _check_requests(f"'{name}' (the project's own entry)", own, problems)
     count = len(packages) - (1 if "" in packages else 0)
     if count > MAX_PACKAGES:
-        problems.append(f"'package-lock.json' lists {count:,} packages; the most is {MAX_PACKAGES:,}.")
+        problems.append(f"'{name}' lists {count:,} packages; the most is {MAX_PACKAGES:,}.")
         return count, 0
     scripts = 0
     for key, entry in packages.items():
@@ -690,22 +694,68 @@ def _runners(package: dict[str, Any], lock: dict[str, Any]) -> tuple[tuple[str, 
     return tuple(found)
 
 
+LOCKFILES = ("package-lock.json", "yarn.lock", "pnpm-lock.yaml")  # in the order they are preferred when a folder has more than one (npm's, because that is what a project did before Yarn and pnpm were read)
+_CONVERTERS = {"yarn.lock": "yarn", "pnpm-lock.yaml": "pnpm"}  # lockfile name -> the package manager that wrote it
+_LOCK_HINT = " A project can only be installed from its lockfile (package-lock.json, yarn.lock or pnpm-lock.yaml; npm, Yarn or pnpm install writes one)."
+
+
+def _present(root: Path, rel: str) -> bool:
+    """Whether a file of this name is there at all (a link or a folder counts: `_read` then refuses it in its own words)."""
+    try:
+        return os.path.lexists(check_inside(root, plain_relative(rel)))
+    except Refused:
+        return True
+
+
+def _choose_lock(root: Path, prefix: str, problems: list[str]) -> str:
+    """The lockfile to read: npm's when it is there (whatever else is beside it), else the only other one. Both Yarn's and pnpm's, with no npm one, is a refusal: nothing here may guess."""
+    found = [name for name in LOCKFILES if _present(root, prefix + name)]
+    if "package-lock.json" in found or not found:
+        return "package-lock.json"
+    if len(found) > 1:
+        problems.append("Both 'yarn.lock' and 'pnpm-lock.yaml' are in this folder, so it is not clear which package manager the project uses. Keep the one it uses, or add a 'package-lock.json'.")
+        return ""
+    return found[0]
+
+
+def _converted(name: str, data: bytes, package: dict[str, Any], problems: list[str]) -> dict[str, Any] | None:
+    """A Yarn or pnpm lockfile as the npm lockfile it stands for, or None with the reasons added to `problems`. The project's own entry is package.json's own (so npm finds the two in step); every
+    other entry is laid out from the strict reader's graph. The caller checks the result with `_check_lock`, the rules npm's own file gets."""
+    reader = read_yarn if name == "yarn.lock" else read_pnpm  # looked up here, not kept in a table, so each is the module's current one
+    try:
+        tree = layout(reader(data, package), limit=MAX_PACKAGES)
+    except ConvertError as exc:
+        problems.append(str(exc))
+        return None
+    own = _minimal(package)
+    lock: dict[str, Any] = {key: own[key] for key in ("name", "version") if key in own}
+    lock.update({"lockfileVersion": 3, "requires": True, "packages": {"": own, **tree}})
+    return lock
+
+
 def read_node(root: Path, folder: str = "") -> NodeDeps:
-    """`package.json` and `package-lock.json` of `folder`, checked. A project with no lockfile, a lockfile of version 1, workspaces, links, git or file or http packages, a package from any
-    host but registry.npmjs.org, or a package without an integrity hash is refused with the reasons. A `.npmrc` beside them is never read."""
+    """`package.json` and its lockfile (`package-lock.json`, or `yarn.lock` or `pnpm-lock.yaml`, which are written again as npm's) of `folder`, checked. A project with no lockfile, a lockfile of version 1,
+    workspaces, links, git or file or http packages, a package from any host but registry.npmjs.org, or a package without an integrity hash is refused with the reasons. A `.npmrc` or `.yarnrc` beside
+    them is never read."""
     root = Path(root)
     base = _folder(root, folder)
     prefix = f"{base}/" if base else ""
     problems: list[str] = []
     parsed: dict[str, Any] = {}
-    for name, limit, hint in (
-        ("package.json", PACKAGE_JSON_MAX, ""),
-        ("package-lock.json", LOCK_MAX, " A project can only be installed from its lockfile (npm install writes one)."),
-    ):
+    try:
+        parsed["package.json"] = _parse_json(_read(root, prefix + "package.json", PACKAGE_JSON_MAX), prefix + "package.json")
+    except Refused as exc:
+        problems.append(str(exc))
+    lock_name = _choose_lock(root, prefix, problems)
+    raw = b""
+    if lock_name:
         try:
-            parsed[name] = _parse_json(_read(root, prefix + name, limit, hint), prefix + name)
+            raw = _read(root, prefix + lock_name, LOCK_MAX, _LOCK_HINT)
+            if lock_name == "package-lock.json":
+                parsed[lock_name] = _parse_json(raw, prefix + lock_name)
         except Refused as exc:
             problems.append(str(exc))
+            lock_name = ""
     package = parsed.get("package.json")
     if "package.json" in parsed:
         if not isinstance(package, dict):
@@ -714,13 +764,18 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
             problems.append("'package.json' declares workspaces; a project with workspaces is not supported.")
         else:
             _check_requests("'package.json'", package, problems)
+    have_lock = "package-lock.json" in parsed  # a lockfile that is the JSON `null` is still a lockfile, and not a good one
+    lock: Any = parsed.get("package-lock.json")
+    if lock_name in _CONVERTERS and raw and not problems:
+        assert isinstance(package, dict)  # no problem was found, so package.json was read and is an object (this only tells the type checker)
+        lock = _converted(lock_name, raw, package, problems)
+        have_lock = lock is not None
     packages = scripts = 0
-    if "package-lock.json" in parsed:
-        packages, scripts = _check_lock(parsed["package-lock.json"], problems)
+    if have_lock:
+        packages, scripts = _check_lock(lock, problems, lock_name or "package-lock.json")
     if problems:
         raise DepsRefused(problems)
-    lock = parsed["package-lock.json"]
-    assert isinstance(package, dict)  # no problem was found, so package.json was read and is an object (this only tells the type checker)
+    assert isinstance(package, dict) and lock_name  # no problem was found, so both files were read (this only tells the type checker)
     # Both files are written again from what was checked. package.json is rebuilt (npm reads it before the lockfile: see `_plain_spec`), and so is the lockfile's top and its own entry; a package's
     # entry is kept as it is, after the checks above. The legacy `dependencies` section of a v2 lockfile is not shipped: npm reads `packages`.
     shipped = {key: value for key, value in _minimal(lock).items() if key in ("name", "version")}
@@ -728,7 +783,8 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
     if lock.get("requires") is True:
         shipped["requires"] = True
     shipped["packages"] = {key: _minimal(entry) if key == "" else entry for key, entry in lock["packages"].items()}
-    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + "package-lock.json"), _runners(package, lock))
+    manager = _CONVERTERS.get(lock_name, "npm")
+    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + lock_name), _runners(package, lock), manager)
 
 
 # ---- the files a proposed change must not touch -----------------------------------------------------------------------------------------------

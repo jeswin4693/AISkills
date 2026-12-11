@@ -211,14 +211,26 @@ class PackageInstaller:
         return InstallResult(PASSED, self._said(deps, entry, info["from_cache"]), (mount,), dict(spec.test_env), info)
 
     @staticmethod
+    def _converted(deps: PythonDeps | NodeDeps) -> str:
+        """What to say about a Yarn or pnpm lockfile (slice BP): that it was turned into an npm one, and what Yarn's file cannot tell. Nothing for an npm project or for Python."""
+        if not isinstance(deps, NodeDeps) or deps.manager == "npm":
+            return ""
+        lock = deps.files[-1].rsplit("/", 1)[-1]
+        said = f" {lock} was turned into an npm lockfile by this program first."
+        if deps.manager == "yarn":
+            said += " Yarn's file does not say which packages have an install script or which systems a package is for, so install scripts are not counted, and packages for other systems are left out of the saved copy."
+        return said
+
+    @staticmethod
     def _said(deps: PythonDeps | NodeDeps, entry: Entry, from_cache: bool) -> str:
         files = ", ".join(deps.files)
         left_out = f" Left out of the install: {', '.join(deps.not_read)}." if isinstance(deps, PythonDeps) and deps.not_read else ""  # said in the result too, not only in the preview
+        converted = PackageInstaller._converted(deps)
         if from_cache:
-            return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}.{left_out}"
+            return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}.{left_out}{converted}"
         if isinstance(deps, NodeDeps):
             skipped = f" {deps.install_scripts} of them have an install script, which was not run." if deps.install_scripts else ""
-            return f"Installed {deps.packages} packages from {files} with npm ci --ignore-scripts, so no package's setup code ran.{skipped}"
+            return f"Installed {deps.packages} packages from {files} with npm ci --ignore-scripts, so no package's setup code ran.{skipped}{converted}"
         return f"Installed {deps.packages} packages from {files}, wheels only, so no setup code ran.{left_out}"
 
     def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path) -> None:

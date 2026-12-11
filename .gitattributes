@@ -1,3 +1,6 @@
 # Shell scripts must keep Unix line endings, or bash on WSL fails with "\r: command not found".
 *.sh text eol=lf
 Dockerfile text eol=lf
+
+# Lockfiles are fixtures: their bytes must stay exactly what the package managers wrote.
+backend/tests/fixtures/lockfiles/** -text

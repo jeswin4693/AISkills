@@ -616,17 +616,25 @@ class ScriptedInstaller:
         self.result = result or installed()
         self.planned: list[tuple[str, str]] = []
         self.calls: list[dict] = []
+        self.stops: list = []  # the stop signal each `install` was given
 
     def plan(self, kind, root, folder):
         self.planned.append((kind, folder))
         return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file or pyproject.toml in the chosen folder.",))
 
-    def install(self, kind, root, folder="", *, allow_network=True):
+    def install(self, kind, root, folder="", *, allow_network=True, stop=None):
+        """Like `PackageInstaller.install` (slice BT added `stop`: the check's own stop signal, always given by `TaskChecks`). It is kept apart from `calls`, which older tests compare whole."""
         self.calls.append({"kind": kind, "folder": folder, "allow_network": allow_network, "root_is_the_persons_folder": Path(root).is_dir()})
+        self.stops.append(stop)
         return self.result
 
     def sweep(self):
         return 0
+
+
+def without_stop(extras):
+    """What the sandbox was handed beyond the four, minus the stop signal that every check hands it since slice BT (`test_task_checks_stop.py` pins that one)."""
+    return [{k: v for k, v in e.items() if k != "cancel"} for e in extras]
 
 
 def packages_lab(make, repo, plans=None, result=None, runner=None):
@@ -775,7 +783,7 @@ def test_a_started_check_runs_in_the_folder_with_the_installed_packages_and_keep
     assert shown["status"] == "done" and [c["id"] for c in shown["result"]["checks"]] == ["same_files", "packages", "patch_applies", "compiles", "tests"]
     assert shown["result"]["tests"]["packages"]["kind"] == "python" and shown["result"]["tests"]["folder"] == "backend"
     assert shown["request"] == {"folder": "backend", "install": True}  # still said after it is done
-    extras = [e for e in lab.runner.extras if e]
+    extras = [e for e in without_stop(lab.runner.extras) if e]
     assert extras and all(e["workdir"] == "/skill/backend" and e["env"] == {"PYTHONPATH": "/deps"} and e["mounts"] for e in extras)
     assert not leaks(lab.root, shown)
 
@@ -799,7 +807,7 @@ def test_a_working_row_without_a_usable_request_is_run_as_the_project_folder_wit
     lab.checks._execute(cid)
     shown = lab.checks.get(lab.rid, cid)
     assert shown["status"] == "done" and lab.installer.calls == [] and "packages" not in shown["result"]["tests"]
-    assert all(e == {} for e in lab.runner.extras)  # exactly as before slice AV
+    assert all(e == {} for e in without_stop(lab.runner.extras))  # exactly as before slice AV (a check always hands the sandbox its stop signal since slice BT: that is all it adds)
 
 
 def test_a_stored_confirmation_never_outlives_its_install():

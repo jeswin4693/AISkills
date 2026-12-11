@@ -64,6 +64,7 @@ describe("polling", () => {
     expect(pollAfterCheck("working")).toBe(1500);
     expect(pollAfterCheck("done")).toBeNull();
     expect(pollAfterCheck("failed")).toBeNull();
+    expect(pollAfterCheck("stopped")).toBeNull(); // slice BT: a stopped check is final too
   });
 });
 
@@ -379,6 +380,12 @@ describe("a check in the list", () => {
   it("says a check that works is working and one that failed to finish failed, with no outcome to quote", () => {
     expect(checkLine(item({ status: "working", outcome: "" }))).toMatch(/Checking/);
     expect(checkLine(item({ status: "failed", outcome: "" }))).toMatch(/did not finish/i);
+  });
+
+  it("says a check the person stopped was stopped, not that it failed (slice BT)", () => {
+    const line = checkLine(item({ status: "stopped", outcome: "" }));
+    expect(line).toMatch(/You stopped this check/);
+    expect(line).not.toMatch(/did not finish|failed/i);
   });
 
   it("never prints a word it has no label for: a finished check whose record holds no outcome is shown as one that did not finish", () => {

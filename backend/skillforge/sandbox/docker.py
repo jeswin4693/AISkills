@@ -147,16 +147,38 @@ INSTALL_LIMITS = Limits(memory="2g", cpus="2", pids=256, timeout_s=300, tmpfs_si
 SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\Z")  # one folder name in a path given to the box: no dot first (so no `..`), no space, no colon
 _TARGET = re.compile(r"^/(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,99})(?:/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}){0,4}\Z")
 _RESERVED_ROOTS = frozenset({"bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "media", "mnt", "proc", "root", "run", "sbin", "skill", "srv", "sys", "tmp", "usr", "var"})
+_PACKAGE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._~-]{0,99}\Z")  # one part of an npm package name (a `~` is allowed in a name; the folder-name rule above has none)
+MODULES_DEPTH = 8  # folders below /skill that a `node_modules` mount may sit under (a workspace package at its deepest: a project folder of three, a list entry of four, and one more)
+_SKILL_MODULES = re.compile(rf"^/skill(?:/[A-Za-z0-9_][A-Za-z0-9_.-]{{0,99}}){{1,{MODULES_DEPTH}}}/node_modules\Z")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{0,39}\Z")
 _ENV_VALUE_MAX = 1000
 INSTALL_OUT = "/out"  # the one folder the install container may write
 
 
+def _package_target_ok(target: str) -> bool:
+    """`/node_modules/<package>` or `/node_modules/<package>/node_modules` (slice BQ, docs/npm-workspaces.md): a workspace package, or the packages npm installed below it. The package is a plain
+    name, with or without a scope, and never `node_modules` itself. Parsed part by part, never with one pattern, so a scope cannot be read as a package or the other way round."""
+    parts = target[len("/node_modules/"):].split("/")
+    scoped = parts[0].startswith("@")
+    name, rest = parts[: 2 if scoped else 1], parts[2 if scoped else 1:]
+    if len(name) != (2 if scoped else 1) or rest not in ([], ["node_modules"]):
+        return False
+    return all(_PACKAGE_PART.match(part) and part != "node_modules" for part in ([name[0][1:], *name[1:]] if scoped else name))
+
+
 def _clean_target(target: str) -> str:
-    """Where a folder of ours goes inside the box: a plain absolute path that is not a system folder, not `/skill` and not `/tmp`."""
-    if not isinstance(target, str) or not _TARGET.match(target) or target.split("/")[1] in _RESERVED_ROOTS:
-        raise ValueError(f"Not a place a folder may be put in the box: {target!r}")
-    return target
+    """Where a folder of ours goes inside the box: a plain absolute path that is not a system folder, not `/skill` and not `/tmp`. Two places are narrower than that, exactly: below `/skill` only
+    `/skill/<folders>/node_modules` (the packages npm installed below a workspace package), and below `/node_modules` only a package (`_package_target_ok`)."""
+    if isinstance(target, str):
+        if target.startswith("/skill/"):
+            ok = bool(_SKILL_MODULES.match(target)) and "node_modules" not in target.split("/")[2:-1]
+        elif target.startswith("/node_modules/"):
+            ok = _package_target_ok(target)
+        else:
+            ok = bool(_TARGET.match(target)) and target.split("/")[1] not in _RESERVED_ROOTS
+        if ok:
+            return target
+    raise ValueError(f"Not a place a folder may be put in the box: {target!r}")
 
 
 def _clean_workdir(workdir: str, roots: tuple[str, ...]) -> str:

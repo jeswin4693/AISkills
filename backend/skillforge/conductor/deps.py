@@ -27,7 +27,7 @@ import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable
+from typing import Any, Iterable, Sequence
 from urllib.parse import unquote
 
 from .actions import Refused, check_inside, plain_relative
@@ -41,6 +41,7 @@ from .lock_convert import RANGE as _RANGE
 from .lock_convert import ConvertError, layout
 from .lock_pnpm import read_pnpm
 from .lock_yarn import read_yarn
+from .workspaces import Workspace, WorkspaceRefused, expand, matches, name_ok, read_patterns, same_folder, usable_on_windows
 
 REQ_FILE_MAX = 200_000  # bytes of one requirements file
 PACKAGE_JSON_MAX = 1_000_000  # bytes of package.json
@@ -520,6 +521,8 @@ class NodeDeps:
     files: tuple[str, ...]
     runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each test runner in `RUNNERS` that the project lists AND the lockfile holds, sorted by name; changes nothing that is installed
     manager: str = "npm"  # which lockfile the project has: "npm", "yarn" or "pnpm" (the last two were turned into an npm lockfile by `lock_convert`)
+    workspaces: tuple[Workspace, ...] = ()  # the project's workspace packages (slice BQ), each with its manifest written again; () for a project without workspaces
+    base: str = ""  # the folder, relative to the project, that holds the package.json and the lockfile that were read: the chosen folder, or the workspace root that lists it
 
 
 def _too_deep(value: Any, limit: int = MAX_JSON_DEPTH) -> bool:
@@ -572,10 +575,6 @@ def _registry_url(value: Any) -> bool:
     return all(segment and unquote(segment) not in (".", "..") for segment in found.group(1).split("/"))
 
 
-def _label(key: str) -> str:
-    return key if len(key) <= 300 and _LOCK_KEY.match(key) else "a package with an unusual path"
-
-
 def _plain_spec(spec: Any) -> bool:
     """Whether a dependency's version is a range, a tag or an alias of one (`^1.2.3`, `>=1 <2`, `latest`, `npm:name@^1`). `npm ci` builds its tree from package.json BEFORE it compares it with the
     lockfile, so a version that is an address (a URL, a git repository, `user/repo`, a folder) is fetched from there whatever `resolved` and `integrity` the lockfile says: it must be refused
@@ -611,23 +610,62 @@ def _check_requests(owner: str, entry: dict[str, Any], problems: list[str]) -> N
         problems.append(f"{owner}: 'peerDependenciesMeta' is not a plain one (it may hold only package names, each with 'optional' as true or false).")
 
 
-def _minimal(entry: dict[str, Any]) -> dict[str, Any]:
+def _minimal(entry: dict[str, Any], workspaces: Sequence[str] = ()) -> dict[str, Any]:
     """The manifest npm is given: only what `_check_requests` accepted (a plain name and version when they are plain, the four lists of dependencies, `peerDependenciesMeta`). Not `scripts`,
-    `bin`, `config`, `overrides` or anything else the project wrote that nothing here looked at."""
+    `bin`, `config`, `overrides` or anything else the project wrote that nothing here looked at. `workspaces` is the list `workspaces.read_patterns` made, for the root of a workspaces project."""
     found: dict[str, Any] = {}
     name, version = entry.get("name"), entry.get("version")
     if isinstance(name, str) and _PACKAGE_NAME.match(name):
         found["name"] = name
     if isinstance(version, str) and _PLAIN_VERSION.match(version):
         found["version"] = version
+    if workspaces:
+        found["workspaces"] = list(workspaces)
     for field in (*_DEP_MAPS, "peerDependenciesMeta"):
         if field in entry:
             found[field] = entry[field]
     return found
 
 
-def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json") -> tuple[int, int]:
-    """Check the lockfile; add one problem per fault; return (packages, packages with an install script). `name` is what the problems call it (a lockfile made from a Yarn or pnpm one is checked by the same rules)."""
+def _key_ok(key: str, folders: frozenset[str]) -> bool:
+    """A lockfile key that names a place a package is installed: `node_modules/<name>` (and `/node_modules/<name>` again below it), or the same below a workspace folder (`packages/b/node_modules/ms`)."""
+    if len(key) > 300:
+        return False
+    if _LOCK_KEY.match(key):
+        return True
+    head, found, tail = key.partition("/node_modules/")
+    return bool(found) and head in folders and bool(_LOCK_KEY.match(f"node_modules/{tail}"))
+
+
+def _same_patterns(listed: Any, patterns: Sequence[str]) -> bool:
+    try:
+        return read_patterns(listed) == tuple(patterns)
+    except WorkspaceRefused:
+        return False
+
+
+def _check_workspace_entry(entry: Any, ws: Workspace, problems: list[str]) -> None:
+    """The lockfile's entry for a workspace FOLDER (`packages/b`): a folder of the project, so it has no address, no hash and is no link; its requests are judged like any package's."""
+    where = f"the workspace folder '{ws.path}'"
+    if not isinstance(entry, dict):
+        problems.append(f"The lockfile's entry for {where} is not an object.")
+        return
+    if any(key in entry for key in ("resolved", "integrity", "link", "inBundle")):
+        problems.append(f"The lockfile's entry for {where} has an address, a hash or a link: a workspace is a folder of the project, not a package from anywhere.")
+    if "name" in entry and entry["name"] != ws.name:
+        problems.append(f"The lockfile's entry for {where} names a different package than the folder's own package.json.")
+    _check_requests(f"The lockfile's entry for {where}", entry, problems)
+
+
+def _check_workspace_link(entry: Any, ws: Workspace, problems: list[str]) -> None:
+    """`node_modules/<name>` for a workspace: exactly `{"resolved": "<folder>", "link": true}`, the link npm writes, to that folder and nowhere else."""
+    if not (isinstance(entry, dict) and set(entry) == {"resolved", "link"} and entry["link"] is True and entry["resolved"] == ws.path):
+        problems.append(f"The lockfile's link for the workspace '{ws.path}' is not the one npm writes (it must be a link to the folder '{ws.path}' and nothing else).")
+
+
+def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json", workspaces: Sequence[Workspace] = (), patterns: Sequence[str] = ()) -> tuple[int, int]:
+    """Check the lockfile; add one problem per fault; return (packages, packages with an install script). `name` is what the problems call it (a lockfile made from a Yarn or pnpm one is checked by the same rules).
+    With `workspaces` (slice BQ) the lockfile must say what the folders say: the same list, an entry and a link for every workspace folder and nothing else outside `node_modules`; those entries are not packages."""
     if not isinstance(lock, dict):
         problems.append(f"'{name}' is not a lockfile (it is not a JSON object).")
         return 0, 0
@@ -640,11 +678,23 @@ def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json")
         problems.append(f"'{name}' lists no packages (it needs a 'packages' object).")
         return 0, 0
     own = packages.get("")
-    if "" in packages and (not isinstance(own, dict) or "workspaces" in own):
+    if "" in packages and not isinstance(own, dict):
         problems.append(f"'{name}' describes a project with workspaces (or a project entry that is not an object); that is not supported.")
     elif isinstance(own, dict):
+        if workspaces:
+            if not _same_patterns(own.get("workspaces"), patterns):
+                problems.append(f"'{name}' does not list the same workspaces as 'package.json'; run npm install again so the two agree.")
+        elif "workspaces" in own:
+            problems.append(f"'{name}' describes a project with workspaces, but 'package.json' lists none; that is not supported.")
         _check_requests(f"'{name}' (the project's own entry)", own, problems)
-    count = len(packages) - (1 if "" in packages else 0)
+    elif workspaces:  # no entry at all: the list in package.json would be compared with nothing
+        problems.append(f"'{name}' has no entry for the project itself, so it cannot say which workspaces it was made for; run npm install again so it does.")
+    folders = frozenset(ws.path for ws in workspaces)
+    links = {f"node_modules/{ws.name}": ws for ws in workspaces}
+    for ws in workspaces:
+        if ws.path not in packages or f"node_modules/{ws.name}" not in packages:
+            problems.append(f"'{name}' has no entry (or no link) for the workspace folder '{ws.path}'; run npm install again so it does.")
+    count = len(packages) - (1 if "" in packages else 0) - sum(1 for key in packages if key in folders or key in links)
     if count > MAX_PACKAGES:
         problems.append(f"'{name}' lists {count:,} packages; the most is {MAX_PACKAGES:,}.")
         return count, 0
@@ -652,8 +702,15 @@ def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json")
     for key, entry in packages.items():
         if key == "":
             continue
-        label = _label(key)
-        if len(key) > 300 or not _LOCK_KEY.match(key):
+        if key in folders:
+            _check_workspace_entry(entry, next(ws for ws in workspaces if ws.path == key), problems)
+            continue
+        if key in links:
+            _check_workspace_link(entry, links[key], problems)
+            continue
+        ok = _key_ok(key, folders)
+        label = key if ok else "a package with an unusual path"
+        if not ok:
             problems.append(f"{label} is not a plain node_modules path.")
             continue
         if not isinstance(entry, dict):
@@ -678,11 +735,12 @@ def _check_lock(lock: Any, problems: list[str], name: str = "package-lock.json")
     return count, scripts
 
 
-def _runners(package: dict[str, Any], lock: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+def _runners(packages: Sequence[dict[str, Any]], lock: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     """The test runners among the project's OWN packages (the check never adds a package the project did not list): a name in `RUNNERS` that is a top-level `dependencies` or `devDependencies`
-    entry of `package.json` AND that the lockfile holds as `node_modules/<name>` (the place `/node_modules/<name>/...` is run from), with an exact version, and that is that package (an entry
-    that names another package is an alias, not the runner). Said by names and versions that already passed the strict patterns; never by anything else a file wrote."""
-    listed = {name for field in ("dependencies", "devDependencies") if isinstance(package.get(field), dict) for name in package[field] if name in RUNNERS}
+    entry of one of `packages` (the project's `package.json`; for a workspace package also its own) AND that the lockfile holds as `node_modules/<name>` (the place `/node_modules/<name>/...` is
+    run from), with an exact version, and that is that package (an entry that names another package is an alias, not the runner). Said by names and versions that already passed the strict
+    patterns; never by anything else a file wrote."""
+    listed = {name for package in packages for field in ("dependencies", "devDependencies") if isinstance(package.get(field), dict) for name in package[field] if name in RUNNERS}
     found: list[tuple[str, str]] = []
     for name in sorted(listed):
         entry = lock["packages"].get(f"node_modules/{name}")
@@ -733,13 +791,85 @@ def _converted(name: str, data: bytes, package: dict[str, Any], problems: list[s
     return lock
 
 
+def _owner(root: Path, chosen: str) -> str:
+    """The folder whose package.json and lockfile decide what `chosen` installs (slice BQ). The chosen folder itself, unless it has no lockfile of its own and the `workspaces` list of an
+    ancestor (nearest first, up to the project's root) names it: then that ancestor, the workspace root. A list that cannot be read names nothing, so such a folder is read on its own."""
+    if not chosen or any(_present(root, f"{chosen}/{name}") for name in LOCKFILES):
+        return chosen
+    parts = chosen.split("/")
+    for cut in range(len(parts) - 1, -1, -1):
+        ancestor = "/".join(parts[:cut])
+        rel = f"{ancestor}/package.json" if ancestor else "package.json"
+        try:
+            package = _parse_json(_read(root, rel, PACKAGE_JSON_MAX), rel)
+        except Refused:
+            continue
+        if isinstance(package, dict) and "workspaces" in package:
+            try:
+                patterns = read_patterns(package["workspaces"])
+            except WorkspaceRefused:
+                continue
+            if matches(patterns, "/".join(parts[cut:])):
+                return ancestor
+    return chosen
+
+
+def _workspace_packages(root: Path, base: str, patterns: Sequence[str], problems: list[str]) -> tuple[tuple[Workspace, ...], dict[str, dict[str, Any]]]:
+    """The workspace packages the list names: each manifest read like the project's own (size, strict JSON, no link), judged like it (`_check_requests`), and written again from what was
+    understood. Returns them with the parsed manifests by folder. Every fault is a problem (the folders shown are plain names that `workspaces.expand` listed; a name is shown only after it passed)."""
+    try:
+        paths = expand(root, base, patterns)
+    except WorkspaceRefused as exc:
+        problems.extend(exc.reasons)
+        return (), {}
+    prefix = f"{base}/" if base else ""
+    found: list[Workspace] = []
+    parsed: dict[str, dict[str, Any]] = {}
+    seen: dict[str, tuple[str, str]] = {}  # the one folder a name is, by `same_folder`: (the name, the workspace folder)
+    for path in paths:
+        rel = f"{prefix}{path}/package.json"
+        try:
+            manifest = _parse_json(_read(root, rel, PACKAGE_JSON_MAX), rel)
+        except Refused as exc:
+            problems.append(str(exc))
+            continue
+        if not isinstance(manifest, dict):
+            problems.append(f"'{rel}' is not a JSON object.")
+            continue
+        name = manifest.get("name")
+        if not name_ok(name):
+            problems.append(f"The package in the workspace folder '{path}' has no name that can be used (a plain package name is needed, with an optional @scope/).")
+            continue
+        if not usable_on_windows(name):  # the host makes a folder with this name in the cache: `nul` cannot be made on Windows, and `a.` would be the folder `a`
+            problems.append(f"The package in the workspace folder '{path}' has a name that Windows cannot make a folder of (a device name such as 'nul', or a name that ends in a dot), so the tests could not use it.")
+            continue
+        folder_of_name = same_folder(name)
+        if folder_of_name in seen:
+            earlier_name, earlier_path = seen[folder_of_name]
+            if earlier_name == name:
+                problems.append(f"Two workspace packages have the same name, so the folders '{earlier_path}' and '{path}' cannot both be installed.")
+            else:
+                problems.append(f"Two workspace packages have names that are the same folder on some systems (capital letters do not count), so the folders '{earlier_path}' and '{path}' cannot both be installed.")
+            continue
+        seen[folder_of_name] = (name, path)
+        if "workspaces" in manifest:
+            problems.append(f"The package in the workspace folder '{path}' has workspaces of its own, which are not read.")
+            continue
+        _check_requests(f"'{rel}'", manifest, problems)
+        found.append(Workspace(name, path, _dump(_minimal(manifest))))
+        parsed[path] = manifest
+    return tuple(found), parsed
+
+
 def read_node(root: Path, folder: str = "") -> NodeDeps:
     """`package.json` and its lockfile (`package-lock.json`, or `yarn.lock` or `pnpm-lock.yaml`, which are written again as npm's) of `folder`, checked. A project with no lockfile, a lockfile of version 1,
     workspaces, links, git or file or http packages, a package from any host but registry.npmjs.org, or a package without an integrity hash is refused with the reasons. A `.npmrc` or `.yarnrc` beside
     them is never read."""
     root = Path(root)
-    base = _folder(root, folder)
+    chosen = _folder(root, folder)
+    base = _owner(root, chosen)  # the chosen folder, or the workspace root that lists it
     prefix = f"{base}/" if base else ""
+    inside = chosen[len(base) + 1:] if base else chosen  # the chosen folder as the workspace root names it ("" when it is the root itself)
     problems: list[str] = []
     parsed: dict[str, Any] = {}
     try:
@@ -757,14 +887,28 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
             problems.append(str(exc))
             lock_name = ""
     package = parsed.get("package.json")
+    patterns: tuple[str, ...] = ()
+    found: tuple[Workspace, ...] = ()
+    manifests: dict[str, dict[str, Any]] = {}
+    declared = False  # package.json lists workspaces
     if "package.json" in parsed:
         if not isinstance(package, dict):
             problems.append("'package.json' is not a JSON object.")
-        elif "workspaces" in package:
-            problems.append("'package.json' declares workspaces; a project with workspaces is not supported.")
         else:
             _check_requests("'package.json'", package, problems)
-    have_lock = "package-lock.json" in parsed  # a lockfile that is the JSON `null` is still a lockfile, and not a good one
+            declared = "workspaces" in package
+            if declared and lock_name in _CONVERTERS:
+                problems.append(f"'package.json' lists workspaces and the lockfile is '{lock_name}': workspaces are read only with a package-lock.json (npm workspaces); with yarn.lock or pnpm-lock.yaml they are not read yet.")
+            elif declared:
+                try:
+                    patterns = read_patterns(package["workspaces"])
+                except WorkspaceRefused as exc:
+                    problems.extend(exc.reasons)
+                else:
+                    found, manifests = _workspace_packages(root, base, patterns, problems)
+            if base != chosen and inside not in manifests and not problems:
+                problems.append(f"The folder '{chosen}' is not one of the project's workspace packages.")
+    have_lock = "package-lock.json" in parsed and not (declared and not found)  # a lockfile that is the JSON `null` is still a lockfile, and not a good one; one whose workspaces were refused is not judged on top
     lock: Any = parsed.get("package-lock.json")
     if lock_name in _CONVERTERS and not problems:  # an empty file goes to the reader too: it refuses it in words
         assert isinstance(package, dict)  # no problem was found, so package.json was read and is an object (this only tells the type checker)
@@ -772,7 +916,7 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
         have_lock = lock is not None
     packages = scripts = 0
     if have_lock:
-        packages, scripts = _check_lock(lock, problems, lock_name or "package-lock.json")
+        packages, scripts = _check_lock(lock, problems, lock_name or "package-lock.json", found, patterns)
     if problems:
         raise DepsRefused(problems)
     assert isinstance(package, dict) and lock_name  # no problem was found, so both files were read (this only tells the type checker)
@@ -782,9 +926,11 @@ def read_node(root: Path, folder: str = "") -> NodeDeps:
     shipped["lockfileVersion"] = lock["lockfileVersion"]
     if lock.get("requires") is True:
         shipped["requires"] = True
-    shipped["packages"] = {key: _minimal(entry) if key == "" else entry for key, entry in lock["packages"].items()}
+    shipped["packages"] = {key: _minimal(entry, patterns) if key == "" else entry for key, entry in lock["packages"].items()}
     manager = _CONVERTERS.get(lock_name, "npm")
-    return NodeDeps(_dump(_minimal(package)), _dump(shipped), packages, scripts, (prefix + "package.json", prefix + lock_name), _runners(package, lock), manager)
+    files = (prefix + "package.json", *(f"{prefix}{ws.path}/package.json" for ws in found), prefix + lock_name)
+    runners = _runners([package, *([manifests[inside]] if inside in manifests else [])], lock)
+    return NodeDeps(_dump(_minimal(package, patterns)), _dump(shipped), packages, scripts, files, runners, manager, found, base)
 
 
 # ---- the files a proposed change must not touch -----------------------------------------------------------------------------------------------

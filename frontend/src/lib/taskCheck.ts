@@ -175,6 +175,11 @@ export function installSentence(install: TaskCheckInstall): string {
     install.install_scripts > 0
       ? ` ${install.install_scripts === 1 ? "1 package has" : `${install.install_scripts} packages have`} an install script that will not be run, so a package that needs one may not work.`
       : "";
+  // npm workspaces (slice BQ, docs/npm-workspaces.md): one install for the project and every workspace package, and the box is given the workspace packages themselves from the copy.
+  const workspaces =
+    install.workspaces > 0
+      ? ` The project uses npm workspaces (${plural(install.workspaces, "workspace package")}): the packages of the project and of every workspace package are installed together, and the tests are given the workspace packages themselves from the copy, so a proposed change to one is seen by the others.`
+      : "";
   const where = install.cached
     ? ` A saved copy from ${savedDay(install.cached.installed_at)} is used, so nothing is sent.`
     : " Nothing is saved yet, so installing takes a few minutes and uses the network.";
@@ -182,7 +187,7 @@ export function installSentence(install: TaskCheckInstall): string {
   // A pyproject.toml lists the project's packages, but the project itself (its own code, which a src/ layout needs on the path) is never installed: that would run its build code.
   const itself = install.files.some((file) => /(^|\/)pyproject\.toml$/.test(file)) ? " The project itself is not installed, only the packages it lists." : "";
   const leftOut = install.not_read.length > 0 ? ` Left out of the install: ${install.not_read.join(", ")}.` : "";
-  return `${listed}, ${how}.${scripts}${where}${floating}${itself}${leftOut}${convertedNote(install.files)}`;
+  return `${listed}, ${how}.${scripts}${workspaces}${where}${floating}${itself}${leftOut}${convertedNote(install.files)}`;
 }
 
 /** What the page says while a check works: an install comes first and can take minutes, which a plain check never does. */

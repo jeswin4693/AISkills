@@ -38,6 +38,7 @@ from .actions import FILE_MAX_BYTES, Proposal, Refused, patch_text, plain_relati
 from .check_copy import left_out_of_the_copy, make_copy, stale_files, write_proposals
 from .check_parse import SuiteResult, clean_output, missing_module, parse_jest_json, parse_pytest, parse_tap, parse_unittest, says_no_tests
 from .deps import edits_dependencies
+from .workspaces import mounts_for
 
 if TYPE_CHECKING:
     from .install import InstallResult
@@ -658,13 +659,19 @@ def run_checks(
         read_files: Sequence[str] = ()  # the files the install read: a change to one of them is a change to what is installed
         if install is not None and suite is not None:
             got = install.install(suite.kind, root, clean)  # read from the person's folder, never from the copy
-            results.append(CheckResult("packages", TITLES["packages"], got.status, got.detail))
+            status, detail, workspace_mounts = got.status, got.detail, ()
+            if status == PASSED and got.workspaces:
+                try:
+                    workspace_mounts = mounts_for(copy_root, got.workspaces)  # npm workspaces (slice BQ): the packages of the project itself, from the copy
+                except OSError as exc:  # fixed words, never the copy's path (`mounts_for` says so): a folder the copy lacks, or cannot be prepared
+                    status, detail = COULD_NOT_RUN, f"The packages were installed, but the test box could not be given the workspace packages: {exc}"
+            results.append(CheckResult("packages", TITLES["packages"], status, detail))
             extra["packages"] = got.info
             read_files = got.info.get("files", ())
-            if got.status == PASSED:
-                where = _Where(tuple(got.mounts), dict(got.env), where.workdir)
+            if status == PASSED:
+                where = _Where(tuple(got.mounts) + workspace_mounts, dict(got.env), where.workdir)
             else:
-                not_installed = got.detail
+                not_installed = detail
         results.append(_patch_check(copy_root, ordered))
         before: _Ran | None = None
         blocked = ""

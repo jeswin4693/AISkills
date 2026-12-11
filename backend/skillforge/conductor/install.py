@@ -29,6 +29,7 @@ from ..sandbox.images import RUNNERS
 from .check_parse import clean_output
 from .deps import DepsRefused, NodeDeps, PythonDeps, read_node, read_python
 from .install_cache import ENTRY_MAX_BYTES, ENTRY_MAX_FILES, Entry, InstallCache, InstallFailed, cache_key, measure
+from .workspaces import Placed
 
 if TYPE_CHECKING:
     from .checks import CheckRunner
@@ -52,6 +53,15 @@ NODE_INSTALL_SCRIPT = (
     " && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --registry https://registry.npmjs.org/ --userconfig /tmp/none-user --globalconfig /tmp/none-global --cache /tmp/npm-cache"
     " && node /tools/copy_tree.js /tmp/work/node_modules /out/node_modules"
 )  # two DIFFERENT nonexistent config paths: npm refuses /dev/null twice ("double-loading config")
+
+# A project that uses npm workspaces (slice BQ, docs/npm-workspaces.md): the whole staged skeleton (the root's and every workspace's manifest, and the lockfile) is copied to the scratch disk, npm runs
+# exactly as above, and our copier copies EVERY top-level node_modules in it (`--workspaces`). A constant too: no name or folder of the project is part of it.
+NODE_WS_INSTALL_SCRIPT = (
+    "mkdir /tmp/work && cp -R /in/. /tmp/work/ && cd /tmp/work"
+    " && npm ci --ignore-scripts --no-audit --no-fund --loglevel=error --registry https://registry.npmjs.org/ --userconfig /tmp/none-user --globalconfig /tmp/none-global --cache /tmp/npm-cache"
+    " && node /tools/copy_tree.js /tmp/work /out --workspaces"
+)
+MOUNT_POINT_PATH_MAX = 240  # characters of the host path of an empty workspace folder in a cache entry: Windows makes a folder only up to 248 (its limit is lower for a folder than for a file), and a scoped name alone can be 203
 
 _OFFLINE = re.compile(
     r"(?i)temporary failure in name resolution|name or service not known|network is unreachable|could not resolve host|getaddrinfo|enotfound|eai_again|econnrefused|etimedout|econnreset"
@@ -99,6 +109,7 @@ class InstallPlan:
     cached: Entry | None
     has_pytest: bool = False  # `pytest` is among the Python packages listed (a list that was refused, and every Node list, says False): the test command `python-pytest` is offered only then
     node_runners: tuple[tuple[str, str], ...] = ()  # (name, exact version) of each of jest and vitest among the Node packages the project lists and the lockfile holds (a refused list, and every Python list, says ()): `node-jest` and `node-vitest` are offered only then
+    workspaces: int = 0  # how many workspace packages the project has (npm workspaces, slice BQ); 0 for a project without, a refused list and every Python list
     not_read: tuple[str, ...] = ()  # what a pyproject.toml lists that was NOT installed (group names, "and N more", fixed labels); a refused list and a Node list say ()
 
 
@@ -111,6 +122,7 @@ class InstallResult:
     mounts: tuple[Mount, ...]
     env: dict[str, str]
     info: dict[str, Any]
+    workspaces: tuple[Placed, ...] = ()  # the project's workspace packages as the test box needs them (slice BQ); () for a project without
 
 
 def _could_not_run(detail: str, info: dict[str, Any] | None = None) -> InstallResult:
@@ -148,7 +160,12 @@ class PackageInstaller:
 
     @staticmethod
     def _key(kind: str, spec: _Kind, deps: PythonDeps | NodeDeps) -> str:
-        payload = deps.text.encode("utf-8") if isinstance(deps, PythonDeps) else deps.package_json + b"\0" + deps.lock
+        if isinstance(deps, PythonDeps):
+            payload = deps.text.encode("utf-8")
+        else:
+            payload = deps.package_json + b"\0" + deps.lock
+            for ws in deps.workspaces:  # a workspace's folder and manifest decide what npm installs for it; a project without workspaces keeps the key it always had
+                payload += b"\0" + ws.path.encode("ascii") + b"\0" + str(len(ws.manifest)).encode("ascii") + b"\0" + ws.manifest
         return cache_key(kind, spec.image, INSTALL_FLAGS_VERSION, payload)
 
     def plan(self, kind: str, root: Path, folder: str) -> InstallPlan:
@@ -164,7 +181,7 @@ class PackageInstaller:
         python = isinstance(deps, PythonDeps)
         return InstallPlan(
             kind, deps.files, deps.packages, scripts, floating, (), cached, has_pytest=python and deps.has_pytest, not_read=deps.not_read if python else (),
-            node_runners=deps.runners if isinstance(deps, NodeDeps) else (),
+            node_runners=deps.runners if isinstance(deps, NodeDeps) else (), workspaces=len(deps.workspaces) if isinstance(deps, NodeDeps) else 0,
         )
 
     # ---- installing -----------------------------------------------------------------------------------------------------------------------
@@ -184,6 +201,8 @@ class PackageInstaller:
             "kind": kind, "packages": deps.packages, "floating": floating, "install_scripts": scripts, "files": list(deps.files), "from_cache": False,
             "not_read": list(deps.not_read) if isinstance(deps, PythonDeps) else [],
         }
+        if isinstance(deps, NodeDeps) and deps.workspaces:
+            info["workspaces"] = len(deps.workspaces)
         key = self._key(kind, spec, deps)
         try:
             entry = self.cache.find(key, floating=floating)
@@ -208,7 +227,27 @@ class PackageInstaller:
             log.exception("installing packages failed unexpectedly")
             return _could_not_run(f"Unexpected error ({type(exc).__name__}). The server's log has the details.", info)
         mount = Mount(entry.path / spec.folder, spec.target)
-        return InstallResult(PASSED, self._said(deps, entry, info["from_cache"]), (mount,), dict(spec.test_env), info)
+        return InstallResult(PASSED, self._said(deps, entry, info["from_cache"]), (mount,), dict(spec.test_env), info, self._placed(deps, entry))
+
+    @staticmethod
+    def _placed(deps: PythonDeps | NodeDeps, entry: Entry) -> tuple[Placed, ...]:
+        """The workspace packages as the test box needs them: where each one is in the project and the folder that holds the packages npm installed below it, if it has one."""
+        if not isinstance(deps, NodeDeps) or not deps.workspaces:
+            return ()
+        prefix = f"{deps.base}/" if deps.base else ""
+        placed = []
+        for ws in deps.workspaces:
+            nested = entry.path / "ws" / ws.path / "node_modules"
+            placed.append(Placed(ws.name, f"{prefix}{ws.path}", nested if nested.is_dir() else None))
+        return tuple(placed)
+
+    @staticmethod
+    def _workspace_note(deps: PythonDeps | NodeDeps) -> str:
+        """What to say about a project with npm workspaces: how many packages, that their packages were installed together, and that the box gets the other workspace packages from the copy."""
+        if not isinstance(deps, NodeDeps) or not deps.workspaces:
+            return ""
+        count = len(deps.workspaces)
+        return f" The project has {count} workspace package{'s' if count != 1 else ''}: their packages are installed together, and the tests are given the other workspace packages from the copy being checked."
 
     @staticmethod
     def _converted(deps: PythonDeps | NodeDeps) -> str:
@@ -225,7 +264,7 @@ class PackageInstaller:
     def _said(deps: PythonDeps | NodeDeps, entry: Entry, from_cache: bool) -> str:
         files = ", ".join(deps.files)
         left_out = f" Left out of the install: {', '.join(deps.not_read)}." if isinstance(deps, PythonDeps) and deps.not_read else ""  # said in the result too, not only in the preview
-        converted = PackageInstaller._converted(deps)
+        converted = PackageInstaller._converted(deps) + PackageInstaller._workspace_note(deps)
         if from_cache:
             return f"Used the saved install of these {deps.packages} packages (made {entry.installed_at[:10]}), from {files}.{left_out}{converted}"
         if isinstance(deps, NodeDeps):
@@ -235,6 +274,10 @@ class PackageInstaller:
 
     def _build(self, spec: _Kind, deps: PythonDeps | NodeDeps, out: Path) -> None:
         """Fill `out` (the cache's private folder, mounted writable as /out): stage the inputs and our copier, run the install container, check how it ended."""
+        if isinstance(deps, NodeDeps):
+            for ws in deps.workspaces:  # the host makes an empty folder with each name once the install is done: a path the disk cannot hold is found now, not after minutes of npm
+                if len(str(out / spec.folder / ws.name)) > MOUNT_POINT_PATH_MAX:
+                    raise InstallFailed("A workspace package's name makes a folder path that is too long for this computer's disk, so the packages were not installed.")
         stage = self._stage / secrets.token_hex(8)
         try:
             inputs, tools = stage / "in", stage / "tools"
@@ -245,13 +288,24 @@ class PackageInstaller:
             else:
                 (inputs / "package.json").write_bytes(deps.package_json)
                 (inputs / "package-lock.json").write_bytes(deps.lock)
+                for ws in deps.workspaces:  # each workspace's manifest where npm looks for it; `ws.path` is plain names (workspaces.expand), never `..`
+                    (inputs / ws.path).mkdir(parents=True, exist_ok=True)
+                    (inputs / ws.path / "package.json").write_bytes(ws.manifest)
             (tools / spec.tool).write_bytes((ASSETS / spec.tool).read_bytes())
             mounts = (Mount(inputs, "/in"), Mount(tools, "/tools"), Mount(out, "/out", writable=True))
             watch = Watch(lambda: measure(out), ENTRY_MAX_BYTES, ENTRY_MAX_FILES)
-            run = self.runner.install(spec.image, mounts, ("sh", "-c", spec.script), INSTALL_LIMITS, workdir="/tmp", env=dict(spec.env), watch=watch)
+            script = NODE_WS_INSTALL_SCRIPT if isinstance(deps, NodeDeps) and deps.workspaces else spec.script
+            run = self.runner.install(spec.image, mounts, ("sh", "-c", script), INSTALL_LIMITS, workdir="/tmp", env=dict(spec.env), watch=watch)
         finally:
             self._discard(stage)
         self._check(run, spec, out)
+        if isinstance(deps, NodeDeps):
+            for ws in deps.workspaces:  # an empty folder where npm made a link: the test box mounts the workspace package itself over it (a mount needs the folder to exist)
+                try:
+                    (out / spec.folder / ws.name).mkdir(parents=True, exist_ok=True)
+                except OSError:  # the cause is the disk or the path, not the packages: say that, in words (the real error holds a path made of names the project chose)
+                    log.warning("the empty folder for a workspace package could not be made", exc_info=True)
+                    raise InstallFailed("An empty folder for a workspace package could not be made on this computer's disk (a path it cannot hold, or a disk problem), so nothing is kept.") from None
 
     @staticmethod
     def _check(run: InstallRun, spec: _Kind, out: Path) -> None:

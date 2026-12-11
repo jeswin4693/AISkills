@@ -23,7 +23,9 @@ def node_says(expression: str) -> str:
     return subprocess.run(["node", "-p", expression], capture_output=True, text=True, check=True).stdout.strip()
 
 
-PLATFORM, ARCH = node_says("process.platform"), node_says("process.arch")
+# Asked only when node exists: this line runs when the file is IMPORTED, before the skip marker above can take effect, so without the guard a machine with no node
+# (the Linux test container) failed at collection instead of skipping.
+PLATFORM, ARCH = (node_says("process.platform"), node_says("process.arch")) if shutil.which("node") else ("", "")
 
 
 def package(root: Path, rel: str, manifest: dict | str | None = None, files: tuple[str, ...] = ("index.js",)) -> None:

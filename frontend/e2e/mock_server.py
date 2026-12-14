@@ -313,7 +313,7 @@ class ScriptedChecks:
     def status(self):
         return True, "The browser test's scripted sandbox: no container is started."
 
-    def __call__(self, image, folder, argv, limits, *, mounts=(), env=None, workdir=""):
+    def __call__(self, image, folder, argv, limits, *, mounts=(), env=None, workdir="", cancel=None):  # `cancel`: the person's stop (slice BT); nothing here runs long enough to need it
         if "unittest" in argv:
             changed = "bold" in (Path(folder) / "api" / "routes.py").read_text(encoding="utf-8")
             if changed and REGRESS.exists():

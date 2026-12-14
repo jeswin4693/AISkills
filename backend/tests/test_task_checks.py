@@ -620,7 +620,7 @@ class ScriptedInstaller:
 
     def plan(self, kind, root, folder):
         self.planned.append((kind, folder))
-        return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file or pyproject.toml in the chosen folder.",))
+        return self.plans.get((kind, folder)) or to_install(refused=("There is no requirements*.txt file, pyproject.toml or Pipfile in the chosen folder.",))
 
     def install(self, kind, root, folder="", *, allow_network=True, stop=None):
         """Like `PackageInstaller.install` (slice BT added `stop`: the check's own stop signal, always given by `TaskChecks`). It is kept apart from `calls`, which older tests compare whole."""
@@ -662,7 +662,7 @@ def test_the_preview_offers_every_folder_and_says_what_an_install_would_do_witho
     assert by[("svc", "python-unittest")]["install"]["cached"] == {"installed_at": "2026-12-01T10:00:00+00:00", "floating": False}  # a saved entry: its date, never its place on disk
     assert by[("svc", "python-unittest")]["install"]["needs_network"] is False
     refused = by[("", "python-unittest")]["install"]
-    assert refused["refused"] == ["There is no requirements*.txt file or pyproject.toml in the chosen folder."] and refused["needs_network"] is False and refused["packages"] == 0
+    assert refused["refused"] == ["There is no requirements*.txt file, pyproject.toml or Pipfile in the chosen folder."] and refused["needs_network"] is False and refused["packages"] == 0
     assert by[("backend", "python-pytest")]["label"] == "Python pytest (python -m pytest)" and by[("backend", "python-unittest")]["label"].startswith("Python unittest")
     assert len(lab.brain.prompts) == asked and lab.runner.calls == [] and lab.installer.calls == []  # no model, no sandbox, no install: it only read
     assert not leaks(lab.root, view) and "never/shown" not in json.dumps(view) and str(lab.root) not in json.dumps(view)

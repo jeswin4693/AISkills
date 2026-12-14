@@ -76,7 +76,7 @@ def test_offers_lists_what_the_project_has_and_why_pytest_is_not_offered(root):
 
 
 def test_only_a_readable_list_with_no_saved_copy_would_use_the_network():
-    refused = cr.install_view(to_install(refused=("There is no requirements*.txt file or pyproject.toml in the chosen folder.",)))
+    refused = cr.install_view(to_install(refused=("There is no requirements*.txt file, pyproject.toml or Pipfile in the chosen folder.",)))
     assert refused["needs_network"] is False and refused["cached"] is None and refused["refused"]  # nothing can be installed from it, so nothing would be sent
     assert cr.install_view(to_install())["needs_network"] is True  # readable and not saved: package names would be sent
     assert cr.install_view(to_install(cached=SAVED))["needs_network"] is False  # saved: nothing is sent

@@ -484,9 +484,10 @@ def test_two_versions_of_one_name_that_need_each_other_are_still_refused():
         layout(g)
 
 
-@pytest.mark.parametrize("names, versions, max_asks, roots, count, today, now", [(*SWEEPS[0], 9, 4), (*SWEEPS[1], 72, 55)])
+@pytest.mark.parametrize("names, versions, max_asks, roots, count, today, now", [(*SWEEPS[0], 9, 4), (*SWEEPS[1], 72, 55), ("abcde", 3, 3, 3, 400, 31, 22), ("abcdefgh", 3, 3, 4, 300, 30, 14)])
 def test_a_sweep_of_circular_graphs_refuses_fewer_and_every_tree_written_is_valid(names: str, versions: int, max_asks: int, roots: int, count: int, today: int, now: int):
-    """The numbers are measured (docs/superpowers/specs/2026-12-14-circular-layout-design.md). If they differ, the random graphs are not the ones measured: look there before loosening them."""
+    """The numbers are measured: the first two are in docs/superpowers/specs/2026-12-14-circular-layout-design.md, the last two came from the deliberate-break hunt (a rule that leaves a note too far up
+    refuses one more graph in each). If they differ, the random graphs are not the ones measured: look there before loosening them."""
     rng = random.Random(11)
     refused_first = refused_now = 0
     for _ in range(count):

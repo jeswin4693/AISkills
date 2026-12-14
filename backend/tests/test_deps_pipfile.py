@@ -111,7 +111,8 @@ def test_the_values_of_a_pipfile_table(tmp_path: Path):
     ],
 )
 def test_a_pipfile_source_other_than_the_public_one_is_said_and_never_used(tmp_path: Path, source: str, said_index: bool):
-    write(tmp_path, "Pipfile", '[[source]]\n' + source + '\n[packages]\nflask = "==3.0.0"\n')
+    # pypi.org is listed first so the tested source is an EXTRA one; a source that is the only one replaces pypi.org (tests/test_deps_review.py)
+    write(tmp_path, "Pipfile", '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n[[source]]\n' + source + '\n[packages]\nflask = "==3.0.0"\n')
     found = read_python(tmp_path, "")
     assert found.text == "flask==3.0.0\n" and (LEFT_OUT_INDEX in found.not_read) is said_index
 
@@ -138,7 +139,7 @@ def test_nothing_of_the_pipfile_reaches_the_installer_except_the_written_again_l
     write(
         tmp_path,
         "Pipfile",
-        '[[source]]\nname = "mine"\nurl = "https://private.example/simple"\n[packages]\nflask = "==3.0.0"\nevil = { git = "https://evil.example/x.git" }\npriv = { version = "*", index = "mine" }\n',
+        '[[source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n[[source]]\nname = "mine"\nurl = "https://private.example/simple"\n[packages]\nflask = "==3.0.0"\nevil = { git = "https://evil.example/x.git" }\npriv = { version = "*", index = "mine" }\n',
     )
     found = read_python(tmp_path, "")
     assert found.text == "flask==3.0.0\n"
@@ -247,10 +248,12 @@ def test_a_pyproject_list_and_a_pipfile_are_merged(tmp_path: Path):
     assert found.text == "flask==3.0.0\npytest\n" and found.files == ("Pipfile", "pyproject.toml")
 
 
-def test_two_different_pins_across_a_pyproject_and_a_pipfile_are_refused(tmp_path: Path):
+def test_two_different_pins_across_a_pyproject_and_a_pipfile_leave_the_pipfile_out(tmp_path: Path):
+    # the pyproject alone installed before this slice, so a Pipfile beside it that disagrees is left out and said, never a refusal
     write(tmp_path, "pyproject.toml", '[project]\nname = "demo"\nversion = "1"\ndependencies = ["flask==2.0.0"]\n')
     write(tmp_path, "Pipfile", '[packages]\nflask = "==3.0.0"\n')
-    assert refused(tmp_path).reasons == ("two different versions of flask are pinned (2.0.0 and 3.0.0)",)
+    found = read_python(tmp_path, "")
+    assert found.text == "flask==2.0.0\n" and found.files == ("pyproject.toml",) and found.not_read == said(LEFT_OUT_PIPFILE_NOT_MERGED)
 
 
 def test_a_pyproject_problem_still_refuses_when_a_pipfile_is_fine(tmp_path: Path):

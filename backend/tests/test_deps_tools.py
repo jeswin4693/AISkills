@@ -324,7 +324,8 @@ def test_poetry_beside_requirements_is_left_out_when_it_cannot_be_read(tmp_path:
     ],
 )
 def test_a_poetry_source_is_said_unless_it_is_the_public_one_or_explicit(tmp_path: Path, source: str, said_index: bool):
-    write(tmp_path, "pyproject.toml", '[tool.poetry.dependencies]\nflask = "^3"\n[[tool.poetry.source]]\n' + source)
+    # pypi.org is listed first so the tested source is an EXTRA one; a source that is the only one replaces pypi.org (tests/test_deps_review.py)
+    write(tmp_path, "pyproject.toml", '[tool.poetry.dependencies]\nflask = "^3"\n[[tool.poetry.source]]\nname = "pypi"\nurl = "https://pypi.org/simple"\n[[tool.poetry.source]]\n' + source)
     found = read_python(tmp_path, "")
     assert found.text == "flask>=3.0.0,<4.0.0\n" and (LEFT_OUT_INDEX in found.not_read) is said_index
 

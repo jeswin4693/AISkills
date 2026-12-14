@@ -74,6 +74,9 @@ LEFT_OUT_REDIRECTED = "packages their own tool sends to another place (git, path
 LEFT_OUT_OPTIONAL = "optional packages"  # a Poetry package or group marked `optional`: Poetry does not install it by default either
 LEFT_OUT_SETTINGS = "packages whose table has settings that are not read"  # a package table with a key we do not read (a python or platform limit, a pre-release switch)
 LEFT_OUT_INDEX = "an extra package index (not used)"  # declared by the project; the install only ever asks the public registry
+LEFT_OUT_OTHER_INDEX = "packages from a tool whose only package index is not pypi.org"  # the tool would take EVERY package from there, the install only asks the public registry
+LEFT_OUT_TOOL_ENTRIES = "entries of a tool's own package table that could not be read"  # beside a standard list that installs: said, never a refusal
+LEFT_OUT_ALREADY_LISTED = "limits for a package that is already listed (the first list decides)"  # a second file names a package the first one lists too
 NOTHING_TO_INSTALL = "The package files list no packages that can be installed: every package they list is optional, is sent to another place by its own tool (git, path, workspace or index) or has settings that are not read."
 
 # ---- the refusal ------------------------------------------------------------------------------------------------------------------------------
@@ -356,13 +359,23 @@ class _PyprojectReader:
         self.redirected: set[str] = set()  # canonical names that the project's own tool sends elsewhere (`[tool.uv.sources]`, ...): never asked of the public registry
         self.dropped = False  # true when something that was listed was left out
         self.labels = (LEFT_OUT_UNREADABLE, LEFT_OUT_NOT_MERGED)  # what is said when this file lies beside requirements files and is not used
+        self.tool_problems: list[str] = []  # what could not be read in a tool's OWN table: a problem for the file only when no standard list installs without it
+        self._in_tool = False
+        self.tool_lines: set[str] = set()  # the lines that only a tool's own table gave (not a standard table)
+
+    @property
+    def new_lines(self) -> set[str]:
+        return self.tool_lines
+
+    def _problem(self, text: str) -> None:
+        """A tool's own tables were never read before this slice, so an entry in one that cannot be read must not turn a project that installed into a refusal: it is kept apart and judged at the end."""
+        (self.tool_problems if self._in_tool else self.problems).append(text)
 
     def read(self) -> _PyprojectReader:
         document, problems = _load_toml(self.root, self.rel)
         self.problems.extend(problems)
         if document is not None:
             self._document(document)
-            self._apply_redirects()
         return self
 
     def _document(self, document: dict[str, Any]) -> None:
@@ -398,7 +411,15 @@ class _PyprojectReader:
         if groups is not None:
             self._groups("[dependency-groups]", groups, includes=True)
         if isinstance(tool, dict):
+            standard = len(self.entries)
+            self._in_tool = True
             self._tools(tool, project is not None and bool(project.get("dependencies")))
+            self._in_tool = False
+            if self.tool_problems and standard:  # the standard lists install without them: they are left out and said
+                self.not_read.add(LEFT_OUT_TOOL_ENTRIES)
+                self.dropped = True
+            else:  # the tool's table is all there is (or the file is refused anyway): what is wrong with it is wrong with the install
+                self.problems.extend(self.tool_problems)
 
     def _tools(self, tool: dict[str, Any], project_lists: bool) -> None:
         """The tools' OWN tables (slice BV): uv's `dev-dependencies` and `sources`, PDM's `dev-dependencies`, and any extra package index. Lists go through the same parser as every other string."""
@@ -409,11 +430,15 @@ class _PyprojectReader:
                 self.redirected |= {_canonical_name(key) for key in sources if isinstance(key, str)}
             if "dev-dependencies" in uv:
                 self._list(f"{self.rel} [tool.uv] dev-dependencies", uv["dev-dependencies"], includes=False)
-            if _extra_index(uv):
+            pip = uv.get("pip")
+            if _extra_index(uv) or (isinstance(pip, dict) and _extra_index(pip)):
                 self.not_read.add(LEFT_OUT_INDEX)
         pdm = tool.get("pdm")
-        if isinstance(pdm, dict) and "dev-dependencies" in pdm:
-            self._groups("[tool.pdm.dev-dependencies]", pdm["dev-dependencies"], includes=False)
+        if isinstance(pdm, dict):
+            if "dev-dependencies" in pdm:
+                self._groups("[tool.pdm.dev-dependencies]", pdm["dev-dependencies"], includes=False)
+            if _other_index(pdm.get("source")):
+                self.not_read.add(LEFT_OUT_INDEX)
         poetry = tool.get("poetry")
         if isinstance(poetry, dict):
             self._poetry(poetry, project_lists)
@@ -423,6 +448,8 @@ class _PyprojectReader:
             # The project asking for itself (`my-pkg[test]` in a group). The registry would answer with a PUBLISHED package of that name, and the tests could import it instead of the code in the folder.
             self.not_read.add(OWN_NAME)
             return
+        if self._in_tool and requirement.line not in self.entries:
+            self.tool_lines.add(requirement.line)
         self.entries[requirement.line] = requirement
 
     def _poetry(self, poetry: dict[str, Any], project_lists: bool) -> None:
@@ -430,50 +457,59 @@ class _PyprojectReader:
         details, which are not read: only its redirects count). The wanted groups and the old `dev-dependencies` are read as before; an optional group, as Poetry itself, is not installed."""
         if not self.own and isinstance(poetry.get("name"), str):
             self.own = _canonical_name(poetry["name"])
+        sources = poetry.get("source")
+        listed = sources if isinstance(sources, list) else ([] if sources is None else [sources])
+        if any(not _poetry_public_source(item) for item in listed):
+            self.not_read.add(LEFT_OUT_INDEX)
+        replaced = _poetry_replaces_pypi(listed)  # Poetry would take EVERY package from another index: what its tables list is not asked of pypi.org
         if "dependencies" in poetry:
-            self._poetry_list(f"{self.rel} [tool.poetry.dependencies]", poetry["dependencies"], adds=not project_lists)
+            self._poetry_list(f"{self.rel} [tool.poetry.dependencies]", poetry["dependencies"], adds=not project_lists, replaced=replaced)
         if "dev-dependencies" in poetry:
-            self._poetry_list(f"{self.rel} [tool.poetry.dev-dependencies]", poetry["dev-dependencies"], adds=True)
+            self._poetry_list(f"{self.rel} [tool.poetry.dev-dependencies]", poetry["dev-dependencies"], adds=True, replaced=replaced)
         groups = poetry.get("group")
         if groups is not None:
             if not isinstance(groups, dict):
-                self.problems.append(f"{self.rel} [tool.poetry.group]: this must be a table of groups.")
+                self._problem(f"{self.rel} [tool.poetry.group]: this must be a table of groups.")
             else:
                 for raw, group in groups.items():
                     canonical = _canonical_name(raw)
+                    if isinstance(group, dict):  # a package a group sends elsewhere counts whether or not that group is read
+                        self.redirected |= _poetry_redirects(group.get("dependencies"))
                     if canonical not in WANTED_GROUPS:
                         if _NAME_ONLY.match(raw):
                             self.not_read.add(canonical)
                         else:
                             self.unnamed += 1
                     elif not isinstance(group, dict):
-                        self.problems.append(f"{self.rel} [tool.poetry.group.{canonical}]: this must be a table.")
+                        self._problem(f"{self.rel} [tool.poetry.group.{canonical}]: this must be a table.")
                     elif group.get("optional") is True:
                         self.not_read.add(LEFT_OUT_OPTIONAL)
                         self.dropped = True
                     elif "dependencies" in group:
-                        self._poetry_list(f"{self.rel} [tool.poetry.group.{canonical}.dependencies]", group["dependencies"], adds=True)
-        sources = poetry.get("source")
-        if sources is not None and any(not _poetry_public_source(item) for item in (sources if isinstance(sources, list) else [sources])):
-            self.not_read.add(LEFT_OUT_INDEX)
+                        self._poetry_list(f"{self.rel} [tool.poetry.group.{canonical}.dependencies]", group["dependencies"], adds=True, replaced=replaced)
 
-    def _poetry_list(self, where: str, table: Any, *, adds: bool) -> None:
-        """One table of Poetry packages. `adds` is false for the main table beside a `[project]` list: nothing is added then, but a package it sends elsewhere is still remembered."""
+    def _poetry_list(self, where: str, table: Any, *, adds: bool, replaced: bool = False) -> None:
+        """One table of Poetry packages. `adds` is false for the main table beside a `[project]` list: nothing is added then, but a package it sends elsewhere is still remembered. `replaced`: Poetry takes
+        every package from an index that is not pypi.org, so what the table lists is left out and said."""
         if not isinstance(table, dict):
-            self.problems.append(f"{where}: this must be a table of packages.")
+            self._problem(f"{where}: this must be a table of packages.")
             return
         for number, (name, spec) in enumerate(table.items(), 1):
-            if _canonical_name(name) == "python":  # the interpreter's own limit, never a package
+            canonical = _canonical_name(name)
+            if canonical == "python":  # the interpreter's own limit, never a package
+                continue
+            if _sends_elsewhere(spec):
+                self.redirected.add(canonical)
+            if not adds:
+                continue
+            if replaced:
+                self.not_read.add(LEFT_OUT_OTHER_INDEX)
+                self.dropped = True
                 continue
             try:
                 text, label = _poetry_entry(name, spec)
             except _Bad as exc:
-                if adds:
-                    self.problems.append(f"{where} entry {number}: {exc}.")
-                continue
-            if label == LEFT_OUT_REDIRECTED:
-                self.redirected.add(_canonical_name(name))
-            if not adds:
+                self._problem(f"{where} entry {number}: {exc}.")
                 continue
             if label:
                 self.not_read.add(label)
@@ -482,19 +518,11 @@ class _PyprojectReader:
             try:
                 self._accept(_pyproject_entry(text, includes=False))
             except _Bad as exc:
-                self.problems.append(f"{where} entry {number}: {exc}.")
-
-    def _apply_redirects(self) -> None:
-        """A package the project's own tool sends to a workspace folder, a path, a git address or another index is NOT asked of the public registry: the registry would answer with a published
-        package of the same name (or none), never with what the project means. It is left out and said."""
-        for line in [line for line, requirement in self.entries.items() if requirement.name in self.redirected]:
-            del self.entries[line]
-            self.dropped = True
-            self.not_read.add(LEFT_OUT_REDIRECTED)
+                self._problem(f"{where} entry {number}: {exc}.")
 
     def _groups(self, table_name: str, table: Any, *, includes: bool) -> None:
         if not isinstance(table, dict):
-            self.problems.append(f"{self.rel} {table_name}: this must be a table of groups.")
+            self._problem(f"{self.rel} {table_name}: this must be a table of groups.")
             return
         for raw, value in table.items():
             if _canonical_name(raw) in WANTED_GROUPS:
@@ -506,13 +534,13 @@ class _PyprojectReader:
 
     def _list(self, where: str, value: Any, *, includes: bool) -> None:
         if not isinstance(value, list):
-            self.problems.append(f"{where}: this must be a list of requirement strings.")
+            self._problem(f"{where}: this must be a list of requirement strings.")
             return
         for number, entry in enumerate(value, 1):
             try:
                 requirement = _pyproject_entry(entry, includes=includes)
             except _Bad as exc:
-                self.problems.append(f"{where} entry {number}: {exc}.")
+                self._problem(f"{where} entry {number}: {exc}.")
                 continue
             self._accept(requirement)
 
@@ -558,6 +586,26 @@ _WILDCARD = re.compile(r"^[0-9]{1,9}(?:\.[0-9]{1,9})*\.\*\Z")
 _BARE_VERSION = re.compile(r"^[0-9][A-Za-z0-9._+!-]{0,49}\Z")
 _POETRY_REDIRECT_KEYS = frozenset({"git", "path", "url", "source", "file"})
 _POETRY_READ_KEYS = frozenset({"version", "extras", "markers", "optional"})
+_POETRY_ADDING = ("supplemental", "explicit", "secondary")  # priorities of a source that only ADDS to pypi.org (a tuple, not a set: a value from the file may not be hashable)
+
+
+def _sends_elsewhere(spec: Any) -> bool:
+    """Does a Poetry package value point at a git address, a path, an address, a source or a file? One table, or any table of a list of constraints."""
+    if isinstance(spec, dict):
+        return bool(_POETRY_REDIRECT_KEYS & set(spec))
+    return isinstance(spec, list) and any(isinstance(item, dict) and bool(_POETRY_REDIRECT_KEYS & set(item)) for item in spec)
+
+
+def _poetry_redirects(table: Any) -> set[str]:
+    """The canonical names a table of Poetry packages sends elsewhere (nothing is parsed or judged here)."""
+    return {_canonical_name(name) for name, spec in table.items() if _sends_elsewhere(spec)} if isinstance(table, dict) else set()
+
+
+def _poetry_replaces_pypi(sources: list[Any]) -> bool:
+    """Does Poetry take EVERY package from an index that is not pypi.org? Yes when a source answers for all packages (priority `primary`, none given, or the old `default`) and none of those is pypi.org
+    itself. `supplemental`, `explicit` and the old `secondary` only add to it."""
+    primary = [item for item in sources if isinstance(item, dict) and item.get("priority") not in _POETRY_ADDING and item.get("secondary") is not True]
+    return bool(primary) and not any(_poetry_public_source(item) for item in primary)
 
 
 def _poetry_limits(spec: str) -> str:
@@ -594,7 +642,7 @@ def _poetry_entry(name: Any, spec: Any) -> tuple[str, str]:
     if isinstance(spec, str):
         return name + _poetry_limits(spec), ""
     if isinstance(spec, list):  # several constraints for different pythons or systems
-        return "", LEFT_OUT_SETTINGS
+        return "", (LEFT_OUT_REDIRECTED if _sends_elsewhere(spec) else LEFT_OUT_SETTINGS)
     if not isinstance(spec, dict):
         raise _Bad("this entry is not a string or a table")
     if _POETRY_REDIRECT_KEYS & set(spec):
@@ -650,7 +698,12 @@ class _PipfileReader:
         self.unnamed = 0
         self.no_list = ""
         self.dropped = False  # true when something that was listed was left out
+        self.redirected: set[str] = set()  # canonical names that this file sends elsewhere (`index`, `git`, `path`...): in either table
         self.labels = (LEFT_OUT_PIPFILE_UNREADABLE, LEFT_OUT_PIPFILE_NOT_MERGED)
+
+    @property
+    def new_lines(self) -> set[str]:
+        return set(self.entries)  # every line of a Pipfile is new: it was never read before this slice
 
     def read(self) -> _PipfileReader:
         document, problems = _load_toml(self.root, self.rel)
@@ -664,8 +717,17 @@ class _PipfileReader:
         for name, table in tables:
             self._list(f"{self.rel} [{name}]", table)
         sources = document.get("source")
-        if sources is not None and any(not (isinstance(item, dict) and _public_index(item.get("url"))) for item in (sources if isinstance(sources, list) else [sources])):
-            self.not_read.add(LEFT_OUT_INDEX)
+        if sources is not None:
+            listed = sources if isinstance(sources, list) else [sources]
+            public = [isinstance(item, dict) and _public_index(item.get("url")) for item in listed]
+            if all(public):
+                pass
+            elif not any(public) and (self.entries or self.dropped):  # pipenv would take EVERY package from there, not from pypi.org
+                self.entries.clear()
+                self.dropped = True
+                self.not_read.add(LEFT_OUT_OTHER_INDEX)
+            else:
+                self.not_read.add(LEFT_OUT_INDEX)
         return self
 
     def _list(self, where: str, table: Any) -> None:
@@ -675,6 +737,8 @@ class _PipfileReader:
         for number, (name, spec) in enumerate(table.items(), 1):
             try:
                 text, label = _pipfile_entry(name, spec)
+                if label == LEFT_OUT_REDIRECTED:
+                    self.redirected.add(_canonical_name(name))
                 if label:
                     self.not_read.add(label)
                     self.dropped = True
@@ -695,6 +759,22 @@ def _public_index(url: Any) -> bool:
         return parts.scheme == "https" and parts.hostname == "pypi.org" and parts.username is None and parts.password is None and parts.port is None
     except ValueError:
         return False
+
+
+def _other_index(sources: Any) -> bool:
+    """Does a list of index tables (`[[tool.pdm.source]]`) name anything but the public registry?"""
+    if sources is None:
+        return False
+    return any(not (isinstance(item, dict) and _public_index(item.get("url"))) for item in (sources if isinstance(sources, list) else [sources]))
+
+
+def _drop_redirected(source: _PyprojectReader | _PipfileReader, redirected: set[str]) -> None:
+    """A package the project's own tool sends to a workspace folder, a path, a git address or another index is NOT asked of the public registry: the registry would answer with a published package
+    of the same name (or none), never with what the project means. It is left out and said. What one file or table sends elsewhere is sent elsewhere in every one of them."""
+    for line in [line for line, requirement in source.entries.items() if requirement.name in redirected]:
+        del source.entries[line]
+        source.dropped = True
+        source.not_read.add(LEFT_OUT_REDIRECTED)
 
 
 def _extra_index(uv: dict[str, Any]) -> bool:
@@ -787,20 +867,34 @@ def read_python(root: Path, folder: str = "") -> PythonDeps:
     py = _PyprojectReader(root, f"{base}/{PYPROJECT}" if base else PYPROJECT).read() if has_pyproject else None
     pipfile = _PipfileReader(root, f"{base}/{PIPFILE}" if base else PIPFILE).read() if has_pipfile else None
     sources = [source for source in (py, pipfile) if source is not None]
+    redirected: set[str] = set()
+    for source in sources:
+        redirected |= source.redirected
+    for source in sources:
+        _drop_redirected(source, redirected)
     left_out: set[str] = set()
     unnamed = 0
     dropped = False
+    decided = bool(names)  # the requirements files decide; with none, the first of the other files that lists anything does, and the next ones lie beside it
     for source in sources:
-        why_not = "" if not names else _left_out_beside(reader.entries, source)  # with no requirements file the other files are the whole list, so their problems are the install's problems
-        if why_not:
-            left_out.add(why_not)
-            continue
-        if not names:
-            reader.problems.extend(source.problems)
-        reader.entries.update(source.entries)
+        if not decided and (source.entries or source.problems or source.dropped):
+            decided = True
+            reader.problems.extend(source.problems)  # nothing else lists packages, so what is wrong with this file is wrong with the install
+            kept = source.entries
+        else:
+            why_not = _left_out_beside(reader.entries, source)
+            if why_not:
+                left_out.add(why_not)
+                continue
+            listed = {item.name for item in reader.entries.values()}
+            new = source.new_lines  # only what was never read before this slice gives way: a pyproject's standard lists have added their limits since slice BC and keep doing so
+            kept = {line: item for line, item in source.entries.items() if item.name not in listed or line in reader.entries or line not in new}  # a package the first list names keeps the first list's limits
+            if len(kept) < len(source.entries):
+                left_out.add(LEFT_OUT_ALREADY_LISTED)
+        reader.entries.update(kept)
         left_out |= source.not_read
         unnamed += source.unnamed
-        if source.entries:
+        if kept:
             reader.files.add(source.rel)  # listed as read only when it added something
         dropped = dropped or source.dropped
     if len(reader.entries) > MAX_REQUIREMENTS:

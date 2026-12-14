@@ -12,7 +12,7 @@ import random
 
 import pytest
 
-from skillforge.conductor.lock_convert import ConvertError, Edge, Graph, Importer, Pkg, layout, link_key
+from skillforge.conductor.lock_convert import MAX_PLACES, ConvertError, Edge, Graph, Importer, Pkg, _layout, layout, link_key
 from tests.test_lock_convert import HASH, edge, pkg
 
 
@@ -315,3 +315,28 @@ def test_every_package_of_every_workspace_finds_every_package_it_asks_for_at_the
         found = resolve(tree, "", e.name)
         assert found is not None and tree[found]["version"] == packages[e.key].version
     assert all(entry.get("integrity", HASH) == HASH for entry in tree.values())
+
+
+def test_the_second_rule_never_puts_a_package_from_the_registry_where_it_would_hide_a_link():
+    """`w` asks for the workspace package `s`. A package under `w` asks for a registry package that is ALSO called `s`, and that one needs an `a` which the nearer `a` of its asker would hide, so it cannot
+    sit in its asker's folder and the second rule looks higher. The folder of `w` is higher, but a copy of `s` there would answer `w`'s own request for `s` instead of the link."""
+    packages = {
+        "p1a": pkg("p1", "1.0.0", needs=(edge("a", "a1", "1.0.0"), edge("s", "sreg", "1.0.0"))),
+        "p1b": pkg("p1", "2.0.0"),
+        "sreg": pkg("s", "1.0.0", needs=(edge("a", "a2", "2.0.0"),)),
+        "a1": pkg("a", "1.0.0"),
+        "a2": pkg("a", "2.0.0"),
+    }
+    top = (edge("p1", "p1b", "2.0.0"), edge("a", "a2", "2.0.0"))
+    importers = (importer("packages/w", "w", (edge("p1", "p1a", "1.0.0"), sibling("packages/s", "s"))), importer("packages/s", "s"))
+    tree = _layout(graph(packages, top, importers), limit=MAX_PLACES, max_bytes=None, shadow_aware=True)
+    answer = resolve(tree, "packages/w", "s")
+    assert answer is not None and tree[answer].get("link") is True
+    registry = resolve(tree, "packages/w/node_modules/p1", "s")
+    assert registry is not None and not tree[registry].get("link") and tree[registry]["version"] == "1.0.0"
+    for place, entry in tree.items():
+        if entry.get("link") or place in {"packages/w", "packages/s"}:
+            continue
+        for dep, spec in entry.get("dependencies", {}).items():
+            found = resolve(tree, place, dep)
+            assert found is not None and tree[found]["version"] == spec, f"{place} asked for {dep} {spec}"

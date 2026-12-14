@@ -10,7 +10,7 @@ This module holds the three pieces that are the same for both:
 * the small model of what a lockfile says (`Pkg`, `Edge`, `Graph`): which version of each package, with which address and hash, and which packages it asks for; and, for a project with
   workspaces (slice BR, docs/yarn-pnpm-workspaces.md), the workspace packages (`Importer`), which are folders of the project and are joined to each other by links, never packages;
 * `layout`: a lockfile of Yarn or pnpm is a flat list. npm's is a tree of `node_modules` folders, and `npm ci` rebuilds a tree and compares it with the file, so the tree written here must be one npm
-  finds consistent: every package, walking up the folders the way Node does, finds each package it asked for at the version it was given;
+  finds consistent: every package, walking up the folders the way Node does, finds each package it asked for at the version it was given. It tries twice (slice BU): the simple rule first and, only if that refuses a path as too long, a shadow-aware one;
 * the errors: fixed words only, never a line of the project's file.
 
 Reading the two file formats is in `lock_yarn.py` and `lock_pnpm.py`. Nothing here runs anything of the project and nothing reads a file.
@@ -127,9 +127,9 @@ class Graph:
 class _Place:
     """A folder in the tree being made. Four kinds: the project itself (`top`, no key), a package in a `node_modules/<name>` folder (`pkg`: `key` is the package), a workspace package's own
     folder (`ws`: below the top, with a `node_modules` of its own for what differs from the top's), and the link to a workspace at `node_modules/<name>` (`link`: it holds nothing).
-    `parent` is the place whose `node_modules` it sits in, or the top for a workspace: walking up from code in a workspace meets the workspace's own `node_modules`, then the top's."""
+    `parent` is the place whose `node_modules` it sits in, or the top for a workspace: walking up from code in a workspace meets the workspace's own `node_modules`, then the top's. `needs` is used by the second try of `layout` only (slice BU)."""
 
-    __slots__ = ("key", "name", "parent", "children", "path", "kind", "importer")
+    __slots__ = ("key", "name", "parent", "children", "path", "kind", "importer", "needs")
 
     def __init__(self, key: str | None, name: str, parent: _Place | None, kind: str = "pkg", importer: Importer | None = None) -> None:
         self.key = key
@@ -138,6 +138,7 @@ class _Place:
         self.kind = kind
         self.importer = importer
         self.children: dict[str, _Place] = {}
+        self.needs: dict[str, set[str]] = {}  # only the second try fills it: for each name, the keys that places in this folder's subtree have been answered with
         if kind == "ws":
             assert importer is not None
             self.path = importer.path
@@ -183,7 +184,12 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
     the right package every time: nothing is placed anywhere that a package already placed would find first, because everything below a package is placed after that package's own folder.
 
     A package that clashes with the top is copied under every package that asks for it, and each copy lists everything the package needs, so the number of places does not bound the size of the file.
-    The size is estimated from the lists BEFORE any entry is written and refused above `max_bytes` (default `MAX_BYTES`), so the work and the output are bounded by the input and by that number."""
+    The size is estimated from the lists BEFORE any entry is written and refused above `max_bytes` (default `MAX_BYTES`), so the work and the output are bounded by the input and by that number.
+
+    `shadow_aware` is the second try (slice BU, docs/yarn-pnpm.md). Packages in one folder see each other, so a clashing copy put beside a DIFFERENT version of something it needs hides it, and in a circle
+    the way out is one more level every time round until the path is too long. With the switch on, a clashing copy goes in the lowest folder on the way up (below the one that holds the clashing
+    package) where it is safe: nothing at or below that folder has already been answered another package of that name, and nothing on the way up from that folder hides what the copy itself asks for;
+    if no folder is safe it goes beside the asker, as before. With the switch off nothing of this runs, so every graph that was laid out before comes out exactly as before."""
     packages = graph.packages
     top = _Place(None, "", None, "top")
     count = 0
@@ -206,6 +212,34 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
             return packages[place.key].name  # type: ignore[index] - a package's place holds its key
         return place.importer.name if place.importer is not None else "the project"
 
+    def note(asker: _Place, name: str, key: str, home: _Place) -> None:
+        """Remember, in every folder from the asker up to (not including) `home`, that something at or below it was answered `key` for `name`: a package put there later would hide that answer."""
+        walker: _Place | None = asker
+        while walker is not None and walker is not home:
+            walker.needs.setdefault(name, set()).add(key)
+            walker = walker.parent
+
+    def safe(slot: _Place, edge: Edge, wanted: list[Edge]) -> bool:
+        """May this package go into `slot`'s own `node_modules`? Not if something at or below `slot` was already answered a different package for this name, and not if a package that the copy itself
+        asks for would be hidden from it on the way up from `slot` (a sibling, or anything above, of another version)."""
+        if any(key != edge.key for key in slot.needs.get(edge.name, ())):
+            return False
+        for need in wanted:
+            walker: _Place | None = slot
+            while walker is not None:
+                found = walker.children.get(need.name)
+                if found is not None:
+                    if found.key != need.key:
+                        return False
+                    break
+                walker = walker.parent
+        return True
+
+    def pick(chain: list[_Place], edge: Edge) -> _Place:
+        """The lowest folder of `chain` (the asker's own first) where `safe` holds; the asker's own folder when none is."""
+        wanted = _edges(packages[edge.key])
+        return next((slot for slot in chain if safe(slot, edge, wanted)), chain[0])
+
     def ensure(asker: _Place, edge: Edge) -> None:
         nonlocal count
         if edge.key.startswith(LINK_PREFIX):  # a request that a workspace package answers
@@ -219,6 +253,8 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
                 found = walker.children.get(edge.name)
                 if found is not None:
                     if found is link:
+                        if shadow_aware:
+                            note(asker, edge.name, edge.key, walker)
                         return
                     raise ConvertError(f"'{owner_name(asker)}' asks for the workspace package '{edge.name}', but a package of that name from the registry is in the way.")
                 walker = walker.parent
@@ -227,18 +263,28 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
             raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}', which the lockfile does not list. Run the package manager's install again to repair it.")
         at: _Place | None = asker
         target = top
+        chain: list[_Place] = []  # the folders passed on the way up that hold no package of this name, the asker's own first
+        held = False  # a different package of this name is already on the way up
         while at is not None:
             hit = at.children.get(edge.name)
             if hit is not None:
                 if hit.key == edge.key:
+                    if shadow_aware:
+                        note(asker, edge.name, edge.key, at)
                     return
                 if at is asker:
                     if hit.kind == "link":
                         raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}' from the registry, but the project has a workspace package of that name.")
                     raise ConvertError(f"'{owner_name(asker)}' asks for '{edge.name}' twice, at two different versions.")
                 target = asker  # a different one is already on the way up: this one gets a folder of its own beside the asker
+                held = True
                 break
+            chain.append(at)
             at = at.parent
+        if shadow_aware:
+            if held:
+                target = pick(chain, edge)  # the second try: the lowest folder where the copy is safe
+            note(asker, edge.name, edge.key, target)
         place = _Place(edge.key, edge.name, target)
         if len(place.path) > MAX_PATH:
             raise _TooDeep(f"The packages are nested too deeply to be written as a lockfile (a folder path would be longer than {MAX_PATH} characters).")

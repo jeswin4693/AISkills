@@ -458,3 +458,45 @@ def test_a_graph_that_lays_out_today_comes_out_identical(names: str, versions: i
         worked += 1
         assert layout(g) == today
     assert worked > count // 2  # the sweep means something only if most graphs lay out the first time
+
+
+def test_the_six_package_circle_is_refused_by_the_first_rule_and_laid_out_by_the_second():
+    g, top = circle_graph()
+    with pytest.raises(_TooDeep):
+        _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=False)
+    tree = layout(g)
+    assert list(tree) == [
+        "node_modules/a",
+        "node_modules/b",
+        "node_modules/b/node_modules/d",
+        "node_modules/b/node_modules/d/node_modules/a",
+        "node_modules/b/node_modules/d/node_modules/a/node_modules/b",
+        "node_modules/b/node_modules/d/node_modules/d",
+        "node_modules/d",
+    ]
+    assert_valid(tree, top)
+
+
+def test_two_versions_of_one_name_that_need_each_other_are_still_refused():
+    """`b@1` needs `b@2` and `b@2` needs `b@1`: whichever sits in the folder `b`, the other one is hidden from itself, so no tree exists and the words stay the same."""
+    g, _top = _graph_from({"b@1": ("b@2",), "b@2": ("b@1",)}, ("b@2",))
+    with pytest.raises(ConvertError, match="too deeply"):
+        layout(g)
+
+
+@pytest.mark.parametrize("names, versions, max_asks, roots, count, today, now", [(*SWEEPS[0], 9, 4), (*SWEEPS[1], 72, 55)])
+def test_a_sweep_of_circular_graphs_refuses_fewer_and_every_tree_written_is_valid(names: str, versions: int, max_asks: int, roots: int, count: int, today: int, now: int):
+    """The numbers are measured (docs/superpowers/specs/2026-12-14-circular-layout-design.md). If they differ, the random graphs are not the ones measured: look there before loosening them."""
+    rng = random.Random(11)
+    refused_first = refused_now = 0
+    for _ in range(count):
+        g, top = random_circular_graph(rng, list(names), versions, max_asks, roots)
+        try:
+            _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=False)
+        except _TooDeep:
+            refused_first += 1
+        try:
+            assert_valid(layout(g), top)
+        except ConvertError:
+            refused_now += 1
+    assert (refused_first, refused_now) == (today, now)

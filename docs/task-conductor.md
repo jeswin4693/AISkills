@@ -81,6 +81,12 @@ pluggable providers (your environment already has a rules server that returns ci
   as **advisory** and a person reviews them at the gate.
 - The plan says, up front: "7 rules apply: 4 enforced by code, 3 need your review."
 
+**Two limits on reading the rule files, both said in the plan's notes (slice BX).** A rule's text is cut at 500 characters, and at most 200 rules are read.
+Before this a longer rule was cut with no sign, so a person (and the model that picks rules by id) saw half a rule as if it were the whole one. Now a cut rule
+ends with ` [cut here: the rule is longer in its file]` wherever its text is shown, and a note names the rules that were cut (up to six, then a count) with their
+file and line, so the full text can be read there. Rules beyond the 200th are counted in a note too ("only the first 200 were read, so N were left out"). Measured
+on this repository's own `CLAUDE.md`: 28 rules, 4 of them longer than 500 characters.
+
 **What "never violate" can honestly mean:** a guarantee for mechanical rules, inside the tools we control. Not for
 judgment rules, and not for anything a model does outside those tools.
 

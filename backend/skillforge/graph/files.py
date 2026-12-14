@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from .gitenv import git_env
 from .languages import language_of_path
@@ -102,15 +103,29 @@ def discover(root: Path, focus: str | None = None) -> list[str]:
     return discover_with_configs(root, focus)[0]
 
 
+class Discovery(NamedTuple):
+    sources: list[str]  # the source files that will be read
+    configs: list[str]  # the tsconfig.json and jsconfig.json files of the whole repository
+    too_big: list[str]  # source files that would have been read but are over MAX_BYTES: said in the graph's notes, never skipped silently
+
+
 def discover_with_configs(root: Path, focus: str | None = None) -> tuple[list[str], list[str]]:
     """The source files (as `discover`) and, from the same pass, the `tsconfig.json` and `jsconfig.json` files of the whole repository.
     The configs are never narrowed by `focus`: the one that tells how `@/` is spelled sits above the folder a person focuses on."""
+    found = discover_all(root, focus)
+    return found.sources, found.configs
+
+
+def discover_all(root: Path, focus: str | None = None) -> Discovery:
+    """One pass over the repository: the source files, the config files (see `discover_with_configs`), and the source files left out for their size.
+    A file is counted as too big only when it would otherwise have been read: in the focus, outside a skipped folder, and in a language we know."""
     candidates = _git_files(root)
     if candidates is None:
         candidates = _walk_files(root)
     focus_prefix = (focus or "").strip().replace("\\", "/").strip("/")
     kept: list[str] = []
     configs: list[str] = []
+    too_big: list[str] = []
     for rel in candidates:
         rel = rel.replace("\\", "/")
         if PurePosixPath(rel).name in CONFIG_NAMES and not _skipped(root, PurePosixPath(rel).parts[:-1]):
@@ -123,9 +138,12 @@ def discover_with_configs(root: Path, focus: str | None = None) -> tuple[list[st
             continue
         full = root / rel
         try:
-            if not full.is_file() or full.stat().st_size > MAX_BYTES:
+            if not full.is_file():
+                continue
+            if full.stat().st_size > MAX_BYTES:
+                too_big.append(rel)
                 continue
         except OSError:
             continue
         kept.append(rel)
-    return sorted(set(kept)), sorted(set(configs))
+    return Discovery(sorted(set(kept)), sorted(set(configs)), sorted(set(too_big)))

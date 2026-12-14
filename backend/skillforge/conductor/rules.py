@@ -20,6 +20,8 @@ from .models import AppliedRule, Rule, RuleSelection, StatedItem
 RULE_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
 MAX_RULES = 200
 MAX_TEXT = 500
+MAX_LISTED = 6  # cut rules named one by one in a note; the rest are counted
+CUT_MARK = " [cut here: the rule is longer in its file]"  # the end of a long rule is not shown, and every place that shows the text shows this too
 MAX_APPLICABLE = 15
 NOT_ENFORCED = "not enforced yet: a person must review it"
 _ITEM = re.compile(r"^(\s{0,3})([-*+]|\d+[.)])\s+(.*)$")
@@ -35,7 +37,11 @@ Rules:
 
 
 def parse_rules(text: str, source: str) -> list[Rule]:
-    """Every top-level list item is a rule. Nested lines belong to it. Code blocks and prose are not rules."""
+    """Every top-level list item is a rule. Nested lines belong to it. Code blocks and prose are not rules. At most MAX_RULES are returned."""
+    return _parse_all(text, source)[:MAX_RULES]
+
+
+def _parse_all(text: str, source: str) -> list[Rule]:
     rules: list[Rule] = []
     heading = ""
     current: dict | None = None
@@ -44,7 +50,10 @@ def parse_rules(text: str, source: str) -> list[Rule]:
     def close() -> None:
         nonlocal current
         if current and current["text"].strip():
-            rules.append(Rule(id="", source=source, line=current["line"], heading=current["heading"], text=" ".join(current["text"].split())[:MAX_TEXT]))
+            one_line = " ".join(current["text"].split())
+            if len(one_line) > MAX_TEXT:
+                one_line = one_line[:MAX_TEXT].rstrip() + CUT_MARK
+            rules.append(Rule(id="", source=source, line=current["line"], heading=current["heading"], text=one_line))
         current = None
 
     for number, raw in enumerate(text.splitlines(), start=1):
@@ -68,24 +77,43 @@ def parse_rules(text: str, source: str) -> list[Rule]:
         elif raw.strip():
             close()  # prose at the left edge ends the item
     close()
-    return rules[:MAX_RULES]
+    return rules
 
 
 def load_rules(root: Path) -> tuple[list[Rule], list[str]]:
     """(rules with ids R1, R2, ... across all files, the rule files that were read)."""
+    found, used, _ = load_rules_with_notes(root)
+    return found, used
+
+
+def load_rules_with_notes(root: Path) -> tuple[list[Rule], list[str], list[str]]:
+    """(rules with ids, the rule files that were read, notes about what was cut or left out). Nothing is cut or left out without a note."""
     rules: list[Rule] = []
     used: list[str] = []
     for name in RULE_FILES:
         path = root / name
         if path.is_file():
             try:
-                found = parse_rules(path.read_text(encoding="utf-8", errors="replace"), name)
+                found = _parse_all(path.read_text(encoding="utf-8", errors="replace"), name)
             except OSError:
                 continue
             used.append(name)
             rules += found
-    rules = rules[:MAX_RULES]
-    return [r.model_copy(update={"id": f"R{i}"}) for i, r in enumerate(rules, start=1)], used
+    numbered = [r.model_copy(update={"id": f"R{i}"}) for i, r in enumerate(rules[:MAX_RULES], start=1)]
+    notes: list[str] = []
+    cut = [r for r in numbered if r.text.endswith(CUT_MARK)]
+    if cut:
+        shown = ", ".join(f"{r.id} ({r.source} line {r.line})" for r in cut[:MAX_LISTED])
+        if len(cut) > MAX_LISTED:
+            shown += f" and {len(cut) - MAX_LISTED} more"
+        if len(cut) == 1:
+            notes.append(f"1 rule in your rule files is longer than {MAX_TEXT} characters and is shown cut: {shown}. Read it in full at its file and line.")
+        else:
+            notes.append(f"{len(cut)} rules in your rule files are longer than {MAX_TEXT} characters and are shown cut: {shown}. Read each in full at its file and line.")
+    if len(rules) > MAX_RULES:
+        left = len(rules) - MAX_RULES
+        notes.append(f"Your rule files hold {len(rules)} rules; only the first {MAX_RULES} were read, so {left} {'was' if left == 1 else 'were'} left out.")
+    return numbered, used, notes
 
 
 def select_rules(provider: LLMProvider, words: str, rules: list[Rule]) -> tuple[list[tuple[Rule, str]], list[str], int]:

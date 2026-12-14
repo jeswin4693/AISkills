@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..ai.answered import answering_model
 from ..evaluate import EvalReport, LoadedSkill, eval_checks, needs_tools_reason, run_eval
 from ..providers.base import LLMProvider, ProviderError
 from .architect import criteria_ids, design
@@ -69,13 +70,14 @@ def _assemble(
     if scripts and "run_commands" not in permissions:  # the agent has to run the scripts
         permissions.append("run_commands")
     triggers = clean_triggers(draft.triggers)
+    made_by = answering_model(provider)  # the model that really wrote the draft: a backup model when the first one failed
     return SkillDefinition(
         # code writes the "Use when ..." part of the description from the trigger phrases, so it is never forgotten
         **{**draft.model_dump(), "name": name, "permissions": permissions, "triggers": triggers,
            "description": compose_description(draft.description, triggers)},
         acceptance_criteria=criteria_ids(spec),
         provenance=Provenance(
-            provider=provider.name, model=provider.model, rounds=spec.rounds,
+            provider=made_by[0], model=made_by[1], rounds=spec.rounds,
             created_at=now.isoformat(timespec="seconds"), name_adjusted=name != draft.name,
         ),
         scripts=scripts or [],

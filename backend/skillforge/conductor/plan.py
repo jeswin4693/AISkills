@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
+from ..ai.answered import answering_label
 from ..graph import query
 from ..graph.build import build_graph
 from ..providers.base import LLMProvider
@@ -115,7 +116,8 @@ def make_plan(
         reading.task_type, reach, [m.file for m in resolved], reading.declared_risks, sensitive=sensitive, override=tier, allow_lower=allow_lower,
     )
 
-    all_rules, rule_files = rules.load_rules(root) if root else ([], [])
+    all_rules, rule_files, rule_notes = rules.load_rules_with_notes(root) if root else ([], [], [])
+    notes += rule_notes
     applied: list = []
     if provider is not None and all_rules:
         chosen, rnotes, used = rules.select_rules(provider, heard, all_rules)  # the answers can make a rule apply that the request alone did not
@@ -159,7 +161,7 @@ def make_plan(
 
     return TaskPlan(
         created_at=(now or datetime.now(timezone.utc)).isoformat(timespec="seconds"), prompt=words,
-        mode="model" if provider is not None else "facts only", model=f"{provider.name}/{provider.model}" if provider is not None else "",
+        mode="model" if provider is not None else "facts only", model=answering_label(provider) if provider is not None else "",
         repo=root.name if root else "", reading=reading, mentions=mentions, reach=reach, tier=decision,
         phases=process.phases_for(decision.tier), stop_triggers=process.stop_triggers_for(decision.tier), rules=applied,
         rules_found=len(all_rules), token_plan=token_plan, notes=notes, not_checked=not_checked, model_calls=calls,

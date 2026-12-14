@@ -15,6 +15,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from ..ai.answered import answering_model
 from ..ai.tasks import Task
 from ..providers.base import LLMProvider
 from ..providers.retry import generate_with_retry
@@ -133,10 +134,11 @@ def assemble_agent(draft: AgentDraft, spec: RequirementSpec, provider: LLMProvid
         **draft.model_dump(), "name": name, "permissions": permissions, "triggers": triggers,
         "description": compose_description(draft.description, triggers, lead=USE_PROACTIVELY),
     }
+    made_by = answering_model(provider)  # the model that really wrote the draft: a backup model when the first one failed
     return AgentDefinition(
         **data, acceptance_criteria=criteria_ids(spec), tools=tools_for(permissions),
         provenance=Provenance(
-            provider=provider.name, model=provider.model, rounds=spec.rounds,
+            provider=made_by[0], model=made_by[1], rounds=spec.rounds,
             created_at=now.isoformat(timespec="seconds"), name_adjusted=name != draft.name,
         ),
     )

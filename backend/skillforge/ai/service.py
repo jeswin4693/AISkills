@@ -67,6 +67,8 @@ class _Counters:
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        self.answered: list[tuple[str, str]] = []  # (provider, model) of each model that has answered, in the order of its first answer
+        self.last: tuple[str, str] | None = None  # the model that gave the most recent answer
 
 
 def _clone(exc: ProviderError, message: str, secrets: tuple[str, ...]) -> ProviderError:
@@ -156,6 +158,19 @@ class AIService:
         with c.lock:
             return UsageTotals(c.calls, c.input_tokens, c.output_tokens)
 
+    @property
+    def answered_by(self) -> tuple[tuple[str, str], ...]:
+        """(provider, model) of every model that has really answered a call so far, in the order of its first answer. A model that failed, and an
+        answer taken from the cache, are not here: this says who wrote what was made, which is not always the model that was asked first."""
+        with self._counters.lock:
+            return tuple(self._counters.answered)
+
+    @property
+    def last_answered_by(self) -> tuple[str, str] | None:
+        """(provider, model) of the model that gave the most recent answer, or None when no model has answered."""
+        with self._counters.lock:
+            return self._counters.last
+
     # ---- the call ---------------------------------------------------------------------------------
 
     def generate(
@@ -241,6 +256,7 @@ class AIService:
                 self._record(task, tier_name, profile, tries, "error", "other", Usage(), time.monotonic() - started)
                 raise
             self._add_tokens(generation.usage)
+            self._note_answer(profile)
             self._record(task, tier_name, profile, tries, "ok", "", generation.usage, generation.latency_s)
             return generation
 
@@ -289,6 +305,13 @@ class AIService:
             # LAST, so a slot a gate reserves is taken only for an attempt that really goes out: before anything is counted or sent, a refused attempt is
             # not an attempt (builder/model_access.py reserves in-flight slots here and gives them back when the attempt's usage row is written).
             self.gate()
+
+    def _note_answer(self, profile: Profile) -> None:
+        who = (profile.provider.name, profile.provider.model)
+        with self._counters.lock:
+            if who not in self._counters.answered:
+                self._counters.answered.append(who)
+            self._counters.last = who
 
     def _count_call(self) -> None:
         with self._counters.lock:

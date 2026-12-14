@@ -7,9 +7,12 @@ from collections import Counter
 from pathlib import Path
 
 from . import extract_generic, extract_python, extract_ts, history, languages, store, tsconfig
-from .files import discover_with_configs, is_test_path, language_of
+from . import files as discovery  # the module itself, so the size cap in a note is the cap in force
+from .files import discover_all, is_test_path, language_of
 from .model import Edge, FileRecord, RepoGraph
 from .resolve import Resolver
+
+MAX_NAMED = 5  # files named one by one in a note; the rest are counted
 
 
 def _parse(root: Path, rel: str, size: int, mtime_ns: int) -> FileRecord:
@@ -51,7 +54,8 @@ def build_graph(
 
     records: dict[str, FileRecord] = {}
     reused = parsed = 0
-    sources, configs = discover_with_configs(root, focus)
+    discovered = discover_all(root, focus)
+    sources, configs = discovered.sources, discovered.configs
     for rel in sources:
         st = (root / rel).stat()
         old = previous.get(rel)
@@ -102,8 +106,9 @@ def build_graph(
         graph.edges.append(Edge(src, dst, "calls", conf, count))
     graph.call_stats = {k: stats.get(k, 0) for k in ("resolved", "guess", "ambiguous", "external", "unresolved")}
 
+    history_notes: list[str] = []
     if with_history:
-        graph.commits, graph.churn, graph.co_change = history.collect(root, set(records))
+        graph.commits, graph.churn, graph.co_change, history_notes = history.collect_with_notes(root, set(records))
 
     unparsed: dict[str, int] = {}
     for rec in records.values():
@@ -120,4 +125,13 @@ def build_graph(
         graph.notes.append(
             f"{len(unusable)} tsconfig or jsconfig file(s) could not be read, so the path aliases in them were not used: {', '.join(unusable[:5])}"
         )
+    big = discovered.too_big
+    if big:  # a file over the size cap is left out of the graph: say so, so a missing file is never taken for an empty one
+        shown = ", ".join(big[:MAX_NAMED]) + (f" and {len(big) - MAX_NAMED} more" if len(big) > MAX_NAMED else "")
+        many = len(big) != 1
+        graph.notes.append(
+            f"{len(big)} source file{'s are' if many else ' is'} over {discovery.MAX_BYTES:,} bytes and {'were' if many else 'was'} not read, "
+            f"so {'their' if many else 'its'} functions and imports {'are' if many else 'is'} missing from the graph: {shown}"
+        )
+    graph.notes.extend(history_notes)
     return graph

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..ai.answered import answering_model
 from ..ai.tasks import Task
 from ..graph.model import RepoGraph
 from ..providers.base import LLMProvider, ProviderError
@@ -79,8 +80,9 @@ def build_guide(g: RepoGraph, docs: DocSet, provider: LLMProvider, name: str, *,
         notes.append("A long document was cut before it was read: only its first part was given to the model.")
     if given.skipped.get("limit"):
         notes.append(f"{given.skipped['limit']} more document(s) were not read: only the first few are given to the model.")
+    made_by = answering_model(provider)  # the model that really drew it: a backup model when the first one failed
     return _answer(
         status, name, given,
         parts=checked.parts if status == "ok" else [], journeys=checked.journeys if status == "ok" else [], dropped=checked.dropped, notes=notes,
-        provider=provider.name, model=provider.model, attempts=used,
+        provider=made_by[0], model=made_by[1], attempts=used,
     )

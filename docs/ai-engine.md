@@ -213,8 +213,15 @@ The owner's setup: Gemini (`gemini-3.5-flash-lite`) as the main model, Groq (`op
   and every attempt is counted; the call timeout is 90 s instead of 600 s; a length cut-off is no longer retried with the same
   prompt; connection errors and timeouts are now retried by us (the SDK did it before, invisibly).
 - **Escalation covers the skill design only.** Scripts, evaluation repairs and the other call sites do not escalate yet.
-- **Provenance still records the default model only.** The usage table has the model of every attempt, but only for builder
-  sessions; the command line does not write usage anywhere (it has no database).
+- **Which model answered (slice BX).** Provenance used to record the model that was asked FIRST, so a skill written by a backup after the first model was rate
+  limited still said it was made by the first. `AIService` now remembers who really answered: `answered_by` (every model that gave an answer, in the order of its first
+  answer, each once) and `last_answered_by`. A failed call and an answer taken from the cache name nobody. A skill's or an agent's provenance, a guide's and a suggestion
+  list's `provider`/`model`, and the README's "made by" line use `last_answered_by`; a Task Plan's `model` shows all of them (`groq/g1 (also: gemini/m1)`). A provider that does
+  not track this (a test double, a plain adapter) is named as before, by `ai/answered.py`. What is still true: a skill names the model that gave the LAST answer before it was
+  put together (normally its design), so an earlier call of the same build (reading the requirement) may have been answered by another model; the usage table has every attempt,
+  but only for builder sessions; the command line does not write usage anywhere (it has no database).
+- **The answer cache is keyed by the model asked first**, even when a backup model wrote the answer (found while building slice BX, not fixed): a later run that asks the first
+  model for the same thing gets the backup's answer from the cache.
 - **The call budget is per run (one job), not per session.**
 - **Not fixed here, found in the assessment:** an edit to `.env` is not noticed by a running server (the first `load_dotenv`
   wins), "configured" in the status panel does not prove the key works, and `.env` sits in a OneDrive-synced folder (a real

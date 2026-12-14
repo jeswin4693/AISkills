@@ -106,5 +106,10 @@ that read come from the e2e scripts outside `src/`, which a focus leaves out).
   found by trying the plan on this repository. Build output in any other layout that happens to look like source is still
   skipped, and a project that keeps real source in a folder with another name on the list (say a Go package called
   `vendor`) is not read there.
-- Monorepo workspace packages are not resolved. What is left of the TypeScript path aliases is listed under "TypeScript path aliases" below.
+- Monorepo workspace packages are not resolved. What is left of the TypeScript path aliases is listed under "TypeScript path aliases" above.
+- A source file over 1,000,000 bytes is not read (generated bundles and data dumps are usually this big), so its functions and imports are not in the graph. Since slice BX the
+  graph's notes say so: they name up to five such files and count the rest. A big file outside the `--focus` folder, inside a skipped folder, or in no language we know is not named.
 - Co-change needs git, and ignores commits that touch more than 40 files.
+- Git history is limited twice, and each limit says so in the graph's notes **only when it really cut something** (slice BX): only the newest 1,500 commits are read (the reader asks git
+  for one more, and seeing it is the proof that older history exists; that extra commit is not counted), and only the strongest 4,000 pairs of files that changed together are kept. A
+  repository with exactly 1,500 commits, or exactly 4,000 such pairs, is whole and gets no note. Before this, "no hidden coupling" could mean "none in the newest 1,500 commits".

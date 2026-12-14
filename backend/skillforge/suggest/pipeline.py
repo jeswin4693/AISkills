@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..ai.answered import answering_model
 from ..graph import query
 from ..graph.model import RepoGraph
 from ..providers.base import LLMProvider
@@ -91,4 +92,5 @@ def suggest(
         )
     if query.stats(g)["commits_read"] is None:
         notes.append("No git history: churn and co-change facts are missing.")
-    return SuggestReport(repo, provider.name, provider.model, facts, kept, dropped, calls, notes)
+    made_by = answering_model(provider)  # the model that really answered: a backup model when the first one failed
+    return SuggestReport(repo, made_by[0], made_by[1], facts, kept, dropped, calls, notes)

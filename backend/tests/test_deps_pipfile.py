@@ -107,6 +107,7 @@ def test_the_values_of_a_pipfile_table(tmp_path: Path):
         ('name = "private"\nurl = "$PRIVATE_URL"\n', True),
         ('name = "lookalike"\nurl = "https://pypi.org.evil.example/simple"\n', True),
         ('name = "noaddress"\n', True),
+        ('name = "lookalike"\nurl = "https://evilpypi.org/simple"\n', True),
     ],
 )
 def test_a_pipfile_source_other_than_the_public_one_is_said_and_never_used(tmp_path: Path, source: str, said_index: bool):

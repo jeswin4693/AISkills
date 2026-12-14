@@ -138,7 +138,10 @@ def test_a_pdm_editable_path_is_refused_by_the_shared_parser(tmp_path: Path):
         ('[[tool.uv.index]]\nname = "lookalike"\nurl = "https://pypi.org.evil.example/simple"\n', True),
         ('[[tool.uv.index]]\nname = "lookalike"\nurl = "http://pypi.org/simple"\n', True),
         ('[[tool.uv.index]]\nname = "noaddress"\n', True),
-        ('index-url = "https://example.test/simple"\n', True),
+        ('[[tool.uv.index]]\nname = "lookalike"\nurl = "https://evilpypi.org/simple"\n', True),  # a host that only ENDS with pypi.org
+        ('[[tool.uv.index]]\nname = "withport"\nurl = "https://pypi.org:8443/simple"\n', True),
+        ('[[tool.uv.index]]\nname = "withuser"\nurl = "https://user@pypi.org/simple"\n', True),
+        ('[[tool.uv.index]]\nname = "upper"\nurl = "https://PyPI.org/simple"\n', False),  # host names are not case sensitive\n        ('index-url = "https://example.test/simple"\n', True),
         ('index-url = "https://pypi.org/simple"\n', False),
         ('extra-index-url = ["https://example.test/simple"]\n', True),
         ('extra-index-url = ["https://pypi.org/simple"]\n', False),
@@ -316,6 +319,8 @@ def test_poetry_beside_requirements_is_left_out_when_it_cannot_be_read(tmp_path:
         ('name = "PyPI"\npriority = "primary"\n', False),
         ('name = "other"\n', True),
         ('name = "lookalike"\nurl = "https://pypi.org.evil.example/simple"\n', True),
+        ('name = "lookalike"\nurl = "https://evilpypi.org/simple"\n', True),
+        ('name = "PyPI"\nurl = "https://evil.example/simple"\n', True),  # the name PyPI vouches for nothing when the source has an address of its own
     ],
 )
 def test_a_poetry_source_is_said_unless_it_is_the_public_one_or_explicit(tmp_path: Path, source: str, said_index: bool):

@@ -22,7 +22,7 @@ def write(root: Path, rel: str, text: str | bytes) -> Path:
     return path
 
 
-NO_LIST = "pyproject.toml: it has no [project] table and no [dependency-groups] table, so there is no list of packages to read."
+NO_LIST = "pyproject.toml: it has no [project] table, no [dependency-groups] table and no Poetry, PDM or uv dependency table, so there is no list of packages to read."
 COULD_NOT = "pyproject.toml (could not be read)"  # what is said when a pyproject beside a readable requirements file cannot be used
 NOT_MERGED = "pyproject.toml (not merged with the requirements files)"
 OWN = "the project itself (listed by its own name)"
@@ -228,11 +228,6 @@ def test_a_project_that_is_not_a_table_is_the_same_as_none(tmp_path: Path):
     assert refused(tmp_path).reasons == (NO_LIST,)
 
 
-def test_poetrys_own_tables_are_said_not_to_be_read(tmp_path: Path):
-    write(tmp_path, "pyproject.toml", '[tool.poetry]\nname = "x"\n[tool.poetry.dependencies]\npython = "^3.11"\n')
-    assert refused(tmp_path).reasons == ("pyproject.toml: Poetry's own dependency tables ([tool.poetry]) are not read, only the standard [project] and [dependency-groups] tables.",)
-
-
 def test_a_pyproject_that_only_configures_tools_adds_nothing_beside_a_requirements_file(tmp_path: Path):
     # The common layout: tool settings in pyproject.toml, the packages in requirements.txt. It worked before this slice and must keep working.
     write(tmp_path, "pyproject.toml", '[tool.black]\nline-length = 100\n[tool.pytest.ini_options]\naddopts = "-q"\n')
@@ -247,17 +242,17 @@ def test_a_pyproject_with_no_project_table_beside_an_empty_requirements_file_get
     assert refused(tmp_path).reasons == ("The package files list no packages.",)
 
 
-def test_poetrys_tables_beside_a_requirements_file_are_listed_as_not_read(tmp_path: Path):
+def test_poetrys_tables_beside_a_requirements_file_are_read_since_slice_bv(tmp_path: Path):
     write(tmp_path, "pyproject.toml", '[tool.poetry.group.dev.dependencies]\npytest = "^9"\n')
     write(tmp_path, "requirements.txt", "flask==3.0.0\n")
     found = read_python(tmp_path, "")
-    assert found.text == "flask==3.0.0\n" and found.not_read == ("[tool.poetry]",)
+    assert found.text == "flask==3.0.0\npytest>=9.0.0,<10.0.0\n" and found.not_read == ()
 
 
-def test_poetrys_tables_beside_a_project_table_are_listed_as_not_read(tmp_path: Path):
+def test_poetrys_group_tables_beside_a_project_table_are_read_since_slice_bv(tmp_path: Path):
     write(tmp_path, "pyproject.toml", '[project]\nname = "x"\nversion = "1"\ndependencies = ["flask==3.0.0"]\n[tool.poetry.group.dev.dependencies]\npytest = "^9"\n')
     found = read_python(tmp_path, "")
-    assert found.text == "flask==3.0.0\n" and found.not_read == ("[tool.poetry]",)
+    assert found.text == "flask==3.0.0\npytest>=9.0.0,<10.0.0\n" and found.not_read == ()
 
 
 def test_groups_made_by_build_code_are_listed_as_not_read(tmp_path: Path):
@@ -534,10 +529,15 @@ def test_a_project_with_no_usable_name_filters_nothing_and_does_not_crash(tmp_pa
 # ---- other things the reader can say it did not read (finding 4) ----------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool", ["poetry", "uv", "pdm", "hatch"])
-def test_the_tables_of_other_tools_that_hold_dependency_lists_are_said_not_to_be_read(tmp_path: Path, tool: str):
+@pytest.mark.parametrize("tool", ["uv", "pdm", "hatch"])
+def test_the_other_settings_of_tools_that_hold_dependency_lists_are_said_not_to_be_read(tmp_path: Path, tool: str):
     project(tmp_path, f'dependencies = ["flask==3.0.0"]\n[tool.{tool}]\nx = 1\n')
     assert read_python(tmp_path, "").not_read == (f"[tool.{tool}]",)
+
+
+def test_a_poetry_table_with_no_dependency_table_says_nothing(tmp_path: Path):
+    project(tmp_path, 'dependencies = ["flask==3.0.0"]\n[tool.poetry]\nx = 1\n')  # Poetry's own tables are read since slice BV, so a table with nothing in it to read is not "left out"
+    assert read_python(tmp_path, "").not_read == ()
 
 
 def test_a_tool_entry_that_is_not_a_table_says_nothing(tmp_path: Path):

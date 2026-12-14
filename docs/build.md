@@ -47,6 +47,20 @@ with the same rule as every quote. An item the new reading backed is never repla
 The requirement as far as it was answered is kept on the session after every round that still has questions (`partial_spec`, [database.md](database.md)); it is never shown as the requirement and never built from, and a damaged record keeps
 nothing and fails nothing. It works for every conversational kind (skill, agent, MCP server in Python and in Node) and for the command line. Code: `keep_verified` in `build/requirements.py`, `tests/test_keep_answered.py`.
 
+**An answer keeps the question it answers (second walk, finding W1).** The questions for inputs and constraints say: *Say "none" if there are none.* Your answer used to be added to your words as a bare line
+(`none`), with nothing to say which question it answered. Run the same build four times and a model could (a) never back "constraints", so the build stopped after three rounds with "Still missing: constraints" although you HAD answered,
+or (b) use that one `none` for the inputs as well, so the requirement said `Inputs: none` and nobody had said it. Now each answer is stored behind a label that **code** writes: `[answer to constraints] none`. Four rules follow,
+all in code (`build/requirements.py`, `tests/test_answer_labels.py`):
+- The label is never your words. A quote is checked against your words **without** the labels (a quote that is only the label is refused), and the requirement, `spec.json` and the library keep your words without them (`person_words`).
+- A plain none-answer (`none`, `n/a`, `nothing`, `no`; capitals and a closing full stop do not matter) to the **inputs** or **constraints** question is recorded by code, whatever the model read (`settle_none_answers`): you answered that
+  exact question, so there is nothing for the model to add, and nothing it can lose. The quote is your answer, and the round's note says `you answered "none" to the question about it ... (code did this, not the model)`.
+  Only an item the reading did not back is filled in, and only a plain none: "none, except it must never edit files" is left to the reading, and a `none` for the outputs, the goal, the acceptance criteria or the failure behavior is no answer there.
+- A bare "none" never backs an item by itself (`verify_extraction`): with no label and no words around it (`no inputs`, `Inputs: none`) nothing says which question it answers. A `none` you wrote in your first description, with words around
+  it, still counts.
+- The extraction prompt (skill and agent) tells the model what a label is and that it is not to be quoted. That is a request, not a guarantee: the rules above are what hold.
+
+Both the command line (`--answers`) and the web builder store the same labelled text, so there is no new column or migration.
+
 Up to three rounds of questions, then it stops and names what is still missing. Nothing is built until you
 approve the requirement. `spec.json` keeps your own words next to each item as evidence.
 

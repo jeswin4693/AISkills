@@ -16,7 +16,7 @@ from .quality import TokenCost, clean_triggers, compose_description, quality_che
 from ..sandbox import probe_sandbox
 from ..validate import validate_files
 from .render import MAX_NAME, render_files, render_report, slugify, write_files
-from .requirements import EXTRACT_SYSTEM, Question, check_completeness, extract_spec, keep_verified, questions_for
+from .requirements import EXTRACT_SYSTEM, Question, check_completeness, extract_spec, keep_verified, label_answer, questions_for, settle_none_answers
 from .scripts import ScriptReport, ScriptRunner, build_scripts, check_scripts, run_script_tests
 
 
@@ -196,7 +196,8 @@ def understand_round(
     did not repeat is kept when its quote is still in the person's words (`keep_verified`), and the notes say so."""
     spec, extract_notes, used = extract_spec(provider, words, round_no, extract_system or EXTRACT_SYSTEM)
     spec, kept_notes = keep_verified(spec, previous, words)
-    notes = [f"round {round_no}: {n}" for n in [*extract_notes, *kept_notes]]
+    settled_notes = settle_none_answers(spec, words)  # a plain "none" to the question about an item is recorded by code, so no reading can lose it
+    notes = [f"round {round_no}: {n}" for n in [*extract_notes, *kept_notes, *settled_notes]]
     comp = check_completeness(spec, skill_only=skill_only)
     if comp.blockers:
         return Round("blocked", spec, notes, used, message=" ".join(comp.blockers))
@@ -212,12 +213,12 @@ def understand_round(
 
 
 def apply_answers(words: str, questions: list[Question], answers: dict[str, str]) -> str:
-    """The person's words so far, plus their answers. Extraction runs again on all of it, so every quote is
-    still checked against what they really wrote."""
-    new = [answers.get(q.slot, "").strip() for q in questions]
-    if not any(new):
+    """The person's words so far, plus their answers, each behind a label that says which item it answers (`[answer to constraints] none`). Extraction runs again on
+    all of it, so every quote is still checked against what they really wrote: the label is code's, never theirs (`person_words`)."""
+    new = [(q.slot, answers.get(q.slot, "").strip()) for q in questions]
+    if not any(a for _, a in new):
         raise BuildError("No answers were given, so the requirements are still incomplete.")
-    return words + "\n" + "\n".join(a for a in new if a)
+    return words + "\n" + "\n".join(label_answer(s, a) for s, a in new if a)
 
 
 def gather_spec(

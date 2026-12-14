@@ -528,3 +528,24 @@ def test_the_work_of_the_second_try_is_bounded_by_its_budget_on_a_hostile_graph(
     monkeypatch.setattr(lock_convert, "MAX_SECOND_TRY_STEPS", 10**9)  # control: only the budget stopped it
     with pytest.raises(_TooDeep):
         _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=True)
+
+
+def test_every_kind_of_step_the_second_try_takes_is_counted(monkeypatch: pytest.MonkeyPatch):
+    """The smallest budget with which the second try lays the six-package graph out is a number of steps: remembering answers, asking whether a folder is safe and looking at what a copy asks for are all in it.
+    A kind of step that stopped being counted would make the bound a lie, and this number would move."""
+    g, _top = circle_graph()
+
+    def lays_out(budget: int) -> bool:
+        monkeypatch.setattr(lock_convert, "MAX_SECOND_TRY_STEPS", budget)
+        try:
+            _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=True)
+        except lock_convert._SecondTrySpent:
+            return False
+        return True
+
+    low, high = 0, 1_000
+    assert lays_out(high) and not lays_out(low)
+    while high - low > 1:
+        middle = (low + high) // 2
+        low, high = (low, middle) if lays_out(middle) else (middle, high)
+    assert high == 19  # measured: the six-package graph needs 19 steps

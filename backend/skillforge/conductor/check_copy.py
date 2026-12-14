@@ -186,7 +186,7 @@ class TestOffer:
     folder: str
 
 
-_PROJECT_FILES = frozenset({"package.json", "pytest.ini", "pyproject.toml", "setup.cfg"})
+_PROJECT_FILES = frozenset({"package.json", "pytest.ini", "pyproject.toml", "setup.cfg", "pipfile"})
 
 
 def _is_project_file(name: str) -> bool:

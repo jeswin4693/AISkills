@@ -144,13 +144,13 @@ def test_one_line_per_package_whatever_the_strings_hold(tmp_path: Path):
 
 
 def test_a_folder_with_neither_file_says_so(tmp_path: Path):
-    assert refused(tmp_path).reasons == ("There is no requirements*.txt file or pyproject.toml in the chosen folder.",)
+    assert refused(tmp_path).reasons == ("There is no requirements*.txt file, pyproject.toml or Pipfile in the chosen folder.",)
 
 
 def test_only_the_exact_file_name_counts(tmp_path: Path):
     write(tmp_path, "Pyproject.toml", '[project]\ndependencies = ["flask==3.0.0"]\n')  # pip reads only `pyproject.toml`
     write(tmp_path, "pyproject.toml.bak", '[project]\ndependencies = ["flask==3.0.0"]\n')
-    assert refused(tmp_path).reasons == ("There is no requirements*.txt file or pyproject.toml in the chosen folder.",)
+    assert refused(tmp_path).reasons == ("There is no requirements*.txt file, pyproject.toml or Pipfile in the chosen folder.",)
 
 
 def test_a_pyproject_that_lists_no_packages_says_so(tmp_path: Path):

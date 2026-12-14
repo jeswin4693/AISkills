@@ -17,7 +17,7 @@ from skillforge.conductor.deps import (
     LEFT_OUT_REDIRECTED,
     LEFT_OUT_SETTINGS,
     LEFT_OUT_UNREADABLE,
-    NO_PACKAGES_REDIRECTED,
+    NOTHING_TO_INSTALL,
     OWN_NAME,
     DepsRefused,
     _poetry_limits,
@@ -82,7 +82,7 @@ def test_the_requirements_files_keep_deciding_a_redirected_name(tmp_path: Path):
 
 def test_a_project_whose_every_package_is_sent_elsewhere_is_refused_in_words(tmp_path: Path):
     write(tmp_path, "pyproject.toml", HEAD + 'dependencies = ["core>=1"]\n[tool.uv.sources]\ncore = { path = "../core" }\n')
-    assert refused(tmp_path).reasons == (NO_PACKAGES_REDIRECTED,)
+    assert refused(tmp_path).reasons == (NOTHING_TO_INSTALL,)
 
 
 def test_a_pyproject_without_a_source_table_is_read_exactly_as_before(tmp_path: Path):
@@ -322,3 +322,13 @@ def test_a_poetry_source_is_said_unless_it_is_the_public_one_or_explicit(tmp_pat
     write(tmp_path, "pyproject.toml", '[tool.poetry.dependencies]\nflask = "^3"\n[[tool.poetry.source]]\n' + source)
     found = read_python(tmp_path, "")
     assert found.text == "flask>=3.0.0,<4.0.0\n" and (LEFT_OUT_INDEX in found.not_read) is said_index
+
+
+def test_a_poetry_project_whose_every_package_is_left_out_is_refused_in_words(tmp_path: Path):
+    write(tmp_path, "pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.11"\nlocal = { path = "../local" }\nextra = { version = "^1", optional = true }\n')
+    assert refused(tmp_path).reasons == (NOTHING_TO_INSTALL,)
+
+
+def test_a_project_with_only_an_optional_poetry_group_is_refused_in_words(tmp_path: Path):
+    write(tmp_path, "pyproject.toml", '[tool.poetry.group.dev]\noptional = true\n[tool.poetry.group.dev.dependencies]\npytest = "^8"\n')
+    assert refused(tmp_path).reasons == (NOTHING_TO_INSTALL,)

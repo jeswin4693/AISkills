@@ -28,7 +28,7 @@ import stat
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from urllib.parse import unquote, urlsplit
 
 from .actions import Refused, check_inside, plain_relative
@@ -60,6 +60,7 @@ MAX_PACKAGES = 20_000  # packages in a lockfile
 MAX_JSON_DEPTH = 64  # nesting of containers in package.json or package-lock.json (real files stay under about 10)
 MAX_REASONS = 10  # reasons kept in a refusal; the rest are counted
 MAX_PROBLEMS = 200  # problems gathered while reading: a refusal shows ten, so more only cost time and memory (a hostile manifest of 950 KB made 38,000 of them, 20 manifests 760,000: 8 s and 278 MB)
+PIPFILE = "Pipfile"  # the exact name pipenv reads
 PYPROJECT = "pyproject.toml"  # the exact name; pip reads no other spelling
 WANTED_GROUPS = frozenset({"test", "tests", "testing", "dev"})  # the groups of a pyproject.toml that are installed besides `dependencies`, compared after the standard name normalisation
 MAX_NOT_READ = 10  # group names shown as "not read"; the rest are counted
@@ -67,11 +68,13 @@ NOT_READ_TOOLS = ("hatch", "pdm", "uv")  # tools whose own tables can hold lists
 OWN_NAME = "the project itself (listed by its own name)"
 LEFT_OUT_UNREADABLE = f"{PYPROJECT} (could not be read)"  # said when a pyproject beside readable requirements files cannot be understood
 LEFT_OUT_NOT_MERGED = f"{PYPROJECT} (not merged with the requirements files)"  # ...or would make their list worse
+LEFT_OUT_PIPFILE_UNREADABLE = f"{PIPFILE} (could not be read)"
+LEFT_OUT_PIPFILE_NOT_MERGED = f"{PIPFILE} (not merged with the requirements files)"
 LEFT_OUT_REDIRECTED = "packages their own tool sends to another place (git, path, workspace or index)"  # slice BV: never asked of the public registry by name
 LEFT_OUT_OPTIONAL = "optional packages"  # a Poetry package or group marked `optional`: Poetry does not install it by default either
 LEFT_OUT_SETTINGS = "packages whose table has settings that are not read"  # a package table with a key we do not read (a python or platform limit, a pre-release switch)
 LEFT_OUT_INDEX = "an extra package index (not used)"  # declared by the project; the install only ever asks the public registry
-NO_PACKAGES_REDIRECTED = "The package files list no packages that can be installed: every package they list is sent to another place by its own tool (git, path, workspace or index)."
+NOTHING_TO_INSTALL = "The package files list no packages that can be installed: every package they list is optional, is sent to another place by its own tool (git, path, workspace or index) or has settings that are not read."
 
 # ---- the refusal ------------------------------------------------------------------------------------------------------------------------------
 
@@ -316,6 +319,26 @@ def _pyproject_entry(entry: Any, *, includes: bool) -> _Req:
     return _parse_requirement(text)
 
 
+def _load_toml(root: Path, rel: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """A TOML package file as a table, or why it cannot be used, in fixed words (the parser's own sentence can hold a key from the file, so only the line number is shown). Shared by the readers of
+    `pyproject.toml` and `Pipfile`."""
+    try:
+        data = _read(root, rel, REQ_FILE_MAX)
+    except Refused as exc:
+        return None, [str(exc)]
+    try:
+        return tomllib.loads(data.decode("utf-8")), []  # not `utf-8-sig`: pip's own reader does not skip a byte-order mark, so neither do we
+    except UnicodeDecodeError:
+        return None, [f"{rel} is not UTF-8 text."]
+    except tomllib.TOMLDecodeError as exc:
+        found = re.search(r"\(at line (\d+)", str(exc))  # the only part of the parser's message used: digits it counted itself
+        return None, [f"{rel}: this is not valid TOML" + (f" (line {found.group(1)})" if found else "") + "."]
+    except RecursionError:  # a value nested thousands deep; the parser gives up and so do we
+        return None, [f"{rel}: this is nested too deeply to be read."]
+    except ValueError:  # last: the two above are ValueErrors too. Python's own limit on converting a huge integer is raised as a plain one, not as a TOML error
+        return None, [f"{rel}: this holds a number too large to read."]
+
+
 class _PyprojectReader:
     """One `pyproject.toml`: the requirements its `[project]` table and its wanted groups list, what it leaves out, and, if it cannot be used, why. It only REPORTS; `read_python` decides what to do
     with the result, because a pyproject that cannot be used is an error only when it is the only package file. Nothing in the file is ever built or run: `[build-system]` and every tool table
@@ -331,27 +354,13 @@ class _PyprojectReader:
         self.no_list = ""  # why the file holds no list of packages at all (only tool settings); said only when it is the only package file
         self.own = ""  # the project's own name in its canonical form ("" when it has none we can use)
         self.redirected: set[str] = set()  # canonical names that the project's own tool sends elsewhere (`[tool.uv.sources]`, ...): never asked of the public registry
-        self.dropped = False  # true when a redirected name was removed from what was read
+        self.dropped = False  # true when something that was listed was left out
+        self.labels = (LEFT_OUT_UNREADABLE, LEFT_OUT_NOT_MERGED)  # what is said when this file lies beside requirements files and is not used
 
     def read(self) -> _PyprojectReader:
-        rel = self.rel
-        try:
-            data = _read(self.root, rel, REQ_FILE_MAX)
-        except Refused as exc:
-            self.problems.append(str(exc))
-            return self
-        try:
-            document = tomllib.loads(data.decode("utf-8"))  # not `utf-8-sig`: pip's own reader does not skip a byte-order mark, so neither do we
-        except UnicodeDecodeError:
-            self.problems.append(f"{rel} is not UTF-8 text.")
-        except tomllib.TOMLDecodeError as exc:
-            found = re.search(r"\(at line (\d+)", str(exc))  # the only part of the parser's message used: digits it counted itself
-            self.problems.append(f"{rel}: this is not valid TOML" + (f" (line {found.group(1)})" if found else "") + ".")
-        except RecursionError:  # a value nested thousands deep; the parser gives up and so do we
-            self.problems.append(f"{rel}: this is nested too deeply to be read.")
-        except ValueError:  # last: the two above are ValueErrors too. Python's own limit on converting a huge integer is raised as a plain one, not as a TOML error
-            self.problems.append(f"{rel}: this holds a number too large to read.")
-        else:
+        document, problems = _load_toml(self.root, self.rel)
+        self.problems.extend(problems)
+        if document is not None:
             self._document(document)
             self._apply_redirects()
         return self
@@ -441,6 +450,7 @@ class _PyprojectReader:
                         self.problems.append(f"{self.rel} [tool.poetry.group.{canonical}]: this must be a table.")
                     elif group.get("optional") is True:
                         self.not_read.add(LEFT_OUT_OPTIONAL)
+                        self.dropped = True
                     elif "dependencies" in group:
                         self._poetry_list(f"{self.rel} [tool.poetry.group.{canonical}.dependencies]", group["dependencies"], adds=True)
         sources = poetry.get("source")
@@ -467,6 +477,7 @@ class _PyprojectReader:
                 continue
             if label:
                 self.not_read.add(label)
+                self.dropped = True
                 continue
             try:
                 self._accept(_pyproject_entry(text, includes=False))
@@ -504,6 +515,31 @@ class _PyprojectReader:
                 self.problems.append(f"{where} entry {number}: {exc}.")
                 continue
             self._accept(requirement)
+
+
+_TABLE_READ_KEYS = frozenset({"version", "extras", "markers"})
+
+
+def _table_requirement(name: str, spec: dict[str, Any], limits: Callable[[str], str], bad: str) -> str:
+    """The requirement text of a package table that holds a `version` (and maybe `extras` and `markers`): `name[extras]limits ; markers`, or a refusal in fixed words. The text still goes through the
+    shared parser, which is what judges it."""
+    version = spec["version"]
+    if not isinstance(version, str):
+        raise _Bad(bad)
+    text = name
+    extras = spec.get("extras")
+    if extras is not None:
+        if not isinstance(extras, list) or not all(isinstance(item, str) for item in extras):
+            raise _Bad("the extras must be a list of names")
+        if extras:
+            text += "[" + ",".join(extras) + "]"
+    text += limits(version)
+    markers = spec.get("markers")
+    if markers is not None:
+        if not isinstance(markers, str):
+            raise _Bad("the markers must be a string")
+        text += " ; " + markers
+    return text
 
 
 def _poetry_public_source(item: Any) -> bool:
@@ -567,23 +603,87 @@ def _poetry_entry(name: Any, spec: Any) -> tuple[str, str]:
         return "", LEFT_OUT_OPTIONAL
     if "version" not in spec or set(spec) - _POETRY_READ_KEYS:
         return "", LEFT_OUT_SETTINGS
-    version = spec["version"]
-    if not isinstance(version, str):
-        raise _Bad(_POETRY_BAD)
-    text = name
-    extras = spec.get("extras")
-    if extras is not None:
-        if not isinstance(extras, list) or not all(isinstance(item, str) for item in extras):
-            raise _Bad("the extras must be a list of names")
-        if extras:
-            text += "[" + ",".join(extras) + "]"
-    text += _poetry_limits(version)
-    markers = spec.get("markers")
-    if markers is not None:
-        if not isinstance(markers, str):
-            raise _Bad("the markers must be a string")
-        text += " ; " + markers
-    return text, ""
+    return _table_requirement(name, spec, _poetry_limits, _POETRY_BAD), ""
+
+
+_PIPFILE_BAD = "the version is not one of the forms that are read (* or limits such as ==1.2, >=1,<2)"
+_PIPFILE_REDIRECT_KEYS = frozenset({"index", "git", "path", "file", "editable", "ref", "subdirectory", "hg", "svn", "bzr"})
+
+
+def _pipfile_limits(spec: str) -> str:
+    """A `Pipfile` version as PEP 440 limits: `*` (no limit) or comma-separated clauses such as `==1.2` or `>=1,<2`; anything else is refused in fixed words (a bare `1.2` is not a Pipfile version)."""
+    text = spec.strip()
+    if text == "*":
+        return ""
+    pieces = [piece.strip() for piece in text.split(",")]
+    if all(_CLAUSE.match(piece) for piece in pieces):
+        return ",".join(pieces)
+    raise _Bad(_PIPFILE_BAD)
+
+
+def _pipfile_entry(name: Any, spec: Any) -> tuple[str, str]:
+    """One package of a `Pipfile` as (the requirement text for the shared parser, "") or ("", why it is left out), or a refusal in fixed words: the same shape as `_poetry_entry`."""
+    if not isinstance(name, str) or not _NAME_ONLY.match(name):
+        raise _Bad("the name of this package is not a plain package name")
+    if isinstance(spec, str):
+        return name + _pipfile_limits(spec), ""
+    if not isinstance(spec, dict):
+        raise _Bad("this entry is not a string or a table")
+    if _PIPFILE_REDIRECT_KEYS & set(spec):
+        return "", LEFT_OUT_REDIRECTED
+    if "version" not in spec or set(spec) - _TABLE_READ_KEYS:
+        return "", LEFT_OUT_SETTINGS
+    return _table_requirement(name, spec, _pipfile_limits, _PIPFILE_BAD), ""
+
+
+class _PipfileReader:
+    """A `Pipfile` (Pipenv, slice BV): `[packages]` and `[dev-packages]`, every value through the same parser as every other list. It reports like `_PyprojectReader` and `read_python` judges it the same way.
+    `[requires]`, `[pipenv]` and `Pipfile.lock` are not read. A package sent elsewhere (`index`, `git`, `path`, `file`, `editable`...) is left out and said; a `[[source]]` other than the public
+    registry is said and never used."""
+
+    def __init__(self, root: Path, rel: str) -> None:
+        self.root = root
+        self.rel = rel
+        self.entries: dict[str, _Req] = {}
+        self.problems: list[str] = []
+        self.not_read: set[str] = set()
+        self.unnamed = 0
+        self.no_list = ""
+        self.dropped = False  # true when something that was listed was left out
+        self.labels = (LEFT_OUT_PIPFILE_UNREADABLE, LEFT_OUT_PIPFILE_NOT_MERGED)
+
+    def read(self) -> _PipfileReader:
+        document, problems = _load_toml(self.root, self.rel)
+        self.problems.extend(problems)
+        if document is None:
+            return self
+        tables = [(name, document[name]) for name in ("packages", "dev-packages") if name in document]
+        if not tables:
+            self.no_list = f"{self.rel}: it has no [packages] or [dev-packages] table, so there is no list of packages to read."
+            return self
+        for name, table in tables:
+            self._list(f"{self.rel} [{name}]", table)
+        sources = document.get("source")
+        if sources is not None and any(not (isinstance(item, dict) and _public_index(item.get("url"))) for item in (sources if isinstance(sources, list) else [sources])):
+            self.not_read.add(LEFT_OUT_INDEX)
+        return self
+
+    def _list(self, where: str, table: Any) -> None:
+        if not isinstance(table, dict):
+            self.problems.append(f"{where}: this must be a table of packages.")
+            return
+        for number, (name, spec) in enumerate(table.items(), 1):
+            try:
+                text, label = _pipfile_entry(name, spec)
+                if label:
+                    self.not_read.add(label)
+                    self.dropped = True
+                    continue
+                requirement = _pyproject_entry(text, includes=False)
+            except _Bad as exc:
+                self.problems.append(f"{where} entry {number}: {exc}.")
+                continue
+            self.entries[requirement.line] = requirement
 
 
 def _public_index(url: Any) -> bool:
@@ -638,17 +738,18 @@ def _pin_conflicts(entries: dict[str, _Req]) -> list[str]:
     return [f"two different versions of {name} are pinned ({' and '.join(sorted(pins[name]))})" for name in sorted(pins) if len(pins[name]) > 1]
 
 
-def _left_out_beside(entries: dict[str, _Req], py: _PyprojectReader) -> str:
-    """Why a pyproject.toml that lies beside readable requirements files is NOT used, or "" when it is. Beside them it used to be ignored, so an install that worked must keep working: it is used only when
-    it can be understood and adding it cannot make the list worse (a pin that disagrees, more than the limit, a hash-pinned file that would get a package with no hash: pip checks every line of a file
-    for hashes as soon as one line has one)."""
-    if py.problems or _pin_conflicts(py.entries):  # two different pins inside the pyproject itself: it cannot be used even by itself
-        return LEFT_OUT_UNREADABLE
-    if not py.entries:
+def _left_out_beside(entries: dict[str, _Req], source: _PyprojectReader | _PipfileReader) -> str:
+    """Why a `pyproject.toml` or `Pipfile` that lies beside readable requirements files is NOT used, or "" when it is. Beside them it used to be ignored, so an install that worked must keep working: it
+    is used only when it can be understood and adding it cannot make the list worse (a pin that disagrees, more than the limit, a hash-pinned file that would get a package with no hash: pip checks
+    every line of a file for hashes as soon as one line has one). The label says which file it was."""
+    unreadable, not_merged = source.labels
+    if source.problems or _pin_conflicts(source.entries):  # two different pins inside the file itself: it cannot be used even by itself
+        return unreadable
+    if not source.entries:
         return ""
-    merged = {**entries, **py.entries}
+    merged = {**entries, **source.entries}
     if len(merged) > MAX_REQUIREMENTS >= len(entries) or any(item.hashed for item in entries.values()) or set(_pin_conflicts(merged)) - set(_pin_conflicts(entries)):
-        return LEFT_OUT_NOT_MERGED
+        return not_merged
     return ""
 
 
@@ -661,20 +762,22 @@ def read_python(root: Path, folder: str = "") -> PythonDeps:
     root = Path(root)
     base = _folder(root, folder)
     names: list[str] = []
-    has_pyproject = False
+    has_pyproject = has_pipfile = False
     try:
         for entry in os.scandir(check_inside(root, base)):
             if entry.name == PYPROJECT:  # compared as stored: a file named `Pyproject.toml` is not the file pip reads
                 has_pyproject = True
+            elif entry.name == PIPFILE:
+                has_pipfile = True
             elif _REQ_FILE.match(entry.name):
                 names.append(entry.name)
                 if len(names) > MAX_REQ_FILES:
                     break
     except OSError:
-        names, has_pyproject = [], False
+        names, has_pyproject, has_pipfile = [], False, False
     names.sort()
-    if not names and not has_pyproject:
-        raise DepsRefused([f"There is no requirements*.txt file or {PYPROJECT} in the chosen folder."])
+    if not names and not has_pyproject and not has_pipfile:
+        raise DepsRefused([f"There is no requirements*.txt file, {PYPROJECT} or {PIPFILE} in the chosen folder."])
     if len(names) > MAX_REQ_FILES:
         raise DepsRefused([f"There are more than {MAX_REQ_FILES} requirements files in the chosen folder."])
     reader = _PythonReader(root)
@@ -682,31 +785,34 @@ def read_python(root: Path, folder: str = "") -> PythonDeps:
         rel = f"{base}/{name}" if base else name
         reader.load(rel, 0, (rel,), "")
     py = _PyprojectReader(root, f"{base}/{PYPROJECT}" if base else PYPROJECT).read() if has_pyproject else None
+    pipfile = _PipfileReader(root, f"{base}/{PIPFILE}" if base else PIPFILE).read() if has_pipfile else None
+    sources = [source for source in (py, pipfile) if source is not None]
     left_out: set[str] = set()
     unnamed = 0
     dropped = False
-    if py is not None:
-        why_not = "" if not names else _left_out_beside(reader.entries, py)  # with no requirements file the pyproject is the whole list, so its problems are the install's problems
+    for source in sources:
+        why_not = "" if not names else _left_out_beside(reader.entries, source)  # with no requirements file the other files are the whole list, so their problems are the install's problems
         if why_not:
             left_out.add(why_not)
-        else:
-            if not names:
-                reader.problems.extend(py.problems)
-            reader.entries.update(py.entries)
-            left_out |= py.not_read
-            unnamed = py.unnamed
-            if py.entries:
-                reader.files.add(py.rel)  # listed as read only when it added something
-            dropped = py.dropped
+            continue
+        if not names:
+            reader.problems.extend(source.problems)
+        reader.entries.update(source.entries)
+        left_out |= source.not_read
+        unnamed += source.unnamed
+        if source.entries:
+            reader.files.add(source.rel)  # listed as read only when it added something
+        dropped = dropped or source.dropped
     if len(reader.entries) > MAX_REQUIREMENTS:
         reader.problems.append(f"The files list more than {MAX_REQUIREMENTS:,} requirements.")
     elif not reader.entries and not reader.problems and dropped:
-        reader.problems.append(NO_PACKAGES_REDIRECTED)
+        reader.problems.append(NOTHING_TO_INSTALL)
     elif not reader.entries and not reader.problems:
-        if py is None:
+        if not sources:
             reader.problems.append("The requirements files list no packages.")
         else:
-            reader.problems.append(py.no_list if py.no_list and not names else "The package files list no packages.")  # tool settings only is an error only when it is all there is
+            only = sources[0].no_list if len(sources) == 1 and not names else ""  # tool settings only is an error only when it is all there is
+            reader.problems.append(only or "The package files list no packages.")
     reader.problems.extend(_pin_conflicts(reader.entries))
     if reader.problems:
         raise DepsRefused(reader.problems)

@@ -29,6 +29,8 @@ MAX_PLACES = 20_000  # copies of packages in the tree (deps.MAX_PACKAGES is the 
 MAX_BYTES = 12_000_000  # about how large the written lockfile may be (deps.LOCK_MAX is the same number: an npm lockfile cannot be larger, so a converted one may not be either)
 _ENTRY_BYTES = 300  # what an entry takes besides its path and its lists: the version, the address, the hash and the keys
 MAX_PATH = 300  # characters of a `node_modules/...` path; `deps._check_lock` refuses a longer one, so the layout says so in its own words first
+MAX_SECOND_TRY_STEPS = 1_000_000  # what the second try of `layout` may spend (steps of remembering an answer or of asking whether a folder is safe) before it gives up: it bounds its time AND its memory
+_MIXED = ""  # in `_Place.needs`: two different packages were answered for one name (never a real key)
 
 
 # The strict patterns every reader of a lockfile shares (`deps.py` uses the same ones for npm's own file). Each is anchored with `\\Z`, not `$`, so a trailing line break is not accepted.
@@ -51,7 +53,11 @@ class ConvertError(Exception):
 
 
 class _TooDeep(ConvertError):
-    """The refusal for a folder path longer than `MAX_PATH`: the one refusal that the second try of `layout` (the shadow-aware rule, slice BU) is allowed to answer. Same fixed sentence."""
+    """The refusal for a folder path longer than `MAX_PATH`: the one refusal that the second try of `layout` (the shadow-aware rule, slice BU) is started by. Same fixed sentence."""
+
+
+class _SecondTrySpent(ConvertError):
+    """The second try of `layout` spent `MAX_SECOND_TRY_STEPS`. Never shown to a person: `layout` replaces whatever the second try says with what the first try said."""
 
 
 @dataclass(frozen=True)
@@ -138,7 +144,7 @@ class _Place:
         self.kind = kind
         self.importer = importer
         self.children: dict[str, _Place] = {}
-        self.needs: dict[str, set[str]] = {}  # only the second try fills it: for each name, the keys that places in this folder's subtree have been answered with
+        self.needs: dict[str, str] = {}  # only the second try fills it: for each name, the key that places in this folder's subtree were answered with, or `_MIXED` when they were answered two different ones
         if kind == "ws":
             assert importer is not None
             self.path = importer.path
@@ -169,11 +175,16 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
     """The `packages` object of an npm lockfile (without the project's own `""` entry), as a dict sorted by path.
 
     Two tries (slice BU, docs/yarn-pnpm.md). The first is the simple rule described at `_layout` and gives the answer it always gave. Only if it refuses a path as too long (`_TooDeep`) is the layout made
-    again with the shadow-aware rule, and its result, or its refusal, is the answer. Every other refusal (too many copies, too large a file, a request the lockfile does not answer) is final."""
+    again with the shadow-aware rule, and its result is the answer. If the second try fails for any reason (a path, a limit, a request it made unanswerable, its step budget) the FIRST refusal is raised,
+    so a graph that was refused before this slice is refused in the same words. Every other refusal of the first try (too many copies, too large a file, a request the lockfile does not answer) is final and
+    starts no second try."""
     try:
         return _layout(graph, limit=limit, max_bytes=max_bytes, shadow_aware=False)
-    except _TooDeep:
-        return _layout(graph, limit=limit, max_bytes=max_bytes, shadow_aware=True)
+    except _TooDeep as first:
+        try:
+            return _layout(graph, limit=limit, max_bytes=max_bytes, shadow_aware=True)
+        except ConvertError:
+            raise first from None  # whatever the second try says (its own sentence, a limit, its budget), the person is told what they were always told
 
 
 def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bool) -> dict[str, dict]:
@@ -189,7 +200,7 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
     `shadow_aware` is the second try (slice BU, docs/yarn-pnpm.md). Packages in one folder see each other, so a clashing copy put beside a DIFFERENT version of something it needs hides it, and in a circle
     the way out is one more level every time round until the path is too long. With the switch on, a clashing copy goes in the lowest folder on the way up (below the one that holds the clashing
     package) where it is safe: nothing at or below that folder has already been answered another package of that name, and nothing on the way up from that folder hides what the copy itself asks for;
-    if no folder is safe it goes beside the asker, as before. With the switch off nothing of this runs, so every graph that was laid out before comes out exactly as before."""
+    if no folder is safe it goes beside the asker, as before. With the switch off nothing of this runs, so every graph that was laid out before comes out exactly as before. The second try counts its steps and stops with `_SecondTrySpent` at `MAX_SECOND_TRY_STEPS`, so its time and its memory are bounded."""
     packages = graph.packages
     top = _Place(None, "", None, "top")
     count = 0
@@ -212,21 +223,37 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
             return packages[place.key].name  # type: ignore[index] - a package's place holds its key
         return place.importer.name if place.importer is not None else "the project"
 
+    steps = 0
+
+    def spend(count: int) -> None:
+        """Count the work of the second try and stop it when it has spent `MAX_SECOND_TRY_STEPS`."""
+        nonlocal steps
+        steps += count
+        if steps > MAX_SECOND_TRY_STEPS:
+            raise _SecondTrySpent("The second way of laying the packages out took too long.")
+
     def note(asker: _Place, name: str, key: str, home: _Place) -> None:
         """Remember, in every folder from the asker up to (not including) `home`, that something at or below it was answered `key` for `name`: a package put there later would hide that answer."""
         walker: _Place | None = asker
         while walker is not None and walker is not home:
-            walker.needs.setdefault(name, set()).add(key)
+            spend(1)
+            known = walker.needs.get(name)
+            if known is None:
+                walker.needs[name] = key
+            elif known != key:
+                walker.needs[name] = _MIXED
             walker = walker.parent
 
     def safe(slot: _Place, edge: Edge, wanted: list[Edge]) -> bool:
         """May this package go into `slot`'s own `node_modules`? Not if something at or below `slot` was already answered a different package for this name, and not if a package that the copy itself
         asks for would be hidden from it on the way up from `slot` (a sibling, or anything above, of another version)."""
-        if any(key != edge.key for key in slot.needs.get(edge.name, ())):
+        known = slot.needs.get(edge.name)
+        if known is not None and known != edge.key:
             return False
         for need in wanted:
             walker: _Place | None = slot
             while walker is not None:
+                spend(1)
                 found = walker.children.get(need.name)
                 if found is not None:
                     if found.key != need.key:
@@ -238,6 +265,7 @@ def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bo
     def pick(chain: list[_Place], edge: Edge) -> _Place:
         """The lowest folder of `chain` (the asker's own first) where `safe` holds; the asker's own folder when none is."""
         wanted = _edges(packages[edge.key])
+        spend(len(wanted))
         return next((slot for slot in chain if safe(slot, edge, wanted)), chain[0])
 
     def ensure(asker: _Place, edge: Edge) -> None:

@@ -12,8 +12,8 @@ import random
 
 import pytest
 
-from skillforge.conductor.lock_convert import MAX_PLACES, ConvertError, Edge, Graph, Importer, Pkg, _layout, layout, link_key
-from tests.test_lock_convert import HASH, edge, pkg
+from skillforge.conductor.lock_convert import MAX_PLACES, ConvertError, Edge, Graph, Importer, Pkg, _layout, _TooDeep, layout, link_key
+from tests.test_lock_convert import HASH, circle_graph, edge, pkg
 
 
 def where(tree: dict[str, dict], name: str) -> list[tuple[str, str]]:
@@ -340,3 +340,30 @@ def test_the_second_rule_never_puts_a_package_from_the_registry_where_it_would_h
         for dep, spec in entry.get("dependencies", {}).items():
             found = resolve(tree, place, dep)
             assert found is not None and tree[found]["version"] == spec, f"{place} asked for {dep} {spec}"
+
+
+def test_a_second_try_that_fails_answers_with_the_first_refusal_not_with_a_sentence_of_its_own():
+    """The second rule can put a registry copy of `s` into the folder of `w` before a package below it, not yet looked at, asks for the workspace package `s`: that later request says the registry package
+    is "in the way", which blames the project for the rule's own choice. Whatever the second try says, the person is told what the first try said."""
+    circle, circle_top = circle_graph()
+    packages = {
+        **circle.packages,
+        "p1a": pkg("p1", "1.0.0", needs=(edge("c", "c1", "1.0.0"), edge("s", "sreg", "1.0.0"))),
+        "p1b": pkg("p1", "2.0.0"),
+        "sreg": pkg("s", "1.0.0", needs=(edge("c", "c2", "2.0.0"),)),
+        "c1": pkg("c", "1.0.0"),
+        "c2": pkg("c", "2.0.0"),
+        "q1": pkg("q", "1.0.0", needs=(sibling("packages/s", "s"),)),
+        "q2": pkg("q", "2.0.0"),
+    }
+    top = (edge("p1", "p1b", "2.0.0"), edge("c", "c2", "2.0.0"), edge("q", "q2", "2.0.0"), *circle_top)
+    importers = (importer("packages/w", "w", (edge("p1", "p1a", "1.0.0"), edge("q", "q1", "1.0.0"))), importer("packages/s", "s"))
+    g = graph(packages, top, importers)
+    with pytest.raises(_TooDeep):
+        _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=False)
+    with pytest.raises(ConvertError) as second:
+        _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=True)
+    assert "in the way" in str(second.value)  # the premise: the second try alone says the untrue thing
+    with pytest.raises(_TooDeep) as caught:
+        layout(g)
+    assert "too deeply" in str(caught.value) and "in the way" not in str(caught.value)

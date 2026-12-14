@@ -501,3 +501,30 @@ def test_a_sweep_of_circular_graphs_refuses_fewer_and_every_tree_written_is_vali
         except ConvertError:
             refused_now += 1
     assert (refused_first, refused_now) == (today, now)
+
+
+def hostile_graph(requesters: int, listed: int) -> tuple[Graph, tuple[Edge, ...]]:
+    """`requesters` packages each ask for `big@2`, which clashes with the project's own `big@1`, so each gets a copy of its own, and every copy asks for `listed` packages that all sit at the top: the second
+    rule has to remember an answer for each of those requests. `b@1 <-> b@2` makes the first rule refuse the path (so the second try starts) and leaves no tree for the second one either."""
+    asks: dict[str, tuple[str, ...]] = {"big@1": (), "big@2": tuple(f"y{j}@1" for j in range(listed)), "b@1": ("b@2",), "b@2": ("b@1",)}
+    asks.update({f"y{j}@1": () for j in range(listed)})
+    asks.update({f"x{i}@1": ("big@2",) for i in range(requesters)})
+    roots = ("big@1", *(f"y{j}@1" for j in range(listed)), *(f"x{i}@1" for i in range(requesters)), "b@2")
+    return _graph_from(asks, roots)
+
+
+def test_the_second_try_stops_when_its_budget_is_spent_and_the_person_is_told_the_first_refusal(monkeypatch: pytest.MonkeyPatch):
+    g, _top = circle_graph()
+    monkeypatch.setattr(lock_convert, "MAX_SECOND_TRY_STEPS", 5)  # the six-package graph needs more than five steps
+    with pytest.raises(_TooDeep, match="too deeply"):
+        layout(g)
+
+
+def test_the_work_of_the_second_try_is_bounded_by_its_budget_on_a_hostile_graph(monkeypatch: pytest.MonkeyPatch):
+    g, _top = hostile_graph(300, 120)  # about 72,000 steps to remember every answer
+    monkeypatch.setattr(lock_convert, "MAX_SECOND_TRY_STEPS", 20_000)
+    with pytest.raises(lock_convert._SecondTrySpent):
+        _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=True)
+    monkeypatch.setattr(lock_convert, "MAX_SECOND_TRY_STEPS", 10**9)  # control: only the budget stopped it
+    with pytest.raises(_TooDeep):
+        _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=True)

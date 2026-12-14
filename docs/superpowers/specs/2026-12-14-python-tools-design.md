@@ -76,3 +76,17 @@ I fetched the package files of the **208 most-starred public Python repositories
 
 - Lockfiles of the four tools are not read; installs are as floating as before. A private index is not supported. uv's `override-dependencies` and `constraint-dependencies` are not applied.
 - Frequency: measured on popular public repositories (3 % Poetry, under 1 % each for the others), none seen on this machine.
+
+## After the review (2026-12-14)
+
+A fresh model reviewed the first build, read-only, with attacks of its own. It found **no crash, no injection and no wrong Poetry range**, but five ways the slice broke its own rule that **a project that installed before must install the same way**. Where this section and the text above disagree, this section is what was built.
+
+- **Tool-table entries.** A bad entry in a tool's own table (a git address in a uv list, an editable PDM path, a Poetry `||` limit) is no longer a problem for the whole file when a standard list (`[project]` or `[dependency-groups]`) installs without it: it is left out and said (*"entries of a tool's own package table that could not be read"*). When the tool's table is all there is, it is still a refusal in words.
+- **Who decides.** With no requirements file, the first of `pyproject.toml` and `Pipfile` that lists anything decides; the other lies beside it and is judged like a file beside requirements files (left out when unreadable or worse), so a Pipfile can no longer refuse a clean `pyproject.toml`.
+- **A package already listed.** A Pipfile or a tool's own table never adds a second set of limits for a package the first list names (pip could fail on `requests==2.25.0` plus `requests>=2.31`). **Only these new sources give way**: a `pyproject.toml`'s standard lists keep adding their limits as since slice BC. My first fix gave way for every source and would have dropped `flask<3` beside a `flask` line; a re-read found it and a test now pins it.
+- **Redirects.** One set of names for every file and table, spelled by the standard normalisation, and counted in list-form Poetry values and in groups that are not read.
+- **An index that replaces pypi.org.** A Pipfile whose only sources, or a Poetry whose primary sources, are none of them pypi.org takes **every** package from there: its packages are left out and said (*"packages from a tool whose only package index is not pypi.org"*), and when nothing else is left the refusal says so in words. An index that only adds to pypi.org, a uv `index-url` or `[tool.uv.pip]` setting and a PDM `[[tool.pdm.source]]` are said, never refused (the project's own `[project]` list installed before).
+
+**Rulings** (recorded in the slice's ledger): PEP 440 decides where Poetry and pip differ on `!=` with a post-release (the one class of disagreement in 28,800 constraints); a requirements file still decides a name that a tool sends elsewhere; `[project] dependencies = []` with `[tool.poetry.dependencies]` uses Poetry's table.
+
+**Left as minor:** a bare version such as `1.x` reaches pip instead of a refusal in words; Poetry 2's `dynamic = ["dependencies"]` with Poetry's table is still refused as build code; a folder with a lower-case `pipfile` is offered and then not read.

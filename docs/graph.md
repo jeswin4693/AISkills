@@ -60,11 +60,15 @@ A function can be named `name`, `Class.method` or `file::name`. An ambiguous nam
 - Only `compilerOptions.paths` and `compilerOptions.baseUrl` are read. Targets are written against `baseUrl` when there is one, otherwise against the folder of the config.
 - The compiler's own rule is followed: an entry without a star that is the spelling itself wins. Otherwise the matching entry with the longest start before the star is
   the only one used, and its targets are tried in order.
-- Comments and trailing commas are accepted (a tsconfig may hold them) and a byte order mark is skipped. A config is only read as data: nothing in it is run.
-- A link is `resolved` only when the target is a file the graph holds. When the config does not settle an import, the old guess is still tried: `src/` or the top of the
-  folder that was read. A project with no config gets only that guess, as before (`~/` too).
-- Configs are read again on every build. Only parsed files are cached, so a changed config is never stale.
-- A config that cannot be used (over 1 MB, not JSON, not an object) adds no aliases, and a line in the graph's notes names it.
+- Comments and trailing commas are accepted (a tsconfig may hold them), a byte order mark is skipped, and a target written with backslashes (a file made on Windows) is
+  read like one with slashes. A config is only read as data: nothing in it is run.
+- A link is `resolved` only when the target is a file the graph holds. When **no entry** of the config matches the spelling, the old guess is still tried: `src/` or the top of the
+  folder that was read. A project with no config gets only that guess, as before (`~/` too). When an entry **does** match and no file is there, nothing is linked: the config
+  said where it points, so a guess by name would link it to some other project's file.
+- Configs are read again on every build. Only parsed files are cached, so a changed config is never stale. The function explorer keeps its graphs in memory
+  (`builder/graphcache.py`); there too the config files' names, sizes and times are part of what a kept graph is checked against, so an added or edited config makes it read afresh.
+- A config that cannot be used (over 1 MB, not JSON, not an object, never closes a string or a comment, nested thousands deep) adds no aliases, and a line in the graph's notes names it.
+  Such a file cannot hang or stop the run: a string or comment that is never closed is read to the end of the text once (the review of slice BW measured 33 s for 40 KB before this).
 
 **Not read:**
 
@@ -73,6 +77,14 @@ A function can be named `name`, `Class.method` or `file::name`. An ambiguous nam
 - Only files named exactly `tsconfig.json` and `jsconfig.json`. `tsconfig.app.json`, and a root config that only lists `references` (the Vite layout), are not read, so
   such a project keeps the old guess.
 - Aliases written only for a bundler (`vite.config`, webpack, Babel) are not read. `rootDirs`, `moduleSuffixes` and package `exports` are not read either.
+- A config with only `baseUrl` (no `paths`, the old create-react-app layout) sets no alias, so `import "lib/api"` written against it is not linked.
+- **A repository given by a link** (the GitHub download in the web UI): the unpacker keeps source files and documents only, so `tsconfig.json` is left out and no alias is applied.
+  Clone it and give the folder instead. (Found by the review of slice BW; keeping the config files in the unpacker is a change to a strict, counted list and is not done yet.)
+- If `tsconfig.json` is broken or sets no `paths` and a `jsconfig.json` beside it does, the jsconfig is used; the compiler would not. The note names the broken file.
+- Small differences from the compiler, found by comparing on about 13,000 random configs (1,900 resolvable; the main rules agreed in all of them): a target that ends `.ts` is
+  not matched to a file that is `.tsx`; an entry without a star whose target holds a star has it filled in with nothing, where the compiler keeps the star as it is; `@/` alone
+  matches `@/*` with an empty star.
+- A config with thousands of entries makes every import slower (30,000 entries cost about 3 ms per import). Real configs have a few dozen.
 
 **Measured (2026-12-14, on this repository's own web app):** read from the repository root with `--focus frontend/src`, the import edges went from 237 to 575, the same as
 reading `frontend/` directly, and the resolved call edges made by the files under `src/` from 1,095 to 1,774, also the same as reading `frontend/` directly (the other 220 in

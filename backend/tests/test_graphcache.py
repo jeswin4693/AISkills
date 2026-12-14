@@ -9,6 +9,7 @@ import os
 import threading
 
 import pytest
+from test_ts_aliases import API, NEXT, PAGE, config, imports, linked
 
 from skillforge.builder import graphcache
 from skillforge.graph.callgraph import call_graph
@@ -87,13 +88,39 @@ def test_a_renamed_file_is_noticed_although_its_size_and_time_are_the_same(repo,
     assert len(builds) == 2
 
 
+WEB_APP = {"web/src/lib/api.ts": API, "web/src/app/page.tsx": PAGE}
+
+
+def test_a_tsconfig_that_is_added_is_noticed_and_its_aliases_are_used(repo, builds):
+    # the graph is made from the config files too (slice BW), so the kept one is only good while they are as they were
+    folder = repo(WEB_APP)
+    assert not imports(graphcache.graph_for(folder, None))
+    (folder / "web" / "tsconfig.json").write_text(NEXT)
+    assert linked(graphcache.graph_for(folder, None))
+    assert len(builds) == 2
+
+
+def test_a_tsconfig_that_is_edited_is_noticed_and_its_new_aliases_are_used(repo, builds):
+    folder = repo({**WEB_APP, "web/tsconfig.json": config({"@/*": ["./nowhere/*"]})})
+    assert not imports(graphcache.graph_for(folder, None))
+    (folder / "web" / "tsconfig.json").write_text(NEXT)
+    assert linked(graphcache.graph_for(folder, None))
+    assert len(builds) == 2
+
+
+def test_a_tsconfig_that_is_left_alone_does_not_cause_a_second_read(repo, builds):
+    folder = repo({**WEB_APP, "web/tsconfig.json": NEXT})
+    first = graphcache.graph_for(folder, None)
+    assert graphcache.graph_for(folder, None) is first and len(builds) == 1
+
+
 def test_a_folder_that_cannot_be_listed_is_never_trusted_from_memory(repo, builds, monkeypatch):
     folder = repo(SHOP)
 
     def cannot_list(*args, **kwargs):
         raise OSError("cannot list")
 
-    monkeypatch.setattr(graphcache, "discover", cannot_list)
+    monkeypatch.setattr(graphcache, "discover_with_configs", cannot_list)
     graphcache.graph_for(folder, None)
     graphcache.graph_for(folder, None)
     assert len(builds) == 2

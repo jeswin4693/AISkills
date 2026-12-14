@@ -176,10 +176,13 @@ class Resolver:
             return None if base.startswith("..") else self._ts_file(base)
         aliases = self._aliases_for(importer)
         if aliases is not None:
-            for base in aliases.candidates(spec):
+            places = aliases.candidates(spec)
+            for base in places:
                 found = self._ts_file(base)
                 if found:
                     return found
+            if places:
+                return None  # the config says where this spelling points and no file is there: a guess by name would link it to some other project's file
         if spec.startswith(("@/", "~/")):
             for root in ("src/", ""):
                 found = self._ts_file(root + spec[2:])

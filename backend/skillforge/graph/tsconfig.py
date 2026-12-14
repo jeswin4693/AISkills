@@ -16,21 +16,39 @@ CONFIG_NAMES = ("tsconfig.json", "jsconfig.json")
 MAX_BYTES = 1_000_000  # the same cap as a source file
 
 # A tsconfig may hold comments and trailing commas, which plain JSON does not allow. Both patterns keep a string whole (group 1), so a `//` or a `,]`
-# inside a string is never touched. The two parts of a string cannot both match the same character, so the search cannot take more than linear time.
-_STRING = r'"(?:[^"\\]|\\.)*"'
-_COMMENTS = re.compile(rf"({_STRING})|//[^\n]*|/\*.*?\*/", re.DOTALL)
-_COMMAS = re.compile(rf"({_STRING})|,(?=\s*[}}\]])")
+# inside a string is never touched. A string or a comment that is never closed runs to the END of the text (`\Z`) instead of failing: a pattern that
+# fails at one quote and then tries again from the next quote reads the rest of the text once per quote, which is minutes for a file made on purpose
+# (the independent review of slice BW measured 33 s for 40 KB). Running to the end means the first try always succeeds, so each character is read once.
+_STRING = r'"(?:[^"\\]|\\.?)*(?:"|\Z)'
+_COMMENTS = re.compile(rf"({_STRING})|//[^\n]*|/\*.*?(?:\*/|\Z)", re.DOTALL)
+_COMMAS = re.compile(rf"({_STRING})|,(?=\s*[}}\]])", re.DOTALL)
+
+
+def _loads(text: str) -> object:
+    try:
+        return json.loads(text)
+    except RecursionError as exc:  # `[[[[...` a thousand deep: not a ValueError, so it would stop the whole run instead of one config
+        raise ValueError("nested too deeply") from exc
+
+
+def _without_comment(match: re.Match[str]) -> str:
+    whole = match.group(0)
+    if match.group(1) is not None:
+        return whole  # a string: kept whole
+    if whole.startswith("/*") and not (len(whole) >= 4 and whole.endswith("*/")):
+        return whole  # a comment that is never closed: left in, so the JSON reader refuses the file, and it is not read as a shorter one
+    return " "
 
 
 def parse(text: str) -> object:
     """The data in a config file: plain JSON first, then JSON with comments and trailing commas. Raises ValueError for anything else."""
     try:
-        return json.loads(text)
+        return _loads(text)
     except ValueError:
         pass
-    text = _COMMENTS.sub(lambda m: m.group(1) or " ", text)
+    text = _COMMENTS.sub(_without_comment, text)
     text = _COMMAS.sub(lambda m: m.group(1) or "", text)
-    return json.loads(text)
+    return _loads(text)
 
 
 @dataclass(frozen=True)
@@ -39,7 +57,8 @@ class Aliases:
     paths: tuple[tuple[str, tuple[str, ...]], ...]  # (pattern, targets) in the file's order
 
     def _places(self, targets: tuple[str, ...], middle: str) -> list[str]:
-        return [posixpath.normpath(posixpath.join(self.base, t.replace("*", middle))) for t in targets]
+        # a target written with backslashes (a file made on Windows) means the same to the compiler as one with slashes
+        return [posixpath.normpath(posixpath.join(self.base, t.replace("\\", "/").replace("*", middle))) for t in targets]
 
     def candidates(self, spec: str) -> list[str]:
         """The places (without extension) that an import written as `spec` may point to. Like the compiler, only the best entry counts:

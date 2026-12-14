@@ -18,7 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from ..graph.build import build_graph
-from ..graph.files import discover
+from ..graph.files import discover_with_configs
 from ..graph.model import RepoGraph
 
 KEEP = 2  # graphs kept; the one unused for longest goes first
@@ -31,7 +31,9 @@ def _fingerprint(folder: Path, focus: str | None) -> object:
     """What the graph of this folder would be made from. A folder that cannot be listed gives a value that equals nothing, so it is read afresh
     (and the read says why it cannot be)."""
     try:
-        return tuple((rel, st.st_size, st.st_mtime_ns) for rel in discover(folder, focus) for st in ((folder / rel).stat(),))
+        # the config files count too: they say how `@/` is spelled, so a graph made before one was added or edited has other links
+        sources, configs = discover_with_configs(folder, focus)
+        return tuple((rel, st.st_size, st.st_mtime_ns) for rel in (*sources, *configs) for st in ((folder / rel).stat(),))
     except OSError:
         return object()
 

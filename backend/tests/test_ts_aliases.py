@@ -7,6 +7,7 @@ every `@/` import when the graph was read from the repository root. The alias is
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 
@@ -198,3 +199,56 @@ def test_a_config_over_a_megabyte_is_not_read(graph):
     g = web(graph, NEXT + " " * 1_100_000)
     assert not imports(g)
     assert [n for n in g.notes if "web/tsconfig.json" in n and "could not be read" in n]
+
+
+# ---- what the independent review found: a hostile file must not hang or crash the run ------------------
+# A config file is part of a repository that may come from anybody. Under the 1 MB cap, text made on purpose could make the comment
+# cleaner take minutes (every quote or every `/*` started a new search that ran to the end), or nest so deep that the JSON reader raised
+# RecursionError, which is not a ValueError and so was not caught as "a config that cannot be used".
+
+
+@pytest.mark.parametrize("text", [
+    '"' + '\\"' * 15_000,  # a quote and then escaped quotes, never closed
+    '{"a": "' + '\\"' * 15_000,
+    "/* " * 40_000,  # a comment that opens again and again and never closes
+])
+def test_hostile_text_is_refused_in_a_moment_and_not_after_minutes(text):
+    started = time.monotonic()
+    with pytest.raises(ValueError):
+        tsconfig.parse(text)
+    assert time.monotonic() - started < 3.0  # a fraction of a second now; the quadratic search needed 15 s or more for each of these
+
+
+@pytest.mark.parametrize("text", ['{"a": 1} /* never closed', '{"a": 1} /*/', '{"a": "never closed'])
+def test_a_comment_or_string_that_is_never_closed_is_an_error_and_not_a_shorter_config(text):
+    with pytest.raises(ValueError):
+        tsconfig.parse(text)
+
+
+@pytest.mark.parametrize("text", ["[" * 100_000, '{"a":' * 100_000])
+def test_text_nested_too_deeply_is_refused_with_a_value_error(text):
+    with pytest.raises(ValueError):
+        tsconfig.parse(text)
+
+
+def test_a_config_nested_too_deeply_is_named_in_the_notes_and_stops_nothing(graph):
+    g = web(graph, "[" * 100_000)
+    assert not imports(g)
+    assert [n for n in g.notes if "web/tsconfig.json" in n and "could not be read" in n]
+
+
+# ---- what the independent review found: the config decides, and a Windows-written target is read ------
+
+
+def test_an_entry_that_matches_but_finds_no_file_is_not_guessed_into_another_projects_file(graph):
+    g = graph({"src/lib/api.ts": API, PAGE_FILE: PAGE, "web/tsconfig.json": config({"@/*": ["./app/*"]})})
+    assert not imports(g)  # the config says `@/lib/api` is `web/app/lib/api`, and there is none: the root `src/lib/api.ts` is somebody else's
+
+
+def test_a_config_with_no_entry_for_this_spelling_still_gets_the_old_guess(graph):
+    g = graph({"tsconfig.json": config({"#/*": ["./x/*"]}), "src/lib/api.ts": API, "src/app/page.tsx": PAGE})
+    assert imports(g) == {("src/app/page.tsx", "src/lib/api.ts")}
+
+
+def test_a_target_written_with_backslashes_is_read_like_the_compiler_reads_it(graph):
+    assert linked(web(graph, config({"@/*": [".\\src\\*"]})))

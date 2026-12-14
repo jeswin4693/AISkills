@@ -1,0 +1,79 @@
+# The audit of documented limits (2026-12-14)
+
+The second end-to-end walk ([record](2026-12-14-second-walk.md)) ended with "next: a fresh audit of the documented limits, ranked".
+This is that audit. The owner asked for it on 2026-12-14 ("start the audit") and then asked for the record to be saved and for the first item to be built.
+
+## How it was done
+
+- Six read-only agents read the **limits sections** of the docs (and grepped the rest), one area each: Understand and Suggest; Build, safety and library;
+  engine, API, UI and environment; Task Conductor planning; Task Conductor run, check, apply and commit; the roadmap's own "Not built / Not verified" sentences.
+- Every agent used the same scale. **Reach**: daily, sometimes, rare, never-locally. **Harm**: silent-wrong (worst), blocked-with-message, cosmetic, none-yet.
+  **Still true?** (a later slice may have closed it; each agent had to check). **Size**: S (hours), M (about a day), L (days). **Honesty**: does a doc or the UI claim more than the product does?
+- **Scope** was the owner's: local use only. Limits that matter only on a host, for other people or on a phone were counted, not ranked. Deliberate safety refusals
+  ("generated code never runs on the host", "a guess never counts as proof") were counted as by design. The dropped MCP builder and Ollama are never gaps.
+- About 950 statements were read in total, with many repeats across docs. About 170 are real gaps before the repeats are removed. The roadmap alone had 260 statements:
+  105 real gaps still true, 71 by design, 39 out of scope, 45 **stale** (said "not built", built later).
+- The agents' full catalogues (one line per limit) were written to a scratchpad folder, which is not kept. This record keeps the ranking and the next tier.
+
+## What was checked by hand (not only reported by an agent)
+
+- `checks.py:119` refuses vitest 5 and later, and `frontend/package.json` pins vitest `5.1.1`: **true**.
+- `conductor/rules.py:22` has `MAX_TEXT = 500`, the cut of a rule's text: **true** (the agent measured 4 of this repo's 28 rules longer than that).
+- `graph/files.py` and `graph/history.py` start `git` themselves. They use the graph's own cleaned environment (`graph/gitenv.py`) but only one `-c` override, not the five
+  that CLAUDE.md lists for `conductor/gitrun.py`: **true**; whether that can be abused was **not tested**.
+- `docs/database.md:59` says "Two migrations exist now"; there are **18**: **true**.
+- A built skill records `provider.name` and `provider.model` of the default profile (`build/pipeline.py:77`, `ai/service.py:116`): **true**; that the model that really answered after a
+  fallback is not recorded elsewhere was **not checked to the end**.
+
+Everything else rests on the agents' reading of code. Nothing was run live. Reach and size are the agents' estimates. Only item 3's rule cut was measured by an agent.
+
+## The ranked list (the order is my judgement)
+
+Order: silent wrong answers first, then how often the owner meets it, then how many agents found the same thing, then how small the fix is.
+
+| # | Gap | Why it ranks here | Size |
+|---|---|---|---|
+| 1 | **TypeScript `@/` imports are not resolved when the graph root is above the web app** | The graph is silently wrong on this repo's own web app: 237 imports and 1,095 call edges, against 575 and 1,994 when the folder is read directly (measured by an agent). `resolve.py` tried only `src/` or the top of the folder read and never read `tsconfig.json`. | S for `@/`, M for the rest |
+| 2 | **Hooks, approval and the suite were never tried in a real Claude Code session** | 5 of 6 agents list it. The owner works in the VS Code extension. No hook guard was probed against Monitor, Grep, Glob or MultiEdit. A guard that never fires fails silently. | S to M (a manual run) |
+| 3 | **Silent cuts and wrong labels** | Rule text cut at 500 characters; a built skill records the default model, not the one that answered after a fallback; files over 1 MB and git history beyond the newest 1,500 commits skipped with no note. | S each |
+| 4 | **The quality checks can pass a bad skill** | No rule asks for a check of what a good reply contains, so a do-nothing reply passes; the worked example in SKILL.md is never run against its own test; a scan defaults to one run and one real miss showed only on a repeat. | S each |
+| 5 | **The plan and the runner say more than they do** | The plan lists 9 "stops and asks" triggers, 5 have code. The in-app runner ignores the plan's phases and their approvals. "Enforcement comes with the hooks step" is stale. | S to relabel, L to build |
+| 6 | **"Check the change" cannot check this repo itself** | vitest 5 refused (the frontend pins 5.1.1); a report over about 800 tests is cut (the frontend has 1,016); a 120 s test cap (the backend suite takes 6 to 17 minutes); `src` layouts and `dev-requirements.txt` are not read. | S, S, M |
+| 7 | **W3 and W2** (unstable guess of the kind; questions the code already answered) | Each was found by 3 agents. | M each, a design change |
+| 8 | **The graph starts git itself** | See the hand check above. Either route it through `gitrun.py` or write the exception into the rule. A decision for the owner. | S |
+| 9 | **No single "run every gate" command or CI** | The browser suite stayed red for several slices (W4, W5). | S |
+| 10 | **Stale docs** | About 20 roadmap rows, `database.md` (2 migrations vs 18, 5 of 12 tables), `ui.md`, `api.md:152,155`, `README.md` (Node 22 vs 24; an MCP builder that was dropped), `trace-page.md:121` (unfilled `{N['be_win']}`), `github-link.md:101`, `how-it-works.md:128`, `differentiators.md:99`, `check-loop.md`, `agent-builder.md:61` (says no live agent run; a live-built agent exists), `suggest.md:22` (provider claims). The product also prints a false note about rules files in GitHub-link plans (`builder/plans.py:23`). | S, rides along with any slice |
+
+## The next tier (not ranked)
+
+- File names with `[ ]` (this repo has `frontend/src/app/library/[name]`) can never be allowed in a plan (`suite.py:96`).
+- The Dashboard does not show Task Conductor items (plans waiting for approval, runs waiting for Apply).
+- The runner has no delete, rename or move action; at most 30 steps against up to 20 files per run; a stopped run cannot be continued.
+- A running build, suggestion run, Lab run or scan cannot be cancelled (task runs and checks can).
+- The Builder cannot edit a requirement, so a wrong reading means starting over.
+- `graph impact`, `path`, `duplicates` and `symbols` exist only on the command line.
+- The Groq backup model fails on the canary prompt, so a scan stops when Gemini is overloaded.
+- Receivers of unknown type are not resolved (on `backend/`, 1,872 guesses and 1,209 ambiguous against 25,814 resolved call sites).
+- A guide from "How it works" is not saved; the agent builder, the scripts checkbox and the behaviour scan page were never run with a real model or sandbox in a browser.
+- The model asked check inside a run cannot be stopped.
+- A copy is refused over 5,000 files or 50 MB.
+- Compile checks use Python 3.13 and Node 22 only (a project on newer syntax gets a false red).
+
+## Bigger bets (the owner decides)
+
+- The Testing Lab, `eval` and scripts cannot run a skill that uses tools, which is most skills about code (3 agents).
+- The tier benchmark (A4): which model for which kind of work is still a guess.
+- The risk diff and the static checks were never measured on real third-party skills.
+- AL (Business Central) is only a `basic` language: no calls, no impact.
+
+## Not ranked on purpose
+
+- Deployment, a real Google sign-in, other people, a phone (out of scope since 2026-12-08).
+- The real `.env` sits in the OneDrive-synced folder. Keeping keys in `.env` is a settled decision; this is only a fact about where the folder lives.
+
+## Status
+
+| # | Status |
+|---|---|
+| 1 | **Built: slice BW** (commit `3a663b7`, [graph.md](../../graph.md), "TypeScript path aliases"). The audit's "before" numbers were reproduced first (237 import edges and 1,095 resolved call edges from `src/` with the repository root as the root and `frontend/src` as the focus). After: 575 and 1,774, the same as reading `frontend/` directly. 25 new tests, 15 deliberate breaks of the code all caught; the whole backend suite 9,078 passed, 42 skipped, 0 failed. Not read, and said so: `extends`, `tsconfig.app.json` and `references`, bundler-only aliases. An independent review was running when this was pushed; its result is added here when it returns. |
+| 3 | **Next: slice BX**, designed after reading the code: `conductor/rules.py:47` cuts a rule to 500 characters with no marker and drops rules over 200 with no note; `build/pipeline.py:77` and `build/agent.py:138` record the model that was asked first (`ai/service.py:116`), not the one that answered, although `_record` knows it; `graph/files.py` skips files over 1 MB, `graph/history.py` stops at the newest 1,500 commits and 4,000 pairs, all without a note. Also found, not fixed in BX: the answer cache stores an answer under the key of the model asked first, even when a backup model wrote it. |

@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 
 from .gitenv import git_env
 from .languages import language_of_path
+from .tsconfig import CONFIG_NAMES
 
 SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "env", "__pycache__", "dist", "build", "out", ".next",
@@ -98,13 +99,22 @@ def _walk_files(root: Path) -> list[str]:
 
 def discover(root: Path, focus: str | None = None) -> list[str]:
     """Relative POSIX paths of the parseable source files under `root`, sorted."""
+    return discover_with_configs(root, focus)[0]
+
+
+def discover_with_configs(root: Path, focus: str | None = None) -> tuple[list[str], list[str]]:
+    """The source files (as `discover`) and, from the same pass, the `tsconfig.json` and `jsconfig.json` files of the whole repository.
+    The configs are never narrowed by `focus`: the one that tells how `@/` is spelled sits above the folder a person focuses on."""
     candidates = _git_files(root)
     if candidates is None:
         candidates = _walk_files(root)
     focus_prefix = (focus or "").strip().replace("\\", "/").strip("/")
     kept: list[str] = []
+    configs: list[str] = []
     for rel in candidates:
         rel = rel.replace("\\", "/")
+        if PurePosixPath(rel).name in CONFIG_NAMES and not _skipped(root, PurePosixPath(rel).parts[:-1]):
+            configs.append(rel)
         if language_of(rel) is None:
             continue
         if _skipped(root, PurePosixPath(rel).parts[:-1]):
@@ -118,4 +128,4 @@ def discover(root: Path, focus: str | None = None) -> list[str]:
         except OSError:
             continue
         kept.append(rel)
-    return sorted(set(kept))
+    return sorted(set(kept)), sorted(set(configs))

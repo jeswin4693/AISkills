@@ -142,7 +142,8 @@ AISkills/
 Works on repositories in many languages: full support for Python and TypeScript / JavaScript, standard support
 for Java, Go, Rust, C, C++, C#, Ruby, PHP and Kotlin, and basic support (definitions and duplicate detection)
 for 30+ more. See [docs/languages.md](docs/languages.md) or run `python -m skillforge languages`. Needs no AI
-and no key.
+and no key. A TypeScript or JavaScript import written with a path alias (`@/lib/api`) is followed through the nearest
+`tsconfig.json` or `jsconfig.json` (slice BW; what is read and what is not: [docs/graph.md](docs/graph.md)).
 
 ```powershell
 cd backend

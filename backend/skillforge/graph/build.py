@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections import Counter
 from pathlib import Path
 
-from . import extract_generic, extract_python, extract_ts, history, languages, store
-from .files import discover, is_test_path, language_of
+from . import extract_generic, extract_python, extract_ts, history, languages, store, tsconfig
+from .files import discover_with_configs, is_test_path, language_of
 from .model import Edge, FileRecord, RepoGraph
 from .resolve import Resolver
 
@@ -50,7 +51,8 @@ def build_graph(
 
     records: dict[str, FileRecord] = {}
     reused = parsed = 0
-    for rel in discover(root, focus):
+    sources, configs = discover_with_configs(root, focus)
+    for rel in sources:
         st = (root / rel).stat()
         old = previous.get(rel)
         if old is not None and old.size == st.st_size and old.mtime_ns == st.st_mtime_ns:
@@ -63,7 +65,17 @@ def build_graph(
         store.save_records(cache_file, {p: r for p, r in records.items() if not _grammar_missing(r)})
 
     graph = RepoGraph(root=str(root), files=records)
-    resolver = Resolver(records)
+    aliases: dict[str, tsconfig.Aliases] = {}
+    unusable: list[str] = []
+    for rel in configs:  # read again on every build: only the parsed files are cached, so a changed config is never stale
+        try:
+            found = tsconfig.load(root, rel)
+        except ValueError:
+            unusable.append(rel)
+            continue
+        if found is not None:
+            aliases[posixpath.dirname(rel)] = found
+    resolver = Resolver(records, aliases)
     graph.symbols = resolver.symbols
 
     for path in records:  # fills resolver.deps and resolver.gaps
@@ -104,4 +116,8 @@ def build_graph(
         graph.notes.append(f"{count} {lang} file(s) were counted but not parsed: {why}.")
     if broken:
         graph.notes.append(f"{len(broken)} file(s) had parse problems (partial or no symbols): {', '.join(broken[:5])}")
+    if unusable:
+        graph.notes.append(
+            f"{len(unusable)} tsconfig or jsconfig file(s) could not be read, so the path aliases in them were not used: {', '.join(unusable[:5])}"
+        )
     return graph

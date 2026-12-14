@@ -48,8 +48,9 @@ When a name matches several things, no link is made and the call is counted as a
 - Kotlin's grammar has no named fields, so its extraction reads children by position and is the most fragile of
   the standard languages.
 - Objective-C (`.m`) is not mapped because the extension is ambiguous (MATLAB).
-- `tsconfig`/module-path aliases, Maven/Gradle module layouts and Go `replace` directives are not read; imports
-  that cannot be tied to a file are treated as external, not guessed.
+- Maven/Gradle module layouts and Go `replace` directives are not read; imports that cannot be tied to a file are
+  treated as external, not guessed. TypeScript and JavaScript path aliases are read from `tsconfig.json` and
+  `jsconfig.json` (what is read and what is not: [graph.md](graph.md), "TypeScript path aliases").
 
 ## Validators and the sandbox
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from . import languages
 from .model import CallSite, FileRecord, Symbol
+from .tsconfig import Aliases
 
 IMPLICIT_THIS = frozenset({"java", "kotlin", "csharp", "cpp", "ruby"})  # a bare call inside a method may call a sibling
 IMPORT_EXTS = {"ruby": (".rb",), "php": (".php",), "c": ("",), "cpp": ("",), "java": (".java",), "kotlin": (".kt", ".kts"), "csharp": (".cs",)}
@@ -48,8 +49,9 @@ class _Entry:
 
 
 class Resolver:
-    def __init__(self, files: dict[str, FileRecord]) -> None:
+    def __init__(self, files: dict[str, FileRecord], aliases: dict[str, Aliases] | None = None) -> None:
         self.files = files
+        self.aliases = aliases or {}  # folder of a tsconfig.json or jsconfig.json -> the path aliases it sets
         self.paths = set(files)
         self.symbols: dict[str, Symbol] = {}
         self.top: dict[str, dict[str, Symbol]] = {}
@@ -159,10 +161,25 @@ class Resolver:
                 return cand
         return None
 
+    def _aliases_for(self, importer: str) -> Aliases | None:
+        """The aliases of the config nearest to the importer, looking from its own folder up to the repository root."""
+        folder = posixpath.dirname(importer)
+        while True:
+            found = self.aliases.get(folder)
+            if found is not None or not folder:
+                return found
+            folder = posixpath.dirname(folder)
+
     def _ts_module(self, importer: str, spec: str) -> str | None:
         if spec.startswith("."):
             base = posixpath.normpath(posixpath.join(posixpath.dirname(importer), spec))
             return None if base.startswith("..") else self._ts_file(base)
+        aliases = self._aliases_for(importer)
+        if aliases is not None:
+            for base in aliases.candidates(spec):
+                found = self._ts_file(base)
+                if found:
+                    return found
         if spec.startswith(("@/", "~/")):
             for root in ("src/", ""):
                 found = self._ts_file(root + spec[2:])

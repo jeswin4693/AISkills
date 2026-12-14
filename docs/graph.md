@@ -11,7 +11,7 @@ does not have: function-level call edges from real parsers.
 | Thing | Source |
 |---|---|
 | Files, functions, methods, classes | Python: the standard `ast` module. Everything else: tree-sitter, in 45 languages at three honest levels (full, standard, basic). See [languages.md](languages.md). |
-| Imports, resolved to repository files | per-language rules (Python relative and absolute, TS relative, `index`, `.js` to `.ts`, `@/`, re-exports, `export *`) |
+| Imports, resolved to repository files | per-language rules (Python relative and absolute, TS relative, `index`, `.js` to `.ts`, path aliases such as `@/` read from the nearest `tsconfig.json` or `jsconfig.json` (see "TypeScript path aliases" below), re-exports, `export *`) |
 | Calls, resolved to the function they reach | scope, imports, `self` / `this`, `super`, inheritance, namespaces |
 | Git history | churn per file, files that change together (co-change) |
 | Body structure hash per function | used to find duplicates (names and literal values are ignored) |
@@ -49,6 +49,35 @@ python -m skillforge graph dead       <repo>
 
 A function can be named `name`, `Class.method` or `file::name`. An ambiguous name lists the candidates.
 
+## TypeScript path aliases
+
+`import { x } from "@/lib/api"` is neither a package nor a relative path. The project's own `tsconfig.json` (or `jsconfig.json`) says where
+`@/` points, for example `"paths": {"@/*": ["./src/*"]}`. The graph reads it, so these imports become real edges (slice BW, `graph/tsconfig.py`).
+
+- Every `tsconfig.json` and `jsconfig.json` of the repository is found in the same pass that finds the source files. They are **not** narrowed by
+  `--focus`: the config that says how `@/` is spelled sits above the folder you focus on. A config inside a skipped folder (`node_modules`, `.next`, `dist`) is not used.
+- A file uses the config nearest to it, looking from its own folder up to the repository root. In one folder, `tsconfig.json` wins over `jsconfig.json`.
+- Only `compilerOptions.paths` and `compilerOptions.baseUrl` are read. Targets are written against `baseUrl` when there is one, otherwise against the folder of the config.
+- The compiler's own rule is followed: an entry without a star that is the spelling itself wins. Otherwise the matching entry with the longest start before the star is
+  the only one used, and its targets are tried in order.
+- Comments and trailing commas are accepted (a tsconfig may hold them) and a byte order mark is skipped. A config is only read as data: nothing in it is run.
+- A link is `resolved` only when the target is a file the graph holds. When the config does not settle an import, the old guess is still tried: `src/` or the top of the
+  folder that was read. A project with no config gets only that guess, as before (`~/` too).
+- Configs are read again on every build. Only parsed files are cached, so a changed config is never stale.
+- A config that cannot be used (over 1 MB, not JSON, not an object) adds no aliases, and a line in the graph's notes names it.
+
+**Not read:**
+
+- `extends` is not followed. A config without `paths` uses the nearest config above it that sets `paths` (the usual case, a nested config that extends its parent);
+  a nested config that deliberately sets none would be read wrongly.
+- Only files named exactly `tsconfig.json` and `jsconfig.json`. `tsconfig.app.json`, and a root config that only lists `references` (the Vite layout), are not read, so
+  such a project keeps the old guess.
+- Aliases written only for a bundler (`vite.config`, webpack, Babel) are not read. `rootDirs`, `moduleSuffixes` and package `exports` are not read either.
+
+**Measured (2026-12-14, on this repository's own web app):** read from the repository root with `--focus frontend/src`, the import edges went from 237 to 575, the same as
+reading `frontend/` directly, and the resolved call edges made by the files under `src/` from 1,095 to 1,774, also the same as reading `frontend/` directly (the other 220 in
+that read come from the e2e scripts outside `src/`, which a focus leaves out).
+
 ## Known limits (stated, not hidden)
 
 - Static analysis cannot see dynamic calls, reflection, or code generated at run time.
@@ -65,5 +94,5 @@ A function can be named `name`, `Class.method` or `file::name`. An ambiguous nam
   found by trying the plan on this repository. Build output in any other layout that happens to look like source is still
   skipped, and a project that keeps real source in a folder with another name on the list (say a Go package called
   `vendor`) is not read there.
-- tsconfig path aliases other than `@/` and `~/`, and monorepo workspace packages, are not resolved.
+- Monorepo workspace packages are not resolved. What is left of the TypeScript path aliases is listed under "TypeScript path aliases" below.
 - Co-change needs git, and ignores commits that touch more than 40 files.

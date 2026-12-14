@@ -131,7 +131,7 @@ def build_graph(
         many = len(big) != 1
         graph.notes.append(
             f"{len(big)} source file{'s are' if many else ' is'} over {discovery.MAX_BYTES:,} bytes and {'were' if many else 'was'} not read, "
-            f"so {'their' if many else 'its'} functions and imports {'are' if many else 'is'} missing from the graph: {shown}"
+            f"so {'their' if many else 'its'} functions and imports are missing from the graph: {shown}"
         )
     graph.notes.extend(history_notes)
     return graph

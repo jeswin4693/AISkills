@@ -42,6 +42,8 @@ def collect_with_notes(root: Path, indexed: set[str]) -> tuple[int | None, dict[
         return None, {}, [], []
 
     notes: list[str] = []
+    if (root / ".git" / "shallow").is_file():  # git's own mark of a clone made with --depth: it holds only the newest commits, whatever MAX_COMMITS is
+        notes.append("This repository is a shallow clone, so git history stops where the clone does: churn and co-change cover only the commits it holds.")
     blocks = out.stdout.decode("utf-8", errors="replace").split("\0")  # git prints one NUL per commit (also for one that changed no file), newest first
     if out.stdout.count(b"\0") > MAX_COMMITS:
         blocks = blocks[:-1]  # the oldest block is the extra commit: it only proved there is more, and is not counted

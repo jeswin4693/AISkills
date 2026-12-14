@@ -16,13 +16,26 @@ def answering_model(provider) -> tuple[str, str]:
     return _pair(getattr(provider, "last_answered_by", None)) or (provider.name, provider.model)
 
 
+def _every_answerer(provider) -> list[tuple[str, str]]:
+    """Every model that answered through `provider`, in the order of its first answer: empty for a provider that does not say."""
+    found = getattr(provider, "answered_by", ())
+    return [p for p in map(_pair, found) if p] if isinstance(found, (tuple, list)) else []
+
+
 def answering_label(provider) -> str:
     """`provider/model` of the model that answered. When several answered, the first and then `(also: ...)`."""
-    found = getattr(provider, "answered_by", ())
-    pairs = [p for p in map(_pair, found) if p] if isinstance(found, (tuple, list)) else []
+    pairs = _every_answerer(provider)
     if not pairs:
         return f"{provider.name}/{provider.model}"
     label = "/".join(pairs[0])
     if len(pairs) > 1:
         label += " (also: " + ", ".join("/".join(p) for p in pairs[1:]) + ")"
     return label
+
+
+def answering_note(provider) -> str | None:
+    """A sentence for a result's notes when MORE THAN ONE model answered during the run (a run that makes several calls, one of which a backup answered), else None.
+    The result names one model, the one that answered last; this says the others, so the result is not taken for the work of one model alone."""
+    if len(_every_answerer(provider)) < 2:
+        return None
+    return f"More than one model answered this run: {answering_label(provider)}. The model named in the result is the one that answered last."

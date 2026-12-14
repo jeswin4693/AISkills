@@ -41,6 +41,33 @@ def test_a_file_exactly_at_the_cap_is_read_and_one_byte_over_is_not(graph, monke
     assert notes_with(g, "over.py") and not notes_with(g, "at.py")
 
 
+def test_the_note_for_exactly_one_file_is_worded_for_one(graph, monkeypatch):
+    monkeypatch.setattr(graph_files, "MAX_BYTES", 10)
+    g = graph({"ok.py": TINY, "big.py": "#" * 11})
+    assert "1 source file is over 10 bytes and was not read, so its functions and imports are missing from the graph: big.py" in g.notes
+
+
+def test_the_note_for_several_files_is_worded_for_several(graph, monkeypatch):
+    monkeypatch.setattr(graph_files, "MAX_BYTES", 10)
+    g = graph({f"f{i}.py": "#" * 11 for i in range(7)})
+    assert ("7 source files are over 10 bytes and were not read, so their functions and imports are missing from the graph: "
+            "f0.py, f1.py, f2.py, f3.py, f4.py and 2 more") in g.notes
+
+
+@needs_git
+def test_in_a_git_repository_only_a_big_file_that_would_have_been_read_is_named(tmp_path, monkeypatch):
+    # the list comes from `git ls-files`, which holds a tracked node_modules file, so the skipped-folder rule must be applied to it too; an ignored file is not listed at all
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setattr(graph_files, "MAX_BYTES", 10)
+    root = write_files(tmp_path / "g", {
+        "ok.py": TINY, "src/big.py": "#" * 11, "node_modules/lib/big.py": "#" * 11, "ignored.py": "#" * 11, ".gitignore": "ignored.py\n",
+    })
+    git(root, "init", "-q")
+    commit_all(root, "first")
+    g = build_graph(root, use_cache=False, with_history=False)
+    assert "1 source file is over 10 bytes and was not read, so its functions and imports are missing from the graph: src/big.py" in g.notes
+
+
 def test_at_most_five_files_are_named_and_the_rest_are_counted(graph, monkeypatch):
     monkeypatch.setattr(graph_files, "MAX_BYTES", 10)
     g = graph({f"f{i}.py": "#" * 11 for i in range(7)})
@@ -127,6 +154,25 @@ def test_the_history_reader_gives_the_same_three_values_as_before_and_the_notes_
     commits, churn, co, notes = history.collect_with_notes(root, {"a.py", "b.py"})
     assert (commits, churn, co, notes) == (3, {"a.py": 3, "b.py": 3}, [("a.py", "b.py", 3, 1.0)], [])
     assert history.collect(root, {"a.py", "b.py"}) == (commits, churn, co)
+
+
+# ---- history: a shallow clone is cut short by the clone, not by us -------------------------------------
+
+
+@needs_git
+def test_a_shallow_clone_says_its_history_is_cut_short(tmp_path, monkeypatch):
+    # the review of slice BX: `git clone --depth 2` of 4 commits gave commits=2 and no note, so "no hidden coupling" could mean "no history here"
+    source = history_repo(tmp_path, monkeypatch, 4)
+    git(tmp_path, "clone", "-q", "--depth", "2", source.as_uri(), "clone")
+    g = build_graph(tmp_path / "clone", use_cache=False)
+    assert g.commits == 2
+    assert notes_with(g, "shallow clone", "history stops where the clone does")
+
+
+@needs_git
+def test_a_whole_repository_has_no_shallow_note(tmp_path, monkeypatch):
+    g = build_graph(history_repo(tmp_path, monkeypatch, 4), use_cache=False)
+    assert g.commits == 4 and not notes_with(g, "shallow")
 
 
 # ---- history: only the strongest pairs ---------------------------------------------------------------

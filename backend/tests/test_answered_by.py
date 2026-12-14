@@ -17,15 +17,17 @@ from test_guide import draft as guide_draft
 from test_quality import SPEC as SKILL_SPEC
 from test_skill_build import NOW, draft
 from test_suggest import REPO as SUGGEST_REPO
-from test_suggest import good_answer
+from test_suggest import good_answer, ideas_answer
 
+from skillforge.ai.answered import answering_label, answering_model, answering_note
+from skillforge.ai.profiles import Profile
 from skillforge.ai.tasks import Task
 from skillforge.build.agent import assemble_agent
 from skillforge.build.pipeline import _assemble
 from skillforge.build.render import render_files
 from skillforge.conductor import make_plan
 from skillforge.guide.pipeline import build_guide
-from skillforge.providers import MockProvider, ProviderError
+from skillforge.providers import CallOptions, MockProvider, ProviderError
 from skillforge.suggest.pipeline import suggest
 
 
@@ -87,6 +89,38 @@ def test_a_call_that_fails_names_nobody(kind):
     assert svc.answered_by == () and svc.last_answered_by is None
 
 
+def test_an_answer_from_the_escalated_service_is_seen_by_the_service_it_came_from():
+    # the escalated service shares the counters of the one it came from, so the model that wrote the final draft is the one named
+    big = Fake([gen()], "big", "bigger")
+    svc = service(Fake([gen()], "gemini", "m1"), escalation=Profile("escalation", big, CallOptions()))
+    ask(svc)
+    up = svc.escalated()
+    assert up is not None
+    up.generate(Task.DESIGN, Answer, "q")
+    assert svc.answered_by == (("gemini", "m1"), ("big", "bigger")) and svc.last_answered_by == ("big", "bigger")
+
+
+class Says:
+    """A provider with a name and a model that says something about who answered."""
+
+    name, model = "mock", "mock-1"
+
+    def __init__(self, last=None, every=None):
+        self.last_answered_by, self.answered_by = last, every
+
+
+@pytest.mark.parametrize("said", [("groq",), ("groq", 5), ["groq", "g1"], "groq/g1", ("groq", "g1", "x"), object()])
+def test_a_provider_that_says_something_odd_about_who_answered_is_named_as_before(said):
+    assert answering_model(Says(last=said)) == ("mock", "mock-1")
+    assert answering_label(Says(every=said)) == "mock/mock-1"
+    assert answering_note(Says(every=said)) is None
+
+
+def test_a_provider_that_says_who_answered_is_believed():
+    assert answering_model(Says(last=("groq", "g1"))) == ("groq", "g1")
+    assert answering_label(Says(every=(("groq", "g1"),))) == "groq/g1"
+
+
 def test_an_answer_taken_from_the_cache_names_nobody():
     cache = DictCache()
     ask(service(Fake([gen()]), cache=cache))
@@ -137,6 +171,26 @@ def test_a_guide_drawn_after_a_fallback_names_the_backup_that_drew_it():
     svc = service(Fake([boom("rate_limit")], "gemini", "m1"), fallbacks=[Fake([gen(guide_draft())], "groq", "g1")])
     got = build_guide(GUIDE_GRAPH, guide_docs(), svc, "shop")
     assert got["status"] == "ok" and (got["provider"], got["model"]) == ("groq", "g1")
+
+
+def test_suggestions_written_by_two_models_say_so_in_a_note(graph):
+    # the review of slice BX: the review pass was written by the backup and the ideas pass by the first model, but only the last was named
+    first = Fake([boom("rate_limit"), gen(ideas_answer())], "gemini", "m1")
+    svc = service(first, fallbacks=[Fake([gen(good_answer())], "groq", "g1")])
+    report = suggest(graph(SUGGEST_REPO), svc)
+    assert (report.provider, report.model) == ("gemini", "m1")  # the one that answered last
+    assert "More than one model answered this run: groq/g1 (also: gemini/m1). The model named in the result is the one that answered last." in report.notes
+
+
+def test_suggestions_written_by_one_model_have_no_such_note(graph):
+    svc = service(Fake([gen(good_answer()), gen(ideas_answer())], "gemini", "m1"))
+    report = suggest(graph(SUGGEST_REPO), svc)
+    assert not [n for n in report.notes if "answered" in n]
+
+
+def test_suggestions_from_a_provider_that_does_not_say_who_answered_have_no_such_note(graph):
+    report = suggest(graph(SUGGEST_REPO), MockProvider([good_answer(), ideas_answer()]))
+    assert not [n for n in report.notes if "answered" in n]
 
 
 def test_suggestions_made_after_a_fallback_name_the_backup_that_made_them(graph):

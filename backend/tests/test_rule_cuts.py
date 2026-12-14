@@ -6,6 +6,8 @@ one of them 1,044 characters), and rules after the 200th were dropped without a 
 
 from __future__ import annotations
 
+import pytest
+
 from skillforge.conductor import make_plan, rules
 
 CODE = {"a.py": "def f():\n    return 1\n"}
@@ -50,6 +52,36 @@ def test_the_rule_in_the_plan_carries_the_mark_too(repo):
 def test_a_plan_whose_rules_all_fit_has_no_note_about_cuts(repo):
     plan = plan_for(repo, "# Rules\n\n- Short rule.\n- Another short one.\n")
     assert not [n for n in plan.notes if "rule" in n and "cut" in n]
+
+
+def test_the_note_for_exactly_one_cut_rule_is_worded_for_one(repo):
+    plan = plan_for(repo, "# Rules\n\n- Short rule.\n- " + "long " * 200 + "\n")
+    assert "1 rule in your rule files is longer than 500 characters and is shown cut: R2 (CLAUDE.md line 4). Read it in full at its file and line." in plan.notes
+
+
+def test_exactly_as_many_cut_rules_as_may_be_named_are_all_named_and_nothing_is_said_to_be_more(repo):
+    _, _, notes = rules.load_rules_with_notes(repo({"CLAUDE.md": "".join(f"- {'long ' * 200}\n" for _ in range(rules.MAX_LISTED))}))
+    [note] = notes
+    assert note.startswith(f"{rules.MAX_LISTED} rules") and f"R{rules.MAX_LISTED} (CLAUDE.md line {rules.MAX_LISTED})" in note and "more" not in note
+
+
+def test_a_short_rule_that_ends_with_the_mark_text_is_not_reported_as_cut(repo):
+    # the review of slice BX: the cut was found by reading the text, so a rule that merely ENDS with the mark was counted as cut
+    found, _, notes = rules.load_rules_with_notes(repo({"CLAUDE.md": f"- Short rule{rules.CUT_MARK}\n- Another.\n"}))
+    assert len(found) == 2 and notes == []
+
+
+@pytest.mark.parametrize("separator", [" ", "\u0085", "\x0c"])
+def test_the_line_of_a_rule_counts_only_the_line_breaks_an_editor_counts(repo, separator):
+    # str.splitlines also splits on these, which no editor shows as a new line, so the note pointed one line too far down
+    text = f"- one{separator}two\n- " + "long " * 200 + "\n"
+    found, _, notes = rules.load_rules_with_notes(repo({"CLAUDE.md": text}))
+    assert found[1].line == 2 and "R2 (CLAUDE.md line 2)" in notes[0]
+
+
+def test_carriage_returns_and_windows_line_breaks_still_count_as_one_line_each():
+    found = rules.parse_rules("- first\r\n- second\r- third\n", "CLAUDE.md")
+    assert [(r.text, r.line) for r in found] == [("first", 1), ("second", 2), ("third", 3)]
 
 
 def test_a_note_for_several_cut_rules_counts_them_and_lists_the_first_ones(repo):

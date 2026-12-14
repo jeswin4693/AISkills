@@ -82,10 +82,13 @@ pluggable providers (your environment already has a rules server that returns ci
 - The plan says, up front: "7 rules apply: 4 enforced by code, 3 need your review."
 
 **Two limits on reading the rule files, both said in the plan's notes (slice BX).** A rule's text is cut at 500 characters, and at most 200 rules are read.
-Before this a longer rule was cut with no sign, so a person (and the model that picks rules by id) saw half a rule as if it were the whole one. Now a cut rule
-ends with ` [cut here: the rule is longer in its file]` wherever its text is shown, and a note names the rules that were cut (up to six, then a count) with their
-file and line, so the full text can be read there. Rules beyond the 200th are counted in a note too ("only the first 200 were read, so N were left out"). Measured
-on this repository's own `CLAUDE.md`: 28 rules, 4 of them longer than 500 characters.
+Before this a longer rule was cut with no sign, so a person (and the model that picks rules by id) saw half a rule as if it were the whole one. Now the stored text of a
+cut rule ends with ` [cut here: the rule is longer in its file]`: the model that picks rules sees it, and so do the web table and the suite's rules file. The plan's own markdown
+table (`skillforge plan`, the saved `plan.md`) shortens every rule to 220 characters with "…" anyway, so there the mark is not visible, and the note is what tells you. The note
+names the rules that were cut (up to six, then a count) with their file and line, so the full text can be read there. Rules beyond the 200th are counted in a note too ("only
+the first 200 were read, so N were left out"). Which rules were cut is recorded while the file is read, so a short rule that merely ends with the mark's words is not reported as cut.
+Lines are counted the way an editor counts them (`\n`, `\r\n` and `\r`), so the line in a note is the line you will find. Measured on this repository's own `CLAUDE.md`: 28 rules,
+4 of them longer than 500 characters.
 
 **What "never violate" can honestly mean:** a guarantee for mechanical rules, inside the tools we control. Not for
 judgment rules, and not for anything a model does outside those tools.

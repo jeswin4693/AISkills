@@ -21,9 +21,12 @@ RULE_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
 MAX_RULES = 200
 MAX_TEXT = 500
 MAX_LISTED = 6  # cut rules named one by one in a note; the rest are counted
-CUT_MARK = " [cut here: the rule is longer in its file]"  # the end of a long rule is not shown, and every place that shows the text shows this too
+# The end of a long rule is not kept, and the stored text says so. Wherever the stored text is shown whole (the web table, the suite's rules file) the mark is seen; the
+# plan's own markdown table shortens every rule to 220 characters anyway, and the plan's notes name each cut rule with its file and line.
+CUT_MARK = " [cut here: the rule is longer in its file]"
 MAX_APPLICABLE = 15
 NOT_ENFORCED = "not enforced yet: a person must review it"
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
 _ITEM = re.compile(r"^(\s{0,3})([-*+]|\d+[.)])\s+(.*)$")
 _HEADING = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$")
 
@@ -38,11 +41,12 @@ Rules:
 
 def parse_rules(text: str, source: str) -> list[Rule]:
     """Every top-level list item is a rule. Nested lines belong to it. Code blocks and prose are not rules. At most MAX_RULES are returned."""
-    return _parse_all(text, source)[:MAX_RULES]
+    return [rule for rule, _ in _parse_all(text, source)][:MAX_RULES]
 
 
-def _parse_all(text: str, source: str) -> list[Rule]:
-    rules: list[Rule] = []
+def _parse_all(text: str, source: str) -> list[tuple[Rule, bool]]:
+    """Every rule, each with whether its text was cut. The flag is kept beside the rule and not read back from the text: a short rule that happens to end with the mark is not cut."""
+    rules: list[tuple[Rule, bool]] = []
     heading = ""
     current: dict | None = None
     in_fence = False
@@ -51,12 +55,14 @@ def _parse_all(text: str, source: str) -> list[Rule]:
         nonlocal current
         if current and current["text"].strip():
             one_line = " ".join(current["text"].split())
-            if len(one_line) > MAX_TEXT:
+            cut = len(one_line) > MAX_TEXT
+            if cut:
                 one_line = one_line[:MAX_TEXT].rstrip() + CUT_MARK
-            rules.append(Rule(id="", source=source, line=current["line"], heading=current["heading"], text=one_line))
+            rules.append((Rule(id="", source=source, line=current["line"], heading=current["heading"], text=one_line), cut))
         current = None
 
-    for number, raw in enumerate(text.splitlines(), start=1):
+    # only the line breaks an editor counts: str.splitlines also splits on U+2028, U+0085 and a form feed, which would put the line a rule is on, and so the note, too far down
+    for number, raw in enumerate(_LINE_BREAK.split(text), start=1):
         if raw.lstrip().startswith("```"):
             in_fence = not in_fence
             if not in_fence:
@@ -89,6 +95,7 @@ def load_rules(root: Path) -> tuple[list[Rule], list[str]]:
 def load_rules_with_notes(root: Path) -> tuple[list[Rule], list[str], list[str]]:
     """(rules with ids, the rule files that were read, notes about what was cut or left out). Nothing is cut or left out without a note."""
     rules: list[Rule] = []
+    was_cut: list[bool] = []  # beside `rules`, one flag each
     used: list[str] = []
     for name in RULE_FILES:
         path = root / name
@@ -98,10 +105,11 @@ def load_rules_with_notes(root: Path) -> tuple[list[Rule], list[str], list[str]]
             except OSError:
                 continue
             used.append(name)
-            rules += found
+            rules += [rule for rule, _ in found]
+            was_cut += [cut for _, cut in found]
     numbered = [r.model_copy(update={"id": f"R{i}"}) for i, r in enumerate(rules[:MAX_RULES], start=1)]
     notes: list[str] = []
-    cut = [r for r in numbered if r.text.endswith(CUT_MARK)]
+    cut = [r for r, is_cut in zip(numbered, was_cut) if is_cut]
     if cut:
         shown = ", ".join(f"{r.id} ({r.source} line {r.line})" for r in cut[:MAX_LISTED])
         if len(cut) > MAX_LISTED:

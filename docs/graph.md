@@ -113,3 +113,7 @@ that read come from the e2e scripts outside `src/`, which a focus leaves out).
 - Git history is limited twice, and each limit says so in the graph's notes **only when it really cut something** (slice BX): only the newest 1,500 commits are read (the reader asks git
   for one more, and seeing it is the proof that older history exists; that extra commit is not counted), and only the strongest 4,000 pairs of files that changed together are kept. A
   repository with exactly 1,500 commits, or exactly 4,000 such pairs, is whole and gets no note. Before this, "no hidden coupling" could mean "none in the newest 1,500 commits".
+- A **shallow clone** (`git clone --depth N`) holds only the newest commits, and the graph says so in its notes (found by the review of slice BX: a clone of 4 commits taken at depth 2 gave
+  2 commits and no note). It is recognised by git's own `shallow` file, so it is noticed only when the folder you read is the top of the repository (a subfolder, or a worktree whose
+  `.git` is a file, gets no note), and the graph never looks above the folder it was given. Commits that touch more than 40 files are left out of co-change with no note (a deliberate
+  rule, as said above); a git call that takes over 120 s is reported as "No git history".

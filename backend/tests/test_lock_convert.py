@@ -10,7 +10,8 @@ import random
 
 import pytest
 
-from skillforge.conductor.lock_convert import ConvertError, Edge, Graph, Pkg, layout
+from skillforge.conductor import lock_convert
+from skillforge.conductor.lock_convert import MAX_PLACES, ConvertError, Edge, Graph, Pkg, _layout, _TooDeep, layout
 
 HASH = "sha512-" + "A" * 86 + "=="
 
@@ -348,3 +349,112 @@ def test_review_m3_a_spec_that_npm_would_read_as_a_local_tarball_is_not_a_plain_
 
     assert PLAIN_RANGE.match(spec) is None and ALIAS.match(f"npm:real-name@{spec}") is None
     assert PLAIN_RANGE.match("tgz") and PLAIN_RANGE.match("1.tar-x")  # a word that only contains those letters is still a tag
+
+
+# ---- circles with several versions (slice BU, docs/yarn-pnpm.md) -----------------------------------------------------------------------------
+
+
+def _graph_from(asks: dict[str, tuple[str, ...]], roots: tuple[str, ...]) -> tuple[Graph, tuple[Edge, ...]]:
+    """A graph from `"name@n"` keys: package `name` at version `n.0.0`; each key lists the keys it asks for; `roots` are what the project itself asks for."""
+
+    def request(key: str) -> Edge:
+        name, number = key.split("@")
+        return edge(name, key, f"{number}.0.0")
+
+    packages = {key: pkg(key.split("@")[0], f"{key.split('@')[1]}.0.0", needs=tuple(request(k) for k in needs)) for key, needs in asks.items()}
+    top = tuple(request(key) for key in roots)
+    return graph(packages, top), top
+
+
+def circle_graph() -> tuple[Graph, tuple[Edge, ...]]:
+    """The smallest graph found that the first rule refuses as "nested too deeply" although a tree exists: `d2 -> b2 -> d1 -> a2 -> d2` is a circle and each name has two versions."""
+    asks = {"a@1": (), "a@2": ("b@1", "d@2"), "b@1": (), "b@2": ("a@1", "d@1"), "d@1": ("a@2",), "d@2": ("b@2",)}
+    return _graph_from(asks, ("d@2",))
+
+
+def random_circular_graph(rng: random.Random, names: list[str], versions: int, max_asks: int, roots: int) -> tuple[Graph, tuple[Edge, ...]]:
+    """Packages with several versions that ask for each other at random, loops included. A package never asks for another version of its OWN name (no folder tree can hold that)."""
+    keys = [f"{n}@{v}" for n in names for v in range(1, versions + 1)]
+    asks: dict[str, tuple[str, ...]] = {}
+    for key in keys:
+        picked, seen = [], set()
+        for other in rng.sample(keys, rng.randint(0, max_asks)):
+            name = other.split("@")[0]
+            if name not in seen and name != key.split("@")[0]:
+                seen.add(name)
+                picked.append(other)
+        asks[key] = tuple(picked)
+    roots_picked, seen = [], set()
+    for other in rng.sample(keys, roots):
+        if other.split("@")[0] not in seen:
+            seen.add(other.split("@")[0])
+            roots_picked.append(other)
+    return _graph_from(asks, tuple(roots_picked))
+
+
+def assert_valid(tree: dict[str, dict], top: tuple[Edge, ...]) -> None:
+    """The property that matters: walking up the folders the way Node does, every entry finds each package it asked for at exactly that version, and so does the project."""
+    for place, entry in tree.items():
+        for dep, spec in entry.get("dependencies", {}).items():
+            found = _resolve(tree, place, dep)
+            assert found is not None and tree[found]["version"] == spec, f"{place} asked for {dep} {spec}"
+    for each in top:
+        found = _resolve(tree, "", each.name)
+        assert found is not None and tree[found]["version"] == each.spec
+
+
+def spy(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Which tries `layout` made: one entry per call of `_layout`, the value of its `shadow_aware` switch."""
+    seen: list[bool] = []
+    real = lock_convert._layout
+
+    def watched(g: Graph, **kwargs):
+        seen.append(kwargs["shadow_aware"])
+        return real(g, **kwargs)
+
+    monkeypatch.setattr(lock_convert, "_layout", watched)
+    return seen
+
+
+SWEEPS = [("abcde", 2, 3, 3, 400), ("abcdef", 3, 4, 3, 300)]  # names, versions of each, most a package asks for, what the project asks for, graphs (seed 11)
+
+
+def test_a_layout_that_works_the_first_time_is_not_tried_again(monkeypatch: pytest.MonkeyPatch):
+    seen = spy(monkeypatch)
+    layout(graph({"a": pkg("a", needs=(edge("b", "b"),)), "b": pkg("b")}, (edge("a", "a"),)))
+    assert seen == [False]
+
+
+def test_the_limits_never_start_a_second_try(monkeypatch: pytest.MonkeyPatch):
+    chain = {"a": pkg("a", needs=(edge("b", "b"),)), "b": pkg("b", needs=(edge("c", "c"),)), "c": pkg("c")}
+    seen = spy(monkeypatch)
+    for kwargs in ({"limit": 1}, {"max_bytes": 1}):
+        with pytest.raises(ConvertError) as caught:
+            layout(graph(chain, (edge("a", "a"),)), **kwargs)
+        assert not isinstance(caught.value, _TooDeep)
+    assert seen == [False, False]
+
+
+def test_the_path_refusal_starts_one_second_try_and_stays_refused_when_every_folder_is_too_long(monkeypatch: pytest.MonkeyPatch):
+    """`node_modules/<150 characters>/node_modules/<150 characters>` is 327 characters, over `MAX_PATH`, and the clash can only be nested under the first name: no choice of folder helps."""
+    names = ["n" * 150 + str(i) for i in range(2)]
+    packages = {"n0": pkg(names[0], needs=(edge(names[1], "n1a"),)), "n1a": pkg(names[1], "1.0.0"), "n1b": pkg(names[1], "2.0.0")}
+    seen = spy(monkeypatch)
+    with pytest.raises(ConvertError, match="too deeply"):
+        layout(graph(packages, (edge(names[0], "n0"), edge(names[1], "n1b"))))
+    assert seen == [False, True]
+
+
+@pytest.mark.parametrize("names, versions, max_asks, roots, count", SWEEPS)
+def test_a_graph_that_lays_out_today_comes_out_identical(names: str, versions: int, max_asks: int, roots: int, count: int):
+    rng = random.Random(11)
+    worked = 0
+    for _ in range(count):
+        g, _top = random_circular_graph(rng, list(names), versions, max_asks, roots)
+        try:
+            today = _layout(g, limit=MAX_PLACES, max_bytes=None, shadow_aware=False)
+        except _TooDeep:
+            continue
+        worked += 1
+        assert layout(g) == today
+    assert worked > count // 2  # the sweep means something only if most graphs lay out the first time

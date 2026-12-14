@@ -50,6 +50,10 @@ class ConvertError(Exception):
     """The lockfile cannot be turned into an npm one. The message is fixed words; the only text of the project in it is a package name that already matched the strict name pattern."""
 
 
+class _TooDeep(ConvertError):
+    """The refusal for a folder path longer than `MAX_PATH`: the one refusal that the second try of `layout` (the shadow-aware rule, slice BU) is allowed to answer. Same fixed sentence."""
+
+
 @dataclass(frozen=True)
 class Edge:
     """One thing a package (or the project) asks for: the folder name it is installed under (`name`), the package that answers (`key`, a key of `Graph.packages`) and the version
@@ -163,6 +167,17 @@ def _required(graph: Graph) -> set[str]:
 def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = None) -> dict[str, dict]:
     """The `packages` object of an npm lockfile (without the project's own `""` entry), as a dict sorted by path.
 
+    Two tries (slice BU, docs/yarn-pnpm.md). The first is the simple rule described at `_layout` and gives the answer it always gave. Only if it refuses a path as too long (`_TooDeep`) is the layout made
+    again with the shadow-aware rule, and its result, or its refusal, is the answer. Every other refusal (too many copies, too large a file, a request the lockfile does not answer) is final."""
+    try:
+        return _layout(graph, limit=limit, max_bytes=max_bytes, shadow_aware=False)
+    except _TooDeep:
+        return _layout(graph, limit=limit, max_bytes=max_bytes, shadow_aware=True)
+
+
+def _layout(graph: Graph, *, limit: int, max_bytes: int | None, shadow_aware: bool) -> dict[str, dict]:
+    """The `packages` object of an npm lockfile (without the project's own `""` entry), as a dict sorted by path.
+
     The way npm does it, without the cleverness: packages are placed breadth first, the project's own first, so the versions the project asked for hold the top. A package goes to the top of the
     tree unless a different package of the same name is already on the way up from the one that asks for it; then it gets a folder of its own beside the asker. Walking up from the asker finds
     the right package every time: nothing is placed anywhere that a package already placed would find first, because everything below a package is placed after that package's own folder.
@@ -226,7 +241,7 @@ def layout(graph: Graph, *, limit: int = MAX_PLACES, max_bytes: int | None = Non
             at = at.parent
         place = _Place(edge.key, edge.name, target)
         if len(place.path) > MAX_PATH:
-            raise ConvertError(f"The packages are nested too deeply to be written as a lockfile (a folder path would be longer than {MAX_PATH} characters).")
+            raise _TooDeep(f"The packages are nested too deeply to be written as a lockfile (a folder path would be longer than {MAX_PATH} characters).")
         count += 1
         if count > limit:
             raise ConvertError(f"The lockfile needs more than {limit:,} copies of packages to be laid out.")

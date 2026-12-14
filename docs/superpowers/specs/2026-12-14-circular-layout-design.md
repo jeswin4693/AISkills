@@ -35,7 +35,7 @@ several versions of one package exist** can be refused as "nested too deeply", a
 
 - **Goal:** every project that is laid out today gets **byte for byte the same lockfile** (today's rule runs first and is not touched).
 - **Goal:** when today's rule fails **only** with "nested too deeply", the layout is tried once more with the shadow-aware rule, and the result is used if it works.
-- **Goal:** the work stays bounded: the second try is the same walk, so a hostile lockfile costs at most twice what it costs now, and the limits (20,000 places, 12,000,000 bytes, 300-character paths) apply to it too.
+- **Goal:** the work stays bounded: the limits (20,000 places, 12,000,000 bytes, 300-character paths) apply to the second try too, **and it has a step budget of its own** (see "After the review"; the first idea, "the same walk, so at most twice the cost", was wrong: the review measured far more).
 - **Non-goal:** matching npm's exact layout (it was never the goal: a valid one is). No search, no new library, no change to the container or `npm ci --ignore-scripts`. No second extra rule (it adds almost nothing).
 - **Non-goal:** same-name circles; the sentence stays. The words say "nested too deeply" and that is still true of them.
 - **Anti-goal:** a tree that is written but gives some package the wrong version. A package placed higher can hide a request that an already-placed package resolved further up, so the rule remembers
@@ -54,7 +54,7 @@ several versions of one package exist** can be refused as "nested too deeply", a
 ## The design
 
 - `layout` becomes a small wrapper over an inner function with a switch `shadow_aware`. Today's call runs with it off (the code path is today's code). If it raises the path-length refusal (a private
-  subclass of `ConvertError`, same words), the inner function runs again with it on and its result or its refusal is the answer.
+  subclass of `ConvertError`, same words), the inner function runs again with it on and its result is the answer if it works; **if it fails for any reason, the first try's refusal is the answer** (see "After the review").
 - **With it on,** when a request clashes (a different package of that name is on the way up), the candidate folders are the asker's own folder and each folder above it, **below** the one that holds the
   clashing package. The copy goes in the **lowest** candidate that is safe:
   1. no package already placed below that folder (or the folder's own occupant) has resolved the same name to a **different** key (each place keeps `needs: name -> keys` for itself and its ancestors
@@ -76,3 +76,18 @@ several versions of one package exist** can be refused as "nested too deeply", a
 
 - Some circular multi-version graphs are still refused as "nested too deeply": the same-name kind (no tree exists) and others a single fixed rule does not reach (about 4 of 400 small random graphs).
 - Random graphs are not real lockfiles; the measured gain is on synthetic graphs. A pass is still evidence, not proof, and "installed" never means "safe".
+
+## After the review (a fresh reviewer read the whole slice)
+
+The reviewer found no wrong tree and no change for a graph that lays out today, and two real problems, both fixed test-first:
+
+- **Critical: the second try's memory and time were not bounded.** The design said "the same walk, so at most twice the cost". That was wrong: the second try keeps what each folder has
+  asked for and walks up for every candidate, so a hostile lockfile used 143 MB and 3.0 s at 1,000 packages and 572 MB and 16 s at 2,000. Fix: a **step budget** (`MAX_SECOND_TRY_STEPS`
+  = 1,000,000; every kind of step is counted: a note, a walk step, a candidate), and each folder keeps **one key per name** (a marker for "two different keys") instead of a set. The
+  same graph now takes about 0.3 s and 3 MB. When the budget is spent the second try stops with a private error.
+- **Important: the second try could answer with a sentence of its own that was untrue** (it said a registry package was in the way of a workspace package, which was not so). Fix: if the second
+  try fails for **any** `ConvertError`, `layout` raises the **first** try's refusal, so the person always reads the sentence the first rule gave.
+- Minor, noted and not fixed: no seeded sweep with workspaces, links, aliases and optional dependencies (the reviewer ran 60,000 such graphs with the second rule forced on: 0 invalid trees);
+  the test walk compares versions, not keys; the sorted edge list is made again on every candidate pick; the docstring does not say the asker's folder is also the first candidate.
+- Deliberate breaks, on the final code: 21, 20 caught and 1 equivalent (not recording the "two different keys" marker changes no reachable result: 10,000 random graphs, no difference). Three
+  survived at first because a kind of step was not counted; one test now pins the exact step count.

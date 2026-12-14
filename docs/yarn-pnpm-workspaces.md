@@ -140,7 +140,7 @@ another; an npm project's nesting; the size of the bound), and each was caught a
   (those files are never read).
 - Everything slice BQ lists still holds: a sibling is reached at `/node_modules/<name>` and not at its real folder, a sibling's built `dist/` is absent, at most 20 workspace packages, no nested workspaces.
 - A Yarn file cannot say which packages have an install script or are for another system, so the install-script count is not shown and the copier leaves out a package whose own `os`, `cpu` or `libc` cannot be this system.
-- The layout is valid, not identical to what npm would write; a circular multi-version graph can be refused as "nested too deeply".
+- The layout is valid, not identical to what npm would write; some circular multi-version graphs are still refused as "nested too deeply" (slice BU lays out many of them: [yarn-pnpm.md](yarn-pnpm.md)).
 - Yarn 2+, a pnpm lockfile version other than 9.0, patched dependencies and every non-registry source are refused, as in slice BP.
 - A change that edits `pnpm-workspace.yaml`, a manifest or a lockfile is not tested after the change: the packages were installed from the old files. (`pnpm-workspace.yaml` is now one of the files that counts.)
 - "Installed" never means "safe": the registry is trusted to serve what a name says, as before.

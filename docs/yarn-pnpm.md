@@ -81,6 +81,37 @@ So the **copier** (`install_assets/copy_tree.js`, which runs once after the inst
 `package.json` that cannot be read or is large never leaves a package out. When something was left out a line says how many (`NOT FOR THIS SYSTEM n`). This also applies to npm projects, where it
 changes nothing (npm had already skipped those).
 
+### Circles with several versions (slice BU)
+
+**What was refused.** When packages need each other in a circle and several versions of one package exist, the layout could end with "nested too deeply" although a valid tree of folders
+exists. The cause is a **sibling shadow**: packages in one `node_modules` folder see each other, and the first rule always puts a clashing copy directly under the package that asks for it.
+In a circle that puts the copy beside a *different* version of something it needs, which hides it, so the copy needs a nested copy of its own, and every trip round the circle is one more
+folder level, until the path passes 300 characters. The smallest case has six packages (`a`, `b` and `d`, two versions each); it lays out in 7 places.
+
+**What is done now.** `layout` runs the first rule first and unchanged, so a project that lays out today gets **the same lockfile, byte for byte** (a seeded sweep compares both ways). Only
+when the first rule ends with the path-length refusal, `layout` tries once more with a second rule (`shadow_aware`): a clashing copy goes in the **lowest folder on the asker's way up** where
+(1) nothing already placed at or below that folder asked for a *different* version of that name, and (2) nothing between that folder and the top hides a package the copy itself asks for. If no
+folder is safe, the asker's own folder is used, as before.
+
+- **The second try is bounded.** It has a step budget of 1,000,000 (every kind of step is counted, and a test pins the exact count). The review found that without a budget a hostile
+  lockfile made it use 143 MB and 3 seconds at 1,000 packages. Now the same graph takes about 0.3 seconds and 3 MB.
+- **If the second try fails for any reason, the person is told the first refusal**, in its own words, never a sentence of the second try (the review found it could answer with an untrue
+  "asks for the workspace package, but a package of that name from the registry is in the way").
+- The other refusals (more than 20,000 places, more than 12,000,000 bytes, a workspace in the way) never start a second try.
+
+**Measured** on seeded random circular graphs (every tree written was walked by an independent checker the way Node walks it: **0 invalid trees**):
+
+| Graphs | Refused by the first rule | Refused now |
+|---|---|---|
+| 5 names x 2 versions, 400 graphs | 9 | 4 |
+| 6 x 3, 300 graphs | 72 | 55 |
+| 5 x 3, 400 graphs | 31 | 22 |
+| 8 x 3 (4 roots), 300 graphs | 30 | 14 |
+
+**What is still refused.** A package that asks for another version of **its own name** (`b@1` needs `b@2` and `b@2` needs `b@1`) cannot be laid out by any tree of folders; it was 55 of the
+59 refusals in the first random run. The rest are graphs the one second rule does not reach (nobody checked which of them have a tree). Random graphs are not real lockfiles, and **no real
+lockfile has been seen failing**, so the real frequency is not known. [Design](superpowers/specs/2026-12-14-circular-layout-design.md).
+
 ## What is checked, and what is not said
 
 - Yarn **2 and later** (Berry) is refused in words: its checksum is of Yarn's own archive, not an npm integrity hash, so no npm lockfile can be made from it.
@@ -101,9 +132,10 @@ changes nothing (npm had already skipped those).
 - **Yarn: install scripts are not counted** (the file does not say), and every system's native packages are downloaded and then left out of the saved copy, so the first install is larger and slower than npm's.
 - The layout is **valid, not identical to npm's**: where two versions clash, npm may hoist a different one to the top. Every package still finds the right version (that is the tested property).
 - `peerDependencies` are not written into the entries (Yarn's file has none; pnpm's snapshots already list the peers it resolved as ordinary dependencies).
-- **A graph where packages need each other in a circle AND several versions of the same package exist can be refused as "nested too deeply"** although npm could lay it out (found by the review in
-  about 45 of 300 random graphs of that kind; real projects with a few such circles lay out fine, and the fixtures and the real files do). The refusal is false but safe: the project is
-  told in words that the packages are nested too deeply, and nothing is installed. Not fixed in this slice.
+- **Some graphs where packages need each other in a circle AND several versions of the same package exist are still refused as "nested too deeply"** (slice BU lays out many of them, see
+  "Circles with several versions" above). What stays refused: packages that ask for another version of their own name (no folder tree can hold them) and graphs the second rule does not
+  reach (4 of 400 small and 55 of 300 dense random graphs). The refusal is safe: the project is told in words that the packages are nested too deeply, and nothing is installed. No real
+  lockfile has been seen failing; the real frequency is not known.
 - **A pnpm `deprecated:` message that pnpm writes over several lines (a `|-` block) is refused by its line number**, because the block scalar is one of the things the strict parser does not accept.
   This is believed but was not seen in a real file; the real pnpm 9.15.9 file in the fixtures writes `deprecated` on one line.
 - **Two proofs about the copier need a real Linux**: that a package for the other `libc` is left out (the unit test skips on Windows, as npm judges `libc` only on Linux) and that a

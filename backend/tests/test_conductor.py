@@ -550,7 +550,8 @@ def test_the_written_plan_says_what_code_does_for_every_stop_trigger_of_its_tier
     assert len(rows) == len(plan.stop_triggers) == len(process.stop_triggers_for(tier))
     for row, trigger in zip(rows, plan.stop_triggers):
         cover = process.cover_of(trigger)
-        assert trigger in row and f"**{cover.run}**: {cover.run_how}" in row and f"**{cover.suite}**: {cover.suite_how}" in row, row
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]  # no "how" sentence holds a pipe (test_stop_cover), so a row splits cleanly
+        assert cells[1:] == [trigger, f"**{cover.run}**: {cover.run_how}", f"**{cover.suite}**: {cover.suite_how}"], row  # the in-app run's column, then the suite's: never the other way round
 
 
 def test_the_written_plan_says_the_in_app_run_does_not_walk_the_phases(small):

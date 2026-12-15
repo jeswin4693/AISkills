@@ -22,8 +22,8 @@ describe("the plan's list of named code", () => {
 // Slice BZ: the plan says what CODE does about each of its stop triggers, and that the in-app run does not walk the phases. Both come from the server (process.COVER), never from this file.
 
 const COVER = [
-  { text: "A question marked blocking is still unanswered.", run: "stops", run_how: "The plan cannot be approved while one has no answer.", suite: "stops", suite_how: "The same: a suite is made only from an approved plan." },
-  { text: "A rule from the plan would be broken.", run: "not checked", run_how: "No rule is checked by code.", suite: "not checked", suite_how: "A person reviews each one." },
+  { text: "A question marked blocking is still unanswered.", run: "stops", run_how: "The plan cannot be approved while one has no answer.", suite: "partly", suite_how: "Only with the hook." },
+  { text: "A rule from the plan would be broken.", run: "not checked", run_how: "No rule is checked by code.", suite: "cannot happen", suite_how: "A person reviews each one." },
 ];
 
 describe("what code does about each stop trigger", () => {
@@ -32,12 +32,12 @@ describe("what code does about each stop trigger", () => {
     const table = screen.getByRole("table", { name: "Stop triggers" });
     const heads = within(table).getAllByRole("columnheader").map((h) => h.textContent);
     expect(heads).toEqual(["It stops and asks when", "In the in-app run", "In a Claude Code suite"]);
-    expect(within(table).getAllByRole("row")).toHaveLength(1 + COVER.length);
-    expect(within(table).getByText("A question marked blocking is still unanswered.")).toBeTruthy();
-    expect(within(table).getByText("The plan cannot be approved while one has no answer.")).toBeTruthy();
-    expect(within(table).getByText("The same: a suite is made only from an approved plan.")).toBeTruthy();
-    expect(within(table).getAllByText("not checked")).toHaveLength(2); // a word, not a colour: the status is readable without any style
-    expect(within(table).getAllByText("stops")).toHaveLength(2);
+    const rows = within(table).getAllByRole("row");
+    expect(rows).toHaveLength(1 + COVER.length);
+    COVER.forEach((c, i) => {
+      const cells = within(rows[i + 1]).getAllByRole("cell").map((td) => td.textContent); // the in-app run's column first, then the suite's: a status is a word, readable without any style
+      expect(cells).toEqual([c.text, `${c.run}: ${c.run_how}`, `${c.suite}: ${c.suite_how}`]);
+    });
   });
 
   it("falls back to the plain list when the server sent no table (an older server)", () => {

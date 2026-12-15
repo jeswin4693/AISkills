@@ -7,7 +7,7 @@ import json
 
 import pytest
 from test_builder import make  # noqa: F401  (make is a pytest fixture)
-from test_evaluate import CASES, SKILL_MD, a, case, replier
+from test_evaluate import CASES, SKILL_MD, WEAK, a, case, replier
 
 from skillforge.evaluate.runner import Reply
 from skillforge.providers import ProviderError
@@ -68,6 +68,16 @@ def test_the_preview_lists_what_would_run_and_asks_no_model(make):
     assert doc["calls"] == {"per_run": 3, "per_run_with_baseline": 6} and doc["limits"]["max_runs"] == 5
 
 
+def test_the_preview_and_the_result_say_which_cases_are_weak(make):
+    env = make(replier())
+    put_skill(env, tests=[*CASES, WEAK])  # the last one has only a "must not" check
+    preview = env.client.get("/api/evals/preview", params={"name": "commit-writer"}).json()
+    assert [c["weak"] for c in preview["cases"]] == [False, False, False, True]
+    res = start(env).json()["result"]
+    assert res["weak_cases"] == 1 and [c["weak"] for c in res["cases"]] == [False, False, False, True]
+    assert res["outcome"] == "helped" and "1 of the 4 test case(s) ask for nothing the reply must contain" in res["verdict"]
+
+
 @pytest.mark.parametrize("kw, blocker, words", [
     ({"perms": ["read_files"]}, "needs_tools", "needs tools (it asks for read_files)"),
     ({"scripts": True}, "needs_tools", "it has scripts"),
@@ -126,6 +136,7 @@ def test_a_run_is_kept_with_the_comparison_per_case_and_each_failed_check_in_wor
     assert res["outcome"] == "helped" and res["with_skill"] == {"passed": 3, "total": 3} and res["baseline"] == {"passed": 1, "total": 3}
     assert res["calls"] == 6 and res["runs"] == 1 and res["verdict"].startswith("The skill helped:") and "Passing is evidence, not proof" in res["limits"]
     assert res["min_cases"] == 3  # how many cases it takes to say anything: the page never guesses the number
+    assert res["weak_cases"] == 0 and [c["weak"] for c in res["cases"]] == [False, False, False]  # every case of the fixture asks for something
     first = res["cases"][0]
     assert first["name"] == "short change" and first["kind"] == "positive" and first["message"] == "fixed the login button alignment on mobile"
     assert first["with_skill"]["passed"] == 1 and first["with_skill"]["runs"] == 1

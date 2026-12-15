@@ -18,7 +18,7 @@ from sqlalchemy import select, update
 
 from ..build.quality import estimate_tokens
 from ..db import LOCAL_USER_ID, Database, EvalRun, now_text
-from ..evaluate import LIMITS, MAX_CASES, MIN_CASES, Attempt, EvalReport, LoadedSkill, blocker, load_files, plan_cases, run_eval
+from ..evaluate import LIMITS, MAX_CASES, MIN_CASES, Attempt, EvalReport, LoadedSkill, blocker, is_weak, load_files, plan_cases, run_eval
 from ..kinds import UnknownKind, get_kind
 from ..library import Library, LibraryError, NotFound, Version
 from ..providers import LLMProvider, ProviderError
@@ -70,13 +70,13 @@ def report_view(report: EvalReport) -> dict:
         message, message_cut = _cut(c.run_input, MESSAGE_CAP)
         cases.append({
             "name": c.name, "kind": c.kind, "message": message, "message_cut": message_cut,
-            "with_skill": _attempt_view(c.with_skill), "baseline": _attempt_view(c.baseline) if c.baseline else None,
+            "with_skill": _attempt_view(c.with_skill), "baseline": _attempt_view(c.baseline) if c.baseline else None, "weak": c.weak,
         })
     return {
         "outcome": report.outcome(), "verdict": report.verdict(), "limits": LIMITS, "runnable": report.runnable, "reason": report.reason,
         "runs": report.runs, "calls": report.calls, "skill_tokens": report.skill_tokens, "min_cases": MIN_CASES,
         "with_skill": {"passed": w, "total": wn}, "baseline": {"passed": b, "total": bn} if bn else None,
-        "skipped": list(report.skipped), "cases": cases,
+        "skipped": list(report.skipped), "cases": cases, "weak_cases": len(report.weak_cases),
     }
 
 
@@ -149,7 +149,7 @@ class EvalRuns:
         for t in planned:
             message, message_cut = _cut(t.run_input, MESSAGE_CAP)
             cases.append({
-                "name": t.name, "kind": t.kind, "message": message, "message_cut": message_cut,
+                "name": t.name, "kind": t.kind, "message": message, "message_cut": message_cut, "weak": is_weak(t.assertions),
                 "checks": [{"kind": x.kind, "value": _short(x.value), "why": _short(x.why)} for x in t.assertions],
             })
         return {

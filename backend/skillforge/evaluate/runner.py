@@ -28,7 +28,7 @@ from ..providers.base import LLMProvider
 from ..providers.retry import generate_with_retry
 from ..ai.tasks import Task
 from ..results import NOT_RUN, PASSED, WARNING, CheckResult
-from .grade import AssertionResult, assertion_problem, grade
+from .grade import AssertionResult, assertion_problem, grade, is_weak
 
 MIN_CASES = 3  # fewer runnable cases than this say too little to call a skill helpful or not
 MAX_CASES = 12  # a run asks the model about at most this many cases
@@ -165,6 +165,7 @@ class CaseRun:
     run_input: str
     with_skill: Attempt
     baseline: Attempt | None = None
+    weak: bool = False  # no check needs anything from the reply, so a reply that says nothing useful passes it (slice BY)
 
 
 @dataclass
@@ -190,6 +191,21 @@ class EvalReport:
     def baseline_passed(self) -> tuple[int, int]:
         return self._count("baseline")
 
+    @property
+    def weak_cases(self) -> list[CaseRun]:
+        return [c for c in self.cases if c.weak]
+
+    def weak_sentence(self) -> str:
+        """Said in every verdict that has cases when some of them ask for nothing the reply must contain ("" when none): such a case still runs, it can still catch
+        a format break, but a reply of nothing useful passes it, so it does not count toward MIN_CASES."""
+        weak = self.weak_cases
+        if not weak:
+            return ""
+        return (
+            f"{len(weak)} of the {len(self.cases)} test case(s) ask for nothing the reply must contain (only 'must not' checks), so a reply that says nothing "
+            f"useful passes them, and they do not count toward the {MIN_CASES} cases a verdict needs."
+        )
+
     def outcome(self) -> str:
         """What the run found, as a code a page can rely on (the sentence in `verdict` is written from this, never the other way round):
 
@@ -201,7 +217,7 @@ class EvalReport:
         b, bn = self.baseline_passed
         if not bn:
             return "with_only"
-        if len(self.cases) < MIN_CASES:
+        if len(self.cases) - len(self.weak_cases) < MIN_CASES:
             return "too_few"
         if w > b:
             return "helped"
@@ -218,10 +234,13 @@ class EvalReport:
         w, wn = self.with_passed
         b, bn = self.baseline_passed
         with_text = f"With the skill the model passed {w} of {wn} test runs"
+        weak = self.weak_sentence()
         if code == "with_only":
-            return f"{with_text}. {LIMITS}"
+            return " ".join(part for part in (f"{with_text}.", weak, LIMITS) if part)
         base_text = f"without it {b} of {bn}"
-        if code == "too_few":
+        if code == "too_few" and weak:
+            head = f"Only {len(self.cases) - len(self.weak_cases)} of the {len(self.cases)} test case(s) count toward a verdict, too few to say whether the skill helps. {with_text}, {base_text}."
+        elif code == "too_few":
             head = f"Only {len(self.cases)} test case(s) could be run, too few to say whether the skill helps. {with_text}, {base_text}."
         elif code == "helped":
             head = f"The skill helped: {with_text}, {base_text}."
@@ -234,7 +253,7 @@ class EvalReport:
             head = f"No difference on these tests: {with_text}, {base_text}."
         else:
             head = f"The skill made it WORSE on these tests: {with_text}, {base_text}."
-        return f"{head} {LIMITS}"
+        return " ".join(part for part in (head, weak, LIMITS) if part)
 
 
 def _clean(text: str, tag: str) -> str:
@@ -290,7 +309,7 @@ def run_eval(
     system = SKILL_SYSTEM.format(skill=_clean(skill.text, "skill"))
     planned, report.skipped = plan_cases(skill, max_cases)
     for test in planned:
-        case = CaseRun(test.name, test.kind, test.run_input, Attempt(), Attempt() if baseline else None)
+        case = CaseRun(test.name, test.kind, test.run_input, Attempt(), Attempt() if baseline else None, weak=is_weak(test.assertions))
         for condition, sys_prompt in (("with_skill", system), ("baseline", BASELINE_SYSTEM)):
             attempt: Attempt | None = getattr(case, condition)
             if attempt is None:
@@ -314,7 +333,7 @@ def eval_checks(report: EvalReport) -> list[CheckResult]:
     w, wn = report.with_passed
     failed = [c for c in report.cases if c.with_skill.passed < c.with_skill.runs]
     rows = [
-        CheckResult(CHECK_NAME, PASSED, f"{w} of {wn} runs passed all their checks ({report.calls} model calls). {LIMITS}")
+        CheckResult(CHECK_NAME, PASSED, " ".join(part for part in (f"{w} of {wn} runs passed all their checks ({report.calls} model calls).", report.weak_sentence(), LIMITS) if part))
         if not failed else
         CheckResult(
             CHECK_NAME, WARNING,

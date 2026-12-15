@@ -201,9 +201,13 @@ def test_a_skill_with_no_cases_becomes_runnable_in_the_lab_with_the_cases_the_pe
     put_skill(env, tests=[])
     assert env.client.get("/api/evals/preview", params={"name": "commit-writer"}).json()["blocker"] == "no_cases"
     cases = [
-        draft("short change", message="fixed the login button alignment on mobile", checks=[{"kind": "first_line_max_chars", "value": "50", "why": "short"}]),
+        draft("short change", message="fixed the login button alignment on mobile", checks=[
+            {"kind": "first_line_max_chars", "value": "50", "why": "short"}, {"kind": "regex", "value": "^[A-Z][a-z]+ ", "why": "starts with a verb"},
+        ]),
         draft("no description", "negative", "commit message please", [{"kind": "regex", "value": "\\?|please|describe", "why": "asks"}]),
-        draft("many changes", "edge", "Updated README, fixed a typo, bumped the version", [{"kind": "max_lines", "value": "6", "why": "short"}]),
+        draft("many changes", "edge", "Updated README, fixed a typo, bumped the version", [
+            {"kind": "max_lines", "value": "6", "why": "short"}, {"kind": "contains", "value": "docs", "why": "says what changed"},
+        ]),
     ]
     assert save(env, cases).status_code == 200
     plan = env.client.get("/api/evals/preview", params={"name": "commit-writer"}).json()

@@ -537,7 +537,8 @@ def _render_eval(report) -> str:
     lines = [f"Skill '{report.skill}' (about {report.skill_tokens} tokens each time it is used): {len(report.cases)} test case(s) run, {report.calls} model call(s)"]
     for c in report.cases:
         base = f", without it {c.baseline.passed}/{c.baseline.runs}" if c.baseline else ""
-        lines.append(f"  [{c.kind}] {c.name}: with the skill {c.with_skill.passed}/{c.with_skill.runs}{base}")
+        weak = " (asks for nothing the reply must contain)" if c.weak else ""
+        lines.append(f"  [{c.kind}] {c.name}: with the skill {c.with_skill.passed}/{c.with_skill.runs}{base}{weak}")
         lines += [f"      with the skill: {f}" for f in c.with_skill.failures()]
         if c.baseline:
             lines += [f"      without it: {f}" for f in c.baseline.failures()]

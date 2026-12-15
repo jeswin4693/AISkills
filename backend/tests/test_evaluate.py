@@ -153,7 +153,7 @@ def case(name, kind, run_input, *assertions, covers=("AC1",)):
 CASES = [
     case("short change", "positive", "fixed the login button alignment on mobile", a("first_line_max_chars", "50"), a("regex", r"^[A-Z][a-z]+ ")),
     case("no description", "negative", "commit message please", a("regex", r"\?|please|describe")),
-    case("many changes", "edge", "Updated README, fixed a typo, bumped the version, added a CI badge", a("max_lines", "6")),
+    case("many changes", "edge", "Updated README, fixed a typo, bumped the version, added a CI badge", a("max_lines", "6"), a("contains", "docs")),
 ]
 WITH = {  # what the model says when it has the skill
     "fixed the login": "Fix login button alignment on mobile\n\nThe button was misaligned on small screens.",
@@ -277,6 +277,58 @@ def test_each_test_can_be_repeated_because_models_vary():
     asked = next(c for c in report.cases if c.name == "no description")
     assert report.runs == 3 and report.calls == 3 * 3 * 2
     assert (asked.with_skill.passed, asked.with_skill.runs) == (2, 3) and asked.with_skill.failures() == ["the reply does not match the pattern \\?|please|describe"]
+
+
+# ---- running: a test that needs nothing from the reply (slice BY) -----------------------------------------------------
+
+WEAK = case("short only", "edge", "Updated README, fixed a typo only", a("max_lines", "6"))  # only a "must not" check: a reply of nothing passes it
+WEAK_SENTENCE = "ask for nothing the reply must contain (only 'must not' checks), so a reply that says nothing useful passes them, and they do not count toward the 3 cases a verdict needs."
+
+
+def test_a_case_that_needs_nothing_from_the_reply_is_marked_weak():
+    report = run_eval(MockProvider(replier()), loaded([*CASES, WEAK]))
+    assert [c.weak for c in report.cases] == [False, False, False, True]
+    assert report.weak_cases == [report.cases[3]]
+
+
+def test_three_strong_cases_and_one_weak_still_say_helped_and_name_the_weak_one():
+    report = run_eval(MockProvider(replier()), loaded([*CASES, WEAK]))
+    assert report.outcome() == "helped" and report.verdict().startswith("The skill helped:")
+    assert f"1 of the 4 test case(s) {WEAK_SENTENCE}" in report.verdict() and LIMITS in report.verdict()
+
+
+def test_two_strong_cases_and_one_weak_are_too_few():
+    report = run_eval(MockProvider(replier()), loaded([CASES[0], CASES[1], WEAK]))
+    assert report.outcome() == "too_few"
+    assert report.verdict().startswith("Only 2 of the 3 test case(s) count toward a verdict, too few to say whether the skill helps.")
+    assert f"1 of the 3 test case(s) {WEAK_SENTENCE}" in report.verdict()
+
+
+def test_every_case_weak_without_the_comparison_still_carries_the_sentence():
+    weak_only = [WEAK, case("also weak", "edge", "Updated README again", a("not_contains", "TODO"))]
+    report = run_eval(MockProvider(replier()), loaded(weak_only), baseline=False)
+    assert report.outcome() == "with_only" and f"2 of the 2 test case(s) {WEAK_SENTENCE}" in report.verdict()
+
+
+def test_without_a_weak_case_no_verdict_changes_by_a_word():
+    for report in (
+        run_eval(MockProvider(replier()), loaded()), run_eval(MockProvider(replier(without=WITH)), loaded()),
+        run_eval(MockProvider(replier(with_skill=WITHOUT, without=WITH)), loaded()), run_eval(MockProvider(replier()), loaded(CASES[:2])),
+    ):
+        assert report.weak_cases == [] and "ask for nothing" not in report.verdict()
+    assert run_eval(MockProvider(replier()), loaded(CASES[:2])).verdict().startswith("Only 2 test case(s) could be run, too few to say whether the skill helps.")
+
+
+def test_an_empty_reply_from_the_model_fails_its_case_and_is_not_a_pass():
+    report = run_eval(MockProvider(lambda s, p, sys: Reply(text="")), loaded([WEAK]), baseline=False)
+    attempt = report.cases[0].with_skill
+    assert attempt.passed == 0 and attempt.failures() == [EMPTY_REPLY]
+
+
+def test_the_build_report_row_carries_the_weak_sentence_only_when_there_is_a_weak_case():
+    weak = run_eval(MockProvider(replier()), loaded([*CASES, WEAK]))
+    assert f"1 of the 4 test case(s) {WEAK_SENTENCE}" in eval_checks(weak)[0].detail
+    assert "ask for nothing" not in eval_checks(run_eval(MockProvider(replier()), loaded()))[0].detail
 
 
 # ---- running: what is sent and what is not run ------------------------------------------------------------
@@ -508,6 +560,20 @@ def test_the_eval_command_exits_1_when_the_skill_fails_a_test_and_2_when_nothing
     tool = build(tmp_path / "t", Scripted([draft()])).out_dir
     code, out, _ = run_cli(capsys, "eval", str(tool))
     assert code == 2 and out.startswith("Not run: ") and "needs tools" in out
+
+
+def test_the_eval_command_marks_a_weak_case_and_the_json_says_so(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "weak-skill"  # written by hand, not built: a build would (rightly) warn about the weak case and ask the model to repair it
+    (folder / "tests").mkdir(parents=True)
+    (folder / "SKILL.md").write_text(SKILL_MD, encoding="utf-8")
+    (folder / "tests" / "cases.json").write_text(json.dumps([t.model_dump() for t in [*CASES, WEAK]]), encoding="utf-8")
+    monkeypatch.setattr(cli, "provider_from_env", lambda: MockProvider(replier()))
+    code, out, _ = run_cli(capsys, "eval", str(folder))
+    assert code == 0 and "[edge] short only: with the skill 1/1, without it 1/1 (asks for nothing the reply must contain)" in out
+    assert "[positive] short change: with the skill 1/1, without it 0/1\n" in out  # a strong case carries no mark
+    monkeypatch.setattr(cli, "provider_from_env", lambda: MockProvider(replier()))
+    doc = json.loads(run_cli(capsys, "eval", str(folder), "--json")[1])
+    assert [c["weak"] for c in doc["cases"]] == [False, False, False, True]
 
 
 def test_the_eval_command_can_print_json_and_read_a_skill_from_the_library(skill_folder, monkeypatch, capsys):

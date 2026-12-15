@@ -21,6 +21,7 @@ from test_plan_api import TASK, broken, leaks, root  # noqa: F401  (root is a py
 import skillforge.builder.plan_sessions as plan_sessions
 from skillforge.api import create_app
 from skillforge.builder import SessionNotFound
+from skillforge.conductor import process
 from skillforge.conductor.approval import Answers, fingerprint
 from skillforge.conductor.models import AssumptionMade, GapAsked, RuleSelection, TaskReading
 from skillforge.db import Database, PlanSession
@@ -326,6 +327,39 @@ def test_an_answer_may_be_long_and_have_several_lines_and_comes_back_as_written(
     text_in = "First line.\n\nSecond paragraph with `code`.\nThird."
     doc = save(env, plan["id"], 0, {"0": text_in}, {}).json()
     assert doc["questions"][0]["answer"] == text_in
+
+
+# ---- what code does for each stop trigger (slice BZ) ---------------------------------------------------------
+
+
+def test_a_kept_plan_stores_neither_the_stop_cover_nor_the_phases_note_but_its_view_has_both(make):
+    """Both are worked out when the plan is read, so the stored plan (which an approval's fingerprint covers) is what the engine made and nothing else."""
+    env = make(answers_for())
+    doc = keep(env)
+    row = stored(env, doc["id"])
+    assert not {"stop_cover", "phases_note", "markdown"} & set(row.plan)
+    view = env.client.get(f"/api/plans/{doc['id']}").json()["plan"]
+    assert view["stop_cover"] == process.stop_cover(row.plan["stop_triggers"]) and view["phases_note"] == process.PHASES_NOTE
+    assert doc["plan"]["stop_cover"] == view["stop_cover"]
+
+
+def test_a_plan_saved_before_the_table_shows_it_and_its_approval_stays_intact(make):
+    """A plan stored the old way (the old 'not checked' sentence, no table) is shown with the table, keeps its stored sentence, and approves with the same fingerprint as its stored data makes."""
+    env = make(answers_for())
+    doc = keep(env)
+    old = "No rule is enforced yet: a person must review each one. Enforcement comes with the hooks step."
+    with env.db.session() as s:
+        row = s.get(PlanSession, doc["id"])
+        s.execute(update(PlanSession).where(PlanSession.id == doc["id"]).values(plan={**row.plan, "not_checked": [old]}))
+    r = save(env, doc["id"], doc["rev"], COMPLETE_Q, COMPLETE_A)
+    assert r.status_code == 200, r.text
+    approved = approve(env, doc["id"], r.json()["rev"])
+    assert approved.status_code == 200, approved.text
+    row = stored(env, doc["id"])
+    view = env.client.get(f"/api/plans/{doc['id']}").json()
+    assert view["plan"]["stop_cover"] == process.stop_cover(row.plan["stop_triggers"]) and view["plan"]["not_checked"] == [old]
+    assert "| # | It stops and asks when |" in view["plan"]["markdown"]
+    assert view["approval"]["intact"] is True and view["approval"]["fingerprint"] == fingerprint(row.plan, Answers.from_json(row.answers))
 
 
 # ---- approving ------------------------------------------------------------------------------------------------

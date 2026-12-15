@@ -77,5 +77,6 @@ def plan_task(
         plan = plan.model_copy(update=update)
     return {
         **plan.model_dump(), "tier_name": process.TIER_NAMES[plan.tier.tier], "markdown": render_markdown(plan),
+        "stop_cover": process.stop_cover(plan.stop_triggers), "phases_note": process.PHASES_NOTE,  # slice BZ: what code does about each trigger; worked out when read, never stored (`PlanSessions.keep` drops them)
         "source": source_view(found) if found is not None else {"kind": "none"},
     }

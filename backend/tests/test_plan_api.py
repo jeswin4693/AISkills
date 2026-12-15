@@ -117,6 +117,15 @@ def test_a_plan_changes_nothing_in_the_repository(make, root):
     assert tree(root) == before
 
 
+def test_the_plan_carries_what_code_does_for_each_stop_trigger_and_the_note_about_the_phases(make, root):
+    """Slice BZ: worked out when the plan is read (process.COVER), one row for each trigger the plan lists, in its order."""
+    doc = plan(make(model_answers()), root).json()
+    assert doc["stop_triggers"] and [r["text"] for r in doc["stop_cover"]] == doc["stop_triggers"]
+    assert doc["stop_cover"] == process.stop_cover(doc["stop_triggers"])
+    assert doc["phases_note"] == process.PHASES_NOTE
+    assert all(r["run"] in {"stops", "partly", "not checked", "cannot happen"} for r in doc["stop_cover"])
+
+
 def test_every_rule_is_marked_as_not_enforced_yet(make, root):
     doc = plan(make(model_answers()), root).json()
     assert doc["rules"] and all("not enforced" in x["enforcement"].lower() for x in doc["rules"])

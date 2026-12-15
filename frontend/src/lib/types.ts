@@ -870,6 +870,15 @@ export interface EarlierAnswer {
   answer: string;
 }
 
+/** What code does about one stop trigger: `run` is the in-app run, `suite` a Claude Code suite; each is one of "stops", "partly", "not checked", "cannot happen". */
+export interface StopCover {
+  text: string;
+  run: string;
+  run_how: string;
+  suite: string;
+  suite_how: string;
+}
+
 export interface TaskPlan {
   created_at: string;
   prompt: string;
@@ -884,6 +893,10 @@ export interface TaskPlan {
   tier_name: string;
   phases: PlanPhase[];
   stop_triggers: string[];
+  /** Slice BZ: what code does about each stop trigger (one row for each of `stop_triggers`, same order), worked out by the server when the plan is read. Absent from an older server. */
+  stop_cover?: StopCover[];
+  /** Slice BZ: the sentence that says the phases are walked by a Claude Code suite and not by the in-app run. Absent from an older server. */
+  phases_note?: string;
   rules: PlanRule[];
   rules_found: number;
   token_plan: PlanTokens;

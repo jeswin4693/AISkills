@@ -30,6 +30,7 @@ MAX_EVENTS = 200  # the log keeps the newest of these
 TASK_SHOWN = 200  # characters of a request the list shows
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
 _KEEP = threading.Lock()  # one check-then-add at a time, so two plans made together cannot both take the last place
+READ_TIME_ONLY = frozenset({"markdown", "stop_cover", "phases_note"})  # in the dict `plan_task` returns, worked out each time a plan is read: never kept, so an approval's fingerprint (over the kept plan) cannot depend on them
 
 CHANGED = "This plan was changed in another window. Reload it to see where it stands."
 UNREADABLE = "This plan was made by an older version of the app and cannot be shown. Delete it and make the plan again."
@@ -104,7 +105,7 @@ def _view(row: PlanSession, kept: bool = False) -> dict[str, Any]:
     carried = _carried_now(row, answers)
     return {
         "id": row.id, "status": row.status, "created_at": row.created_at, "updated_at": row.updated_at, "rev": row.rev,
-        "plan": {**row.plan, "markdown": render_approved(plan, answers, approval, carried)},
+        "plan": {**row.plan, "markdown": render_approved(plan, answers, approval, carried), "stop_cover": process.stop_cover(plan.stop_triggers), "phases_note": process.PHASES_NOTE},
         "questions": [
             {"index": i, "question": g.question, "why": g.why, "blocking": g.blocking, "source": g.source, "answer": answers.questions.get(i), "carried": i in carried.questions}
             for i, g in enumerate(plan.reading.gaps)
@@ -223,7 +224,7 @@ class PlanSessions:
     def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:
         """Keep a plan as `plan_task` made it (its Markdown is left out: it is written again whenever the plan is read, with the answers). With `source`, the plan was made again
         from that earlier plan's answers: it starts with the answers and decisions the new reading asks word for word again, and says where it came from."""
-        stored = {k: v for k, v in plan.items() if k != "markdown"}
+        stored = {k: v for k, v in plan.items() if k not in READ_TIME_ONLY}
         made = TaskPlan.model_validate(stored)  # what is kept can be read again
         pid, stamp = uuid.uuid4().hex, now_text()
         answers, origin, event = Answers({}, {}), None, {"at": stamp, "what": "made"}

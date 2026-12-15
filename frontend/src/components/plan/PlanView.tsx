@@ -265,13 +265,30 @@ export function PlanView({
               </tr>
             ))}
           </Table>
-          <div>
+          {plan.phases_note && <p className="text-muted">{plan.phases_note}</p>}
+          <div className="space-y-1">
             <h4 className="font-medium">It stops and asks when</h4>
-            <ul className="mt-1 list-disc space-y-0.5 pl-5">
-              {plan.stop_triggers.map((s) => (
-                <li key={s}>{s}</li>
-              ))}
-            </ul>
+            {plan.stop_cover && plan.stop_cover.length > 0 ? (
+              <Table label="Stop triggers" head={["It stops and asks when", "In the in-app run", "In a Claude Code suite"]}>
+                {plan.stop_cover.map((r) => (
+                  <tr key={r.text}>
+                    <td className={TD}>{r.text}</td>
+                    <td className={TD}>
+                      <strong>{r.run}</strong>: <span>{r.run_how}</span>
+                    </td>
+                    <td className={TD}>
+                      <strong>{r.suite}</strong>: <span>{r.suite_how}</span>
+                    </td>
+                  </tr>
+                ))}
+              </Table>
+            ) : (
+              <ul className="mt-1 list-disc space-y-0.5 pl-5">
+                {plan.stop_triggers.map((s) => (
+                  <li key={s}>{s}</li>
+                ))}
+              </ul>
+            )}
           </div>
         </div>
       </Section>
@@ -279,8 +296,8 @@ export function PlanView({
       <Section title="4. Rules that apply">
         <div className="space-y-3 text-sm">
           <p>
-            {plural(plan.rules.length, "rule")} listed, from {plan.rules_found} found in the repository&apos;s rule files and your own words. <strong>None is enforced yet</strong>:
-            a person must review each one.
+            {plural(plan.rules.length, "rule")} listed, from {plan.rules_found} found in the repository&apos;s rule files and your own words. <strong>No rule is checked by code</strong>. A person must review
+            each one. Code keeps to one list only: the files the work may change.
           </p>
           <Table label="Rules" head={["Id", "Source", "Rule", "Why it applies", "Enforcement"]}>
             {plan.rules.length === 0 ? (

@@ -1,6 +1,7 @@
 """Slice CA: guards on the docs, for the kinds of staleness the audit of 2026-12-14 found most (read-only: they open files under the repository and nothing else).
 
 * `docs/database.md` described 5 of the 12 tables and said "Two migrations exist now" when there were 18. A new table with no paragraph in it now fails a test.
+* `docs/database.md` named the migrations that rebuild a table from their comments, not their code: the sentence is now compared with the migrations read as syntax.
 * `docs/trace-page.md` held a half-filled template (`{N['be_win']}`), printed as it was. No document may hold one.
 """
 
@@ -30,6 +31,24 @@ def test_every_table_has_its_own_paragraph_in_database_md():
     missing = sorted(name for name in Base.metadata.tables if not re.search(rf"^`(?:\w+` and `)?{re.escape(name)}`", text, re.MULTILINE))
     assert not missing, f"docs/database.md has no paragraph for these tables: {missing}"
     assert len(Base.metadata.tables) >= 12  # the guard is looking at the real tables, not at an empty metadata
+
+
+def test_database_md_names_exactly_the_migrations_that_rebuild_a_table():
+    """"only `0003` and `0004` use `batch_alter_table`" is a claim about the code, and the review of slice CA found it wrong once: it named 0006, whose comments only MENTION the call.
+    The migrations are read as syntax (a call, not a word), so a comment cannot make it true or false."""
+    import ast
+
+    versions = ROOT / "backend" / "skillforge" / "db" / "migrations" / "versions"
+    assert versions.is_dir()
+    real = sorted(
+        path.name[:4]
+        for path in versions.glob("*.py")
+        if any(isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "batch_alter_table" for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
+    )
+    text = (ROOT / "docs" / "database.md").read_text(encoding="utf-8")
+    said = re.search(r"only ((?:`\d{4}`(?:, | and )?)+) use `batch_alter_table`", text)
+    assert said, "database.md no longer has the sentence that names the migrations that use batch_alter_table"
+    assert sorted(re.findall(r"\d{4}", said.group(1))) == real
 
 
 def test_database_md_states_no_number_of_migrations():

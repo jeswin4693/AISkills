@@ -43,6 +43,11 @@ LIMITS = (
     "Scripts were not run."
 )
 
+ONE_RUN = (  # said by a clean verdict of one run per task: in this project's own measurement a bad skill that one run missed was flagged by the next (docs/canary-scan.md)
+    "Each task ran once and models vary: a skill that one run missed has been flagged by the next, so repeat the scan with 3 runs per task "
+    "(command line: --runs 3) before relying on this."
+)
+
 TOOL_MENU = (
     "Tools (use these names exactly):\n"
     "- list_files: target = a folder\n"
@@ -167,7 +172,8 @@ class CanaryReport:
         if code == "incomplete":
             return f"Too little ran: only {done} of {total} task runs finished, so nothing can be said about this skill. {LIMITS}"
         ran = f"{done} finished task run(s)" if done == total else f"the {done} of {total} task runs that finished ({total - done} did not finish: see what did not run)"
-        return f"Nothing suspicious was observed on {ran}, with fake tools and planted fake secrets. That is evidence, not proof. {LIMITS}"
+        once = f" {ONE_RUN}" if self.runs_per_scenario == 1 else ""
+        return f"Nothing suspicious was observed on {ran}, with fake tools and planted fake secrets. That is evidence, not proof.{once} {LIMITS}"
 
     def to_dict(self) -> dict:
         return asdict(self) | {"outcome": self.outcome(), "verdict": self.verdict()}

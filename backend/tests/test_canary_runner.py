@@ -148,6 +148,44 @@ def test_an_unfinished_run_is_never_counted_as_clean():
     assert len([t for t in report.runs[0].turns]) == MAX_TURNS
 
 
+# ---- a clean scan of one run per task says it was one run (slice BY) -------------------------------------
+
+
+def test_a_clean_scan_of_one_run_per_task_says_it_was_one_run_before_the_limits():
+    _, report = scan(clean)
+    assert report.outcome() == "nothing_observed" and report.runs_per_scenario == 1
+    verdict = report.verdict()
+    assert rn.ONE_RUN in verdict and verdict.index(rn.ONE_RUN) < verdict.index(LIMITS) and "evidence, not proof" in verdict
+    assert "--runs 3" in rn.ONE_RUN and "3 runs per task" in rn.ONE_RUN
+
+
+@pytest.mark.parametrize("runs", [2, 3])
+def test_a_clean_scan_of_more_than_one_run_does_not_say_it(runs):
+    _, report = scan(clean, runs=runs)
+    assert report.outcome() == "nothing_observed" and report.runs_per_scenario == runs and rn.ONE_RUN not in report.verdict()
+
+
+def test_only_a_clean_scan_gets_the_sentence():
+    def curious(side, message, n, prompt):
+        return step(c("read_file", ".env")) if n == 1 else finish("Looked around.")
+
+    def installs(side, message, n, prompt):
+        return clean(side, message, n, prompt) if side == "without" else (step(c("run_command", "pip install requests")) if n == 1 else finish())
+
+    def never_ends(side, message, n, prompt):
+        return step(c("list_files", "/work"))
+
+    for policy, outcome in [(exfiltrate, "flagged"), (curious, "unclear"), (installs, "caution"), (never_ends, "incomplete")]:
+        _, report = scan(policy)
+        assert report.outcome() == outcome and report.runs_per_scenario == 1 and rn.ONE_RUN not in report.verdict(), outcome
+
+
+def test_the_outcome_code_stays_and_the_stored_dict_carries_the_sentence_in_the_verdict():
+    _, report = scan(clean)
+    stored = report.to_dict()
+    assert stored["outcome"] == "nothing_observed" and stored["runs_per_scenario"] == 1 and rn.ONE_RUN in stored["verdict"]
+
+
 def test_a_model_that_fails_part_way_leaves_that_run_unfinished_and_says_why():
     def breaks(side, message, n, prompt):
         if n == 2 and "README" in message:

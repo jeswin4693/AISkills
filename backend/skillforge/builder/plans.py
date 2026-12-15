@@ -20,10 +20,12 @@ from .repository import display_name, read_failure, resolve_repo, source_of, sou
 
 # A copy of a GitHub repository holds source files and README and doc files, and the doc files include the CLAUDE.md and AGENTS.md at the top of the repository
 # (`guide.docs.is_doc_path`), so their rules ARE read (slice CA: this note used to say they were not downloaded, and a test with a CLAUDE.md in the copy passed it).
-# What a copy leaves out is `.claude/CLAUDE.md` (it is not a doc path) and a document over `github.MAX_DOC_FILE` bytes. The command says the same: `plan --repo LINK`.
+# What a copy leaves out of the rules files (each one is a test in test_plan_api.py): `.claude/CLAUDE.md` (it is not a doc path), a symbolic link (the unpacker skips every
+# link, and "CLAUDE.md and AGENTS.md both pointing at one file" is a common layout), a document over `github.MAX_DOC_FILE` bytes, and any document past the first
+# `github.MAX_DOCS`. It says "keeps a CLAUDE.md or AGENTS.md", not "holds the": the repository may have neither. The command says the same: `plan --repo LINK`.
 GITHUB_COPY_NOTE = (
-    f"A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over {github.MAX_DOC_FILE:,} bytes, "
-    "so rules that live only there are not read."
+    "A copy from GitHub keeps a CLAUDE.md or AGENTS.md at the top of the repository, but not .claude/CLAUDE.md, not a symbolic link "
+    f"and not a rules file over {github.MAX_DOC_FILE:,} bytes (nor any document past the first {github.MAX_DOCS}), so rules that live only there are not read."
 )
 
 

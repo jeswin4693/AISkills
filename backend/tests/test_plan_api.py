@@ -249,8 +249,8 @@ def test_the_note_for_a_link_says_what_a_copy_really_leaves_out(served, make):
     notes = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True}).json()["notes"]
     note = next(n for n in notes if ".claude/CLAUDE.md" in n)
     assert note == (
-        f"A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over {gh.MAX_DOC_FILE:,} bytes, "
-        "so rules that live only there are not read."
+        "A copy from GitHub keeps a CLAUDE.md or AGENTS.md at the top of the repository, but not .claude/CLAUDE.md, not a symbolic link "
+        f"and not a rules file over {gh.MAX_DOC_FILE:,} bytes (nor any document past the first {gh.MAX_DOCS}), so rules that live only there are not read."
     )
 
 
@@ -264,6 +264,40 @@ def test_what_the_note_says_a_copy_leaves_out_is_really_left_out(served, make):
     served["files"] = {**SMALL, "CLAUDE.md": too_big, "AGENTS.md": "- Keep the diff small.\n", ".claude/CLAUDE.md": "- A rule only the hidden folder holds.\n"}
     doc = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True}).json()
     assert doc["rules_found"] == 1 and [r["text"] for r in doc["rules"]] == ["Keep the diff small."]
+
+
+def _archive(entries):
+    """A GitHub-style zip where an entry may be a symbolic link: {name: (body, is_link)}."""
+    import io
+    import stat
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name, (body, link) in entries.items():
+            info = zipfile.ZipInfo(f"top/{name}", date_time=(2020, 1, 1, 0, 0, 0))
+            info.external_attr = ((stat.S_IFLNK | 0o777) if link else (stat.S_IFREG | 0o644)) << 16
+            z.writestr(info, body)
+    return buf.getvalue()
+
+
+def test_the_other_ways_the_note_says_a_rules_file_is_left_out_are_real_too(tmp_path):
+    """Slice CA review. A CLAUDE.md and AGENTS.md that are symbolic links (a common layout: both point at one file) are skipped by the unpacker, so the copy holds no rules; so is a rules file
+    that comes after the first MAX_DOCS documents. Both are in the note, and neither was before: the first version of the note said a copy 'holds' the files."""
+    from skillforge.builder import github as gh
+    from skillforge.conductor import rules
+
+    linked = {"core.py": ("x = 1\n", False), "docs/rules.md": ("- A real rule.\n", False), "CLAUDE.md": ("docs/rules.md", True), "AGENTS.md": ("docs/rules.md", True)}
+    got = gh.extract_sources(_archive(linked), tmp_path / "linked")
+    assert got.skipped == {"link": 2} and rules.load_rules_with_notes(tmp_path / "linked")[0] == []
+
+    crowded = {"core.py": ("x = 1\n", False), "CLAUDE.md": ("- A real rule.\n", False), **{f"README{n:02}.md": ("# r\n", False) for n in range(gh.MAX_DOCS)}}
+    got = gh.extract_sources(_archive(crowded), tmp_path / "crowded")
+    assert got.skipped == {"limit": 1} and rules.load_rules_with_notes(tmp_path / "crowded")[0] == []
+
+    plain = {"core.py": ("x = 1\n", False), "CLAUDE.md": ("- A real rule.\n", False)}  # the same files, as plain files and under the cap: read
+    gh.extract_sources(_archive(plain), tmp_path / "plain")
+    assert len(rules.load_rules_with_notes(tmp_path / "plain")[0]) == 1
 
 
 # ---- hosted ------------------------------------------------------------------------------------------------

@@ -94,7 +94,7 @@ export function sentSummary(form: PlanForm): string {
   const seen = "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts";
   // slice CA: a GitHub copy keeps the CLAUDE.md and AGENTS.md at the top of the repository, so their lines ARE sent (this used to say no rule lines are sent)
   return isLinkLike(repo)
-    ? `${seen}, and the lines of the CLAUDE.md / AGENTS.md at the top of the repository (a GitHub copy has no .claude/CLAUDE.md).`
+    ? `${seen}, and the lines of a CLAUDE.md / AGENTS.md at the top of the repository, if it has one (a GitHub copy leaves out .claude/CLAUDE.md and any symbolic link).`
     : `${seen}, and the lines of the repository's CLAUDE.md / AGENTS.md.`;
 }
 

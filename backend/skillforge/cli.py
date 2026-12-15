@@ -98,11 +98,12 @@ def _source_lines(view: dict[str, Any], now: float | None = None) -> list[str]:
     return lines
 
 
-def _repo_arg(text: str | None, *, fresh: bool = False, extra: str = "") -> str | None:
+def _repo_arg(text: str | None, *, fresh: bool = False, rules_note: bool = False) -> str | None:
     """The folder to read for a repository argument. A folder (or nothing) is returned as it was typed and costs nothing; the link of a public
     GitHub repository is downloaded (the page's own code and limits: `resolve_repo`), a note about it goes to stderr (stdout stays what the command
     prints), and the folder of the copy is returned. `fresh` downloads again instead of reusing a young copy. A link that is refused, or
-    GitHub being out of reach, is a `RepoError`."""
+    GitHub being out of reach, is a `RepoError`. `rules_note` (the `plan` command) adds the sentence about which rules files a copy leaves out; it is fetched only here,
+    in the branch of a link, so a plain folder never imports the builder for it (slice CA review)."""
     if not text:
         return None
     if not _looks_like_link(text):
@@ -117,6 +118,11 @@ def _repo_arg(text: str | None, *, fresh: bool = False, extra: str = "") -> str 
     view = source_view(found)
     if view["kind"] != "github":
         return str(found.folder)
+    extra = ""
+    if rules_note:
+        from .builder.plans import GITHUB_COPY_NOTE
+
+        extra = GITHUB_COPY_NOTE
     for line in [*_source_lines(view), *([extra] if extra else [])]:
         print(line, file=sys.stderr)
     return str(found.folder)
@@ -740,10 +746,8 @@ def _run_plan(args: argparse.Namespace) -> int:
         text = Path(args.file).read_text(encoding="utf-8") if args.file else args.prompt
         if not text:
             raise ValueError("Give the task in words, or with --file FILE.")
-    from .builder.plans import GITHUB_COPY_NOTE
-
-    # a copy of a GitHub repository keeps the CLAUDE.md and AGENTS.md at the top but not .claude/CLAUDE.md, and the plan says so (the same sentence as the page's)
-    folder = _repo_arg(args.repo, extra=GITHUB_COPY_NOTE)
+    # a copy of a GitHub repository keeps a CLAUDE.md or AGENTS.md at the top but not .claude/CLAUDE.md, a symbolic link or a huge file, and the plan says so (`rules_note`)
+    folder = _repo_arg(args.repo, rules_note=True)
     if again is not None:
         check_repo(again.repo_name, folder)  # before a model is asked
     provider = None
@@ -1221,7 +1225,7 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--file", help="read the task from a text file")
     pl.add_argument("--again", metavar="PLAN.json", help="make a plan again from your answers (needs --answers): a plan saved with --json --save. Its request is kept, so give no task text; give --repo again if it had one")
     pl.add_argument("--answers", metavar="FILE.json", help="with --again: your answers, as {\"<the question's words, as the plan printed them>\": \"<your answer>\"}; capitals and spacing do not matter")
-    pl.add_argument("--repo", help="the repository the task is about, a folder or the link of a public GitHub repository: measures the size of the change and finds its rules (a copy of a link holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md)")
+    pl.add_argument("--repo", help="the repository the task is about, a folder or the link of a public GitHub repository: measures the size of the change and finds its rules (a copy of a link keeps a CLAUDE.md or AGENTS.md at the top of the repository, but not .claude/CLAUDE.md or a symbolic link)")
     pl.add_argument("--no-ai", action="store_true", help="send nothing to a model: plan only what code can measure")
     pl.add_argument("--type", choices=["feature", "bugfix", "refactor", "migration", "docs", "investigation", "other"], help="the kind of task (needed with --no-ai; otherwise the model reads it)")
     pl.add_argument("--tier", type=int, choices=[0, 1, 2, 3], help="ask for at least this much process (it can only raise the tier)")

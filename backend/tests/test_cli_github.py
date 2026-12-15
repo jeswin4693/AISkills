@@ -116,6 +116,19 @@ def test_reading_a_folder_does_not_import_the_builder():
     assert done.stdout.split() == ["False", "False"], done.stderr  # not by importing the CLI, and not by a folder argument either
 
 
+def test_plan_on_a_folder_does_not_import_the_builder_either(tmp_path):
+    """Slice CA review: the note about a copy's rules files was imported from the builder on EVERY `plan`, so a plain folder paid for the database layer again (a probe: `skillforge.builder`
+    and `sqlalchemy` loaded, 2 seconds more). The note is fetched only when the argument is a link."""
+    (tmp_path / "core.py").write_text("def shared():\n    return 1\n", encoding="utf-8")
+    child = (
+        "import sys; from skillforge import cli; "
+        "code = cli.main(['plan', 'rename the function shared in core.py to shared_value', '--repo', sys.argv[1], '--no-ai']); "
+        "print('RESULT', code, 'skillforge.builder' in sys.modules, 'sqlalchemy' in sys.modules)"
+    )
+    done = subprocess.run([sys.executable, "-c", child, str(tmp_path)], cwd=BACKEND, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(BACKEND)})
+    assert done.stdout.split()[-4:] == ["RESULT", "0", "False", "False"], done.stderr
+
+
 @pytest.mark.parametrize("text", [
     "https://github.com/a/b", "http://github.com/a/b", "github.com/a/b", "www.github.com/a/b", "GITHUB.COM/a/b", "  https://github.com/a/b  ", "ftp://example.org/x",
     "https://gitlab.com/a/b", "github.com", "www.github.com", "ssh://git@github.com/a/b.git",
@@ -172,7 +185,7 @@ def test_the_help_of_plan_repo_does_not_say_a_link_has_no_rules_files(capsys):
         cli.main(["plan", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "finds its rules" in text and "a link has no CLAUDE.md" not in text and "only source files are downloaded" not in text
-    assert "CLAUDE.md and AGENTS.md at the top" in text and ".claude/CLAUDE.md" in text
+    assert "keeps a CLAUDE.md or AGENTS.md at the top of the repository" in text and ".claude/CLAUDE.md" in text and "symbolic link" in text
 
 
 @pytest.fixture

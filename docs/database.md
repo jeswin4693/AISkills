@@ -46,6 +46,33 @@ without the skill, how many cases there are and how many are done (the progress 
 every case with its replies and checks; replies cut at 3,000 characters), the error and whether a retry can help. Not tied to a builder session, so deleting a
 session never touches it. A run that was `working` when the server stopped is marked failed and retryable at the next start.
 
+`suggest_runs` (migration 0004, [repository-page.md](repository-page.md)): one row per suggestion run on the Repository page: its status (`working`, `done`, `failed`), the repository's
+folder (**never sent back to a page**), its short name, the optional focus folder, whether ideas were asked for, the result as plain data, the error and whether a retry can help, and
+the person it belongs to. Like `eval_runs` it is not tied to a builder session.
+
+`plan_sessions` (migration 0011, [plan-approval.md](plan-approval.md)): one row per Task Plan that is kept: its status (`open` or `approved`), the request as planned, the repository's short name,
+the mode (`model` or `facts only`), **the plan as the planner made it** (without the Markdown, which is written again each time the plan is read), the person's answers, a revision number
+that moves with every change, when it was approved and **the approval** (the fingerprint of the plan and the answers it covered, the tier, the revision), the events (made, answers saved,
+approved, reopened) and, for a plan made again from an earlier one's answers (migration 0012), where it came from. Deleting the earlier plan leaves the new one whole: the link is a plain id.
+
+`task_runs` (migrations 0013 and 0014, [runner.md](runner.md)): one row per in-app run of an approved plan: the plan it was started from and **the approval's fingerprint at that moment**, the tier, the
+request, the repository's short name and (never returned) its place, the status (`working`, `paused`, `done`, `stopped`, `failed`) and the outcome code its verdict is written from, a revision that
+moves with every person action and every pause (so a click can only act on the state the person saw), the reading and model-token budgets, the run's state, the pause (a question or a budget) while
+it waits, the error and whether a retry can help, whether the person asked it to stop, the most lines it may change and, from migration 0016, what the person chose for checks.
+
+`task_checks` (migration 0015, [check-the-change.md](check-the-change.md)): one row per "Check the change" of a run: its run (deleted with the run), the status (`working`, `done`, `failed`), the
+outcome code the headline is written from, which tests were chosen, the result as plain data, the error and a fingerprint of the proposals it was made for (so Apply can say what the last check found
+about **this** change, and notice a change made after it).
+
+`task_applies` (migrations 0017 and 0018, [apply-change.md](apply-change.md), [branch-commit.md](branch-commit.md)): one row per Apply of a run's change to the person's folder: its run (deleted with the
+run), the status (`applying`, `applied`, `interrupted`, `restore_failed`; `undone`, `failed`, `kept` once finished), the files and folders it wrote, a fingerprint of the change, the error and, once a branch
+commit was made from it, the commit's state (`committing`, `committed`, `interrupted`), branch name, full commit id, time and error.
+
+`users` and `user_models` (migrations 0006 and 0007, [accounts.md](accounts.md), [per-person-keys.md](per-person-keys.md); the hosted version, not in use): `users` is one row per person who signed in with
+Google: **a random 32-hex id this server made** (never the email, never Google's own id, so a folder named after it can hold nothing odd), Google's stable id (unique: the identity, since an email can change),
+the email, name and picture, the first and last sign-in and whether the owner has turned them off. `user_models` is one row per person who brought their own model: provider, model and **the key as
+ciphertext with its nonce, never in the clear**, deleted with the person. Since migration 0006 the rows a person makes carry their `user_id`; anything made before, or without a sign-in, belongs to the owner.
+
 Generated files of a session are in `<data folder>\builds\<session id>\<skill name>\` until the session is
 discarded; **saving** copies a checked version into the library.
 
@@ -56,9 +83,10 @@ The migrations are configured in code (`Database.migrate`), and there is no `ale
 `versions/0001_build_sessions_and_jobs.py` with the next revision id and `down_revision`, written with
 `op.batch_alter_table` (SQLite cannot alter a table in place). The test
 `test_the_migration_creates_exactly_what_the_models_describe_and_is_safe_to_repeat` fails if the models and the
-migrations drift apart (and lists the tables it expects, so it changes when a table is added). Two migrations exist now.
-`0002_model_calls.py` only creates a table, so the in-place alteration of an existing table (`batch_alter_table`) has
-still not been tried.
+migrations drift apart (and lists the tables it expects, so it changes when a table is added). The migrations are the files in
+`versions/`, numbered in order; the folder is the list, and this page states no count of them, because the count is wrong with the next one. In-place changes
+of an existing table are done and tested: `0003`, `0004` and `0006` use `batch_alter_table`, and `0009` (a plain `ADD COLUMN`) has its own test.
+`tests/test_docs_facts.py` fails when a table has no paragraph on this page.
 
 ## Limits
 

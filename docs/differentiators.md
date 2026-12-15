@@ -96,6 +96,6 @@ that was changed. The next step costs little:
 
 1. ~~**Risk diff + `library rescan`**~~ (small): **built.** Immediately visible in the Library page, and it answers a real, documented attack.
 2. ~~**Evidence-linked skills + `library recheck`**~~ (medium): **built** (slice V, [evidence.md](evidence.md)).
-3. ~~**Canary behavioural scan**~~ (large, experimental): **built** (slice AG, [canary-scan.md](canary-scan.md)), as a command-line scan with measured results. Not built: a web page or API route for it.
+3. ~~**Canary behavioural scan**~~ (large, experimental): **built** (slice AG, [canary-scan.md](canary-scan.md)), first as a command-line scan with measured results; a web page and API routes for it came later, in slice AK ([canary-scan.md](canary-scan.md)).
 
 All three are built. Evidence-linked skills with code-level drift is still the one that uses the graph, which is the part of this project that is not a prompt.

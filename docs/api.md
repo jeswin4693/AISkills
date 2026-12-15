@@ -152,4 +152,5 @@ except through the sandbox.
 - **A running job cannot be cancelled.** Work is on threads; the way out is to wait for it. If the server stops, the
   work that was running is marked failed on the next start and can be retried.
 - Jobs run in this one server process, two at a time. This is a personal tool, not a job queue for many people.
-- Not yet covered over HTTP: suggestions and graph queries (step H5).
+- Suggestions (`/suggestions`) and the reads that draw the Repository page (`/repos/analyze`, `/repos/functions`, `/repos/calls`, `/repos/guide`) are covered over HTTP.
+  The graph's `symbols`, `impact`, `path` and `duplicates` queries are not: they exist only on the command line.

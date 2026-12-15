@@ -19,8 +19,9 @@ python -m skillforge suggest C:\path\to\repo --json --save report.json
 ```
 
 Options: `--max` (review suggestions to keep), `--max-ideas`, `--no-ideas`, `--focus <dir>`, `--no-cache`,
-`--no-history`. Providers: `gemini` and `openai` (verified live), plus `groq`, `openrouter`, `mistral` and
-`custom` (any OpenAI-compatible API), which share the same adapter but are only checked with a mock.
+`--no-history`. Providers: `gemini` (verified live) and `groq` (run live through the same service, as the backup model: [ai-engine.md](ai-engine.md)).
+`openai` shares the adapter, but the owner's key had no credits (a chat call returned 429), so it was never run live ([environment-notes.md](environment-notes.md)).
+`openrouter`, `mistral` and `custom` (any OpenAI-compatible API) share the same adapter and are only checked with a mock.
 
 ## The fact sheet
 

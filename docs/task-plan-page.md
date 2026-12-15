@@ -30,8 +30,8 @@ Nothing is run, and nothing in the repository is changed or created. Since slice
 ## What is sent to a model
 
 The page says it before anything is sent, with the same words the command prints. With a model: **the task text; the names and places (not the contents) of the files and functions the task mentions; file and language counts; and the lines of the repository's
-`CLAUDE.md` / `AGENTS.md`**. A test pins that a distinctive string inside a function body, and the person's folder path, never reach the model. With **Don't use a model** nothing is sent. A GitHub copy has no `CLAUDE.md` or `AGENTS.md` (only source files
-and README and doc files are downloaded), so no rule lines are sent and the plan's notes say its rules were not read.
+`CLAUDE.md` / `AGENTS.md`**. A test pins that a distinctive string inside a function body, and the person's folder path, never reach the model. With **Don't use a model** nothing is sent. A GitHub copy keeps the `CLAUDE.md` and `AGENTS.md` at the top of the repository (they count as doc files), so their rule lines are sent like a folder's;
+it has no `.claude/CLAUDE.md`, and the plan's notes say so.
 
 ## The route: `POST /api/plan`
 
@@ -58,7 +58,7 @@ Code: `backend/skillforge/builder/plans.py`, `api/plan.py`; page: `frontend/src/
 
 ## Limits (said plainly)
 
-- **Answering and approving is built (slice AN, [plan-approval.md](plan-approval.md)), but an answer is recorded, not checked, and the plan is not measured again from the answers.** Making a new plan from the request plus the answers is a later step.
+- **Answering and approving is built (slice AN, [plan-approval.md](plan-approval.md)), but an answer is recorded, not checked, and the plan it was given for is not measured again from the answers.** A new plan made from the request plus the answers is **Plan again with my answers** (slice AO, [plan-approval.md](plan-approval.md)).
 - A plan made with a model is **as good as the model's reading**; code checks that every quote is in the person's words and every named target is real, not that the reading is right or complete.
 - **The size reflects only the code the request names.** If the work turns out to touch other code, that was not measured. Only proven links count.
 - Token numbers are **estimates**, and they cover context to read and files to create, not the model's own reasoning or replies. Real use is not recorded anywhere yet.

@@ -16,7 +16,7 @@ your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
 
 The shortest way from a fresh clone to the app on your own screen. The graph and the facts-only ideas need **no key**; a model key is only for the parts that ask a model (Suggest, the Builder, the Testing Lab, the behaviour scan, the Task Plan). The steps below were done on a fresh clone in the first end-to-end walk ([the record](docs/superpowers/plans/2026-12-08-first-walk-slice-bb-task-4.md)).
 
-You need: **Python 3.13** (`uv` installs it), **Node 22**, and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
+You need: **Python 3.13** (`uv` installs it), **Node 22 or newer** (Next.js 16, the web UI's framework, needs at least 20.9; the Docker image uses 22 and the owner's machine runs 24), and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
 
 ```powershell
 # 1. Get the code and the Python side
@@ -46,15 +46,15 @@ Good to know: the very first command after installing is slower than later ones,
 
 ## Where it is going: more than skills (the Component Factory)
 
-The builder is being grown into four builders that share one app, one database, one library and one model service:
-a **skill** builder (built), then an **agent** builder (a Claude Code subagent file), a **plugin** builder (assembled from
-what is in your library) and an **MCP-server** builder. The approved plan, the phases and the rules are in
-[docs/component-factory.md](docs/component-factory.md).
+The builder was grown into three builders that share one app, one database, one library and one model service:
+a **skill** builder, an **agent** builder (a Claude Code subagent file) and a **plugin** builder (assembled from
+what is in your library). A fourth, an **MCP-server** builder, was built and then dropped (slice AY): MCP servers are read and checked here, not made.
+The approved plan, the phases and the rules are in [docs/component-factory.md](docs/component-factory.md).
 
 **Phase 0, the foundation, is built.** Nothing changes for skills; the app is ready for a second kind:
 
 - **A kind registry** (`skillforge/kinds/`): what the app can build, the checklist a requirement of that kind must fill, and
-  where it installs. Today it holds four kinds: the skill, the agent, the plugin and the MCP server.
+  where it installs. Today it holds four kinds: the skill, the agent, the plugin and the MCP server (a library kind only: nothing builds one since slice AY).
 - **One library per kind.** The skill library stays exactly where it was; every other kind gets its own folder, so names
   never collide. A kind is only ever a key looked up in the registry, never part of a file path.
 - **The static checks take a kind.** Every check runs for every kind; only the check of the definition file (for a skill,
@@ -117,7 +117,7 @@ AISkills/
 │   ├── skillforge/evaluate/  # the test harness: a skill's test cases run against a model, graded by code
 │   ├── skillforge/validate/  # static checks on any skill folder (run nothing)
 │   ├── skillforge/sandbox/   # the Linux Docker sandbox that generated scripts run in (fails closed)
-│   ├── skillforge/kinds/     # the kind registry: what the app builds (skill, agent, plugin and MCP server) and each one's checklist
+│   ├── skillforge/kinds/     # the kind registry: what the app builds (skill, agent, plugin and, library-only, MCP server) and each one's checklist
 │   ├── skillforge/hookcatalog/ # the only hooks a plugin may carry: three fixed scripts, typed options, pinned hashes
 │   ├── skillforge/library/   # versions per kind: import (checked), diff + risk diff, rescan, rollback, export, install, cite/recheck/refresh (no AI)
 │   ├── skillforge/evidence/  # the places a skill cites + the graph's facts about them, and the recheck (docs/evidence.md; no AI)
@@ -310,7 +310,7 @@ The box on the **Repository** page now takes the link of a **public GitHub repos
 
 Every command that takes a repository (`graph <command> <repo>`, `suggest`, `plan --repo`, `build --repo`, and `library cite|recheck|refresh --repo`) now takes the link of a **public GitHub repository** as well as a folder, for example
 `python -m skillforge graph stats https://github.com/owner/repo`. It is the page's own downloader (the same limits and safety rules), and the note about the download (where it came from, what was left out, that git history is missing) goes to stderr, so
-`--json` is still pure JSON. `cite`, `recheck` and `refresh` always download a fresh copy (they answer what the code is now); the others reuse a copy up to 15 minutes old; `plan` says a link has no `CLAUDE.md` or `AGENTS.md` (only source files are downloaded).
+`--json` is still pure JSON. `cite`, `recheck` and `refresh` always download a fresh copy (they answer what the code is now); the others reuse a copy up to 15 minutes old; `plan` says which rules file a copy leaves out (`.claude/CLAUDE.md`; the `CLAUDE.md` and `AGENTS.md` at the top are kept).
 A refused link or an unreachable GitHub is one `error:` line with exit code 2, and a folder behaves exactly as before. 14 deliberate breaks were all caught and the real command ran against this repository's public link. **No independent review** (an adapter over
 code that was just reviewed). Details and limits: [docs/cli-github-links.md](docs/cli-github-links.md).
 
@@ -546,7 +546,7 @@ A plan of tier 2 or 3 says "the person approves this phase". Until now that was 
 - **Nothing else changed:** the sandbox's flags are not loosened, no model is asked, no route, no migration, no new library.
 - **Tried for real** (the real registry, a real install, the real locked box): jest 29.7.0 and 30.5.2, vitest 3.2.4 and 4.1.12, and the "no tests found" case of both.
 - **Tests:** backend 7,336 passed / 35 skipped / 0 failed on Windows (323 new; 6 of the skips are the opt-in live tests, which passed on their own), Linux git 7,310 passed / 61 skipped / 0 failed in 3 min 46 s, web 1,006 and a clean typecheck, browser 214 of 214 (the same steps as before); **76 deliberate breaks, all caught in the end** (72 the first time; 3 weak tests of mine strengthened, 1 equivalent change whose dead condition was deleted); no independent review.
-- **Limits, plainly:** a vitest older than 3.1 or from 5 on is refused; a bare `test.js` is not recognised; a report of more than about 800 tests is cut by the sandbox and is "could not run"; Python 3.13 and Node 22 only; mocha, ava, tap and jasmine are not read; Yarn and pnpm workspaces are the next slice (npm workspaces are read since slice BQ, and Yarn 1 and pnpm projects since slice BP).
+- **Limits, plainly:** a vitest older than 3.1 or from 5 on is refused; a bare `test.js` is not recognised; a report of more than about 800 tests is cut by the sandbox and is "could not run"; Python 3.13 and Node 22 only; mocha, ava, tap and jasmine are not read; Yarn and pnpm workspaces are read too (npm workspaces since slice BQ, Yarn 1 and pnpm projects since slice BP, Yarn and pnpm workspaces since slice BR).
 
 ## Yarn and pnpm projects in "Check the change" (slice BP)
 

@@ -36,7 +36,7 @@ Nothing was run. Git history is not downloaded, so facts that come from it (how 
 ```
 
 A copy that was reused says how old it is (`a copy from 4 minutes ago`). `graph stats` shows `Repository: owner/repo` (and `(branch NAME)`) instead of the folder the copy is kept in. `plan` adds one line:
-`CLAUDE.md and AGENTS.md are not downloaded, so the rules they hold are not read.`
+`A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over 200,000 bytes, so rules that live only there are not read.`
 
 A link that is refused (another site, `http`, a login, a port, a deeper path), a repository GitHub does not have (or a private one), and GitHub being out of reach are each **one line**, `error: ...`, with
 exit code 2 and no traceback; what was typed is not repeated.
@@ -46,7 +46,7 @@ A folder behaves exactly as before: same output, same errors, and `skillforge.bu
 ## Limits (said plainly)
 
 - **Public repositories only**, and it needs a network. No ssh addresses, no other hosts, no `git clone`.
-- **No git history.** Facts that come from it (how often a file changes, the commit) are missing, and a copy has **no `CLAUDE.md` or `AGENTS.md`** (only source files are downloaded), so `plan` reads no rules from a link and says so.
+- **No git history.** Facts that come from it (how often a file changes, the commit) are missing, and a copy has **no `.claude/CLAUDE.md`** (the `CLAUDE.md` and `AGENTS.md` at the top are kept, as documents), so `plan` reads the rules of those two from a link and says what it leaves out.
 - **`build --repo LINK`** records the idea's evidence from the copy that is current when the build ends. The web page can pin the exact copy an idea was made from (a run records it); the command line has no stored run, so if the
   copy is older than 15 minutes, or the repository has changed since the suggest report was made, the places are looked up in newer code. `library cite` on a link records no commit.
 - **Windows path length.** A file whose path would not fit on the disk is skipped and counted as `paths too long for this disk`; a deep data folder (for example a scratch folder inside another long path) makes that count larger.

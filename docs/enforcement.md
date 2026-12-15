@@ -9,7 +9,7 @@ It is **off unless the person asks for it** (a checkbox on the Task Plan page, o
 | Question | Answer |
 |---|---|
 | What is a hook? | A program Claude Code starts at a fixed moment (before a tool runs, after it, when a session ends). If it exits with code 2, Claude Code **stops the action** and shows the program's message to the model. |
-| Why is one needed here? | A skill is only advice: an agent can ignore it. The plan says "change only these files", and a hook is the way Claude Code lets a program say "no" before a tool runs. (Permission rules also exist; they are not built here.) |
+| Why is one needed here? | A skill is only advice: an agent can ignore it. The plan says "change only these files", and a hook is the way Claude Code lets a program say "no" before a tool runs. (Permission rules also exist; this step does not use them. Slice BM later added a suggested set, written as data you may copy: [permission-suggestions.md](permission-suggestions.md).) |
 | How does it work inside? | Claude Code writes one JSON message on the program's input (the tool, the file, the folder), the program decides, and its exit code is the answer. |
 | Where else is this used? | Any team that wants a rule that is not optional: "never edit generated files", "no edits outside `src/`", "no writes to production config". In an ERP project: "this change request may touch the sales-order posting code and its tests, and nothing else." |
 | A tiny example | The plan allows `src/util.py`. Claude asks to write `src/other.py`. The hook says: `'src/other.py' is not one of the files the approved plan task-ab12cd34 lets you change.` The write does not happen. |

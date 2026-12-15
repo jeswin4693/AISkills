@@ -98,12 +98,12 @@ where, and how many.** No `git` program is run and no key is needed.
 it): the download now reads whatever has arrived (`read1`), so the deadline is looked at after every receive, and a test with a real HTTP response trickling bytes over a socket pair ends at the deadline instead of after the whole body; (b) a Content-Length
 written with a superscript digit passed `isdigit()` and then crashed `int()` (a 500 from an odd header): only plain ASCII digits count now; (c) after the 200 MB budget was spent, later entries were still decompressed before being skipped, so a crafted
 80 MB zip of identical files cost about 77 seconds of CPU (local use only): every decompressed byte now counts, skipped entries included, and a read never goes past the room that is left, so at most the budget plus one byte is ever decompressed (a test counts
-both the entries opened and the bytes read). **Not reproduced, still open risks:** pruning can delete a copy another request is reading (no reference counting across repositories), and a data folder inside a git work tree lets `git ls-files` and `git log` see the parent
+both the entries opened and the bytes read). **Not reproduced, open risks at the time (both were closed afterwards, in slice AK: a copy opened in the last 15 minutes is never pruned, and git never looks above the data folder):** pruning can delete a copy another request is reading (no reference counting across repositories), and a data folder inside a git work tree lets `git ls-files` and `git log` see the parent
 repository. The reviewer also noted, and left alone, that the page's TypeScript link reader accepts forms the server refuses (the server decides, so the only effect is a later error).
 
 ## What is not here
 
-* (The command line takes a link too since slice AA: [cli-github-links.md](cli-github-links.md). Its limits are the same, and a copy has no `CLAUDE.md` or `AGENTS.md`, which `plan` says.)
+* (The command line takes a link too since slice AA: [cli-github-links.md](cli-github-links.md). Its limits are the same, and a copy has the `CLAUDE.md` and `AGENTS.md` at the top of the repository but not `.claude/CLAUDE.md`, which `plan` says.)
 * Private repositories, submodules (GitHub's zip leaves them out), Git LFS contents (only pointers), other hosts (GitLab, Bitbucket), and the repository's git history.
 * A repository whose zip is over 80 MB cannot be read from a link; clone it and give the folder.
 * (The drawn architecture map was built afterwards, in slice Z, and works for a link exactly as for a folder: [architecture-map.md](architecture-map.md). A flat repository such as a three-file one is one box, and the page says so.)

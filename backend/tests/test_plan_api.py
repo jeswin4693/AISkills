@@ -221,14 +221,37 @@ def test_an_empty_repository_box_means_no_repository(make):
 # ---- a GitHub link ---------------------------------------------------------------------------------------------
 
 
-def test_a_link_is_downloaded_named_by_owner_and_repo_and_says_its_rule_files_were_not_read(served, make):
+def test_a_link_is_downloaded_and_named_by_owner_and_repo(served, make):
     served["files"] = dict(SMALL)
     r = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True})
     doc = r.json()
     assert r.status_code == 200 and doc["repo"] == "acme/shop-api" and doc["source"]["kind"] == "github" and served["calls"] == 1
-    assert any("CLAUDE.md and AGENTS.md are not downloaded" in n for n in doc["notes"])
     assert any(m["text"] == "parse_config" and not m["ambiguous"] for m in doc["mentions"])
     assert not managed_path_leaks(doc) and "acme/shop-api" in doc["markdown"]
+
+
+def test_a_link_whose_copy_holds_a_rules_file_reads_its_rules_and_does_not_say_it_was_not_downloaded(served, make):
+    """Slice CA. SMALL has a CLAUDE.md with 3 rules, and a copy keeps CLAUDE.md and AGENTS.md from the top of the repository: the plan must read them, and the note must not deny it
+    (the old note said "CLAUDE.md and AGENTS.md are not downloaded" with this very archive)."""
+    served["files"] = {**SMALL, "AGENTS.md": "# Agents\n\n- Keep the diff small.\n"}
+    doc = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True}).json()
+    assert doc["rules_found"] == 4
+    assert {r["source"] for r in doc["rules"]} == {"CLAUDE.md", "AGENTS.md"}
+    assert not any("are not downloaded" in n or "rules they hold are not read" in n for n in doc["notes"])
+    assert "are not downloaded" not in doc["markdown"] and "rules they hold are not read" not in doc["markdown"]
+
+
+def test_the_note_for_a_link_says_what_a_copy_really_leaves_out(served, make):
+    """Only `.claude/CLAUDE.md` and a rules file over the document size limit are left out of a copy, so the note says exactly that (the size is the code's own constant)."""
+    from skillforge.builder import github as gh
+
+    served["files"] = dict(SMALL)
+    notes = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True}).json()["notes"]
+    note = next(n for n in notes if ".claude/CLAUDE.md" in n)
+    assert note == (
+        f"A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over {gh.MAX_DOC_FILE:,} bytes, "
+        "so rules that live only there are not read."
+    )
 
 
 # ---- hosted ------------------------------------------------------------------------------------------------

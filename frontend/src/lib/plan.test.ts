@@ -127,11 +127,15 @@ describe("sentSummary", () => {
     );
   });
 
-  it("says a GitHub copy has no rule files to send", () => {
+  it("says a GitHub copy sends the lines of the CLAUDE.md / AGENTS.md at the top of the repository, and never says no rule lines are sent", () => {
+    // slice CA: a copy keeps those two files (a probe read 3 rules from one), so the old "no rule lines are sent" was a wrong statement about what leaves this computer
     const s = sentSummary(form({ repo: "https://github.com/owner/repo" }));
-    expect(s).toContain("names and places (not the contents)");
-    expect(s).toContain("A GitHub copy has no CLAUDE.md or AGENTS.md");
-    expect(s).not.toContain("the lines of the repository's");
+    expect(s).toBe(
+      "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, "
+        + "and the lines of the CLAUDE.md / AGENTS.md at the top of the repository (a GitHub copy has no .claude/CLAUDE.md).",
+    );
+    expect(s).not.toContain("no rule lines");
+    expect(s).not.toContain("has no CLAUDE.md or AGENTS.md");
   });
 });
 

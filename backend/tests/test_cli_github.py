@@ -154,11 +154,25 @@ def test_source_lines_say_what_was_left_out_in_words():
 # ---- plan, build and the evidence commands -----------------------------------------------------------------------------
 
 
-def test_plan_on_a_link_says_the_rules_files_are_not_downloaded(served, capsys):
-    """A copy holds only source files, so a repository's CLAUDE.md and AGENTS.md are not in it: the plan must not quietly report 'no rules'."""
+def test_plan_on_a_link_reads_the_rules_files_a_copy_holds_and_says_what_it_leaves_out(served, capsys):
+    """Slice CA. A copy keeps CLAUDE.md and AGENTS.md from the top of the repository (and not `.claude/CLAUDE.md`): the plan reads their rules, and the note says what is really
+    left out. (It used to say they were "not downloaded", with a CLAUDE.md in the copy.)"""
+    served["files"] = {**served["files"], "CLAUDE.md": "# Rules\n\n- Never commit secrets.\n- Keep functions small.\n", "AGENTS.md": "- Keep the diff small.\n"}
     code, out, err = run(capsys, "plan", "rename the function shared in core.py to shared_value", "--repo", LINK, "--no-ai")
-    assert code == 0 and "Read acme/shop-api from GitHub" in err
-    assert "CLAUDE.md" in err and "not downloaded" in err and "core.py" in out
+    assert code == 0 and "Read acme/shop-api from GitHub" in err and "core.py" in out
+    assert "3 listed, from 3 found" in out and "Never commit secrets." in out and "Keep the diff small." in out
+    for text in (out, err):  # (git history really is not downloaded, and says so: only the rules-files sentence was false)
+        assert "AGENTS.md are not downloaded" not in text and "rules they hold are not read" not in text
+    assert "not .claude/CLAUDE.md" in err and f"over {gh.MAX_DOC_FILE:,} bytes" in err
+
+
+def test_the_help_of_plan_repo_does_not_say_a_link_has_no_rules_files(capsys):
+    """Slice CA: `plan --help` said "a link has no CLAUDE.md or AGENTS.md: only source files are downloaded", which a probe disproved (a copy keeps the two at the top)."""
+    with pytest.raises(SystemExit):
+        cli.main(["plan", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "finds its rules" in text and "a link has no CLAUDE.md" not in text and "only source files are downloaded" not in text
+    assert "CLAUDE.md and AGENTS.md at the top" in text and ".claude/CLAUDE.md" in text
 
 
 @pytest.fixture

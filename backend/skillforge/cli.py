@@ -740,8 +740,10 @@ def _run_plan(args: argparse.Namespace) -> int:
         text = Path(args.file).read_text(encoding="utf-8") if args.file else args.prompt
         if not text:
             raise ValueError("Give the task in words, or with --file FILE.")
-    # a copy of a GitHub repository holds only source files: its CLAUDE.md and AGENTS.md are not in it, and the plan must say so
-    folder = _repo_arg(args.repo, extra="CLAUDE.md and AGENTS.md are not downloaded, so the rules they hold are not read.")
+    from .builder.plans import GITHUB_COPY_NOTE
+
+    # a copy of a GitHub repository keeps the CLAUDE.md and AGENTS.md at the top but not .claude/CLAUDE.md, and the plan says so (the same sentence as the page's)
+    folder = _repo_arg(args.repo, extra=GITHUB_COPY_NOTE)
     if again is not None:
         check_repo(again.repo_name, folder)  # before a model is asked
     provider = None
@@ -1219,7 +1221,7 @@ def _parser() -> argparse.ArgumentParser:
     pl.add_argument("--file", help="read the task from a text file")
     pl.add_argument("--again", metavar="PLAN.json", help="make a plan again from your answers (needs --answers): a plan saved with --json --save. Its request is kept, so give no task text; give --repo again if it had one")
     pl.add_argument("--answers", metavar="FILE.json", help="with --again: your answers, as {\"<the question's words, as the plan printed them>\": \"<your answer>\"}; capitals and spacing do not matter")
-    pl.add_argument("--repo", help="the repository the task is about, a folder or the link of a public GitHub repository: measures the size of the change and finds its rules (a link has no CLAUDE.md or AGENTS.md: only source files are downloaded)")
+    pl.add_argument("--repo", help="the repository the task is about, a folder or the link of a public GitHub repository: measures the size of the change and finds its rules (a copy of a link holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md)")
     pl.add_argument("--no-ai", action="store_true", help="send nothing to a model: plan only what code can measure")
     pl.add_argument("--type", choices=["feature", "bugfix", "refactor", "migration", "docs", "investigation", "other"], help="the kind of task (needed with --no-ai; otherwise the model reads it)")
     pl.add_argument("--tier", type=int, choices=[0, 1, 2, 3], help="ask for at least this much process (it can only raise the tier)")

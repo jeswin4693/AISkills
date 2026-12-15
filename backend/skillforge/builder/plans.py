@@ -18,9 +18,13 @@ from .errors import BadRequest, UpstreamError
 from .provider import env_provider
 from .repository import display_name, read_failure, resolve_repo, source_of, source_view
 
-# A copy of a GitHub repository holds source files and README and doc files only, so the plan must say its rule files were not read (the command says
-# the same: `plan --repo LINK`).
-GITHUB_COPY_NOTE = "CLAUDE.md and AGENTS.md are not downloaded, so the rules they hold are not read."
+# A copy of a GitHub repository holds source files and README and doc files, and the doc files include the CLAUDE.md and AGENTS.md at the top of the repository
+# (`guide.docs.is_doc_path`), so their rules ARE read (slice CA: this note used to say they were not downloaded, and a test with a CLAUDE.md in the copy passed it).
+# What a copy leaves out is `.claude/CLAUDE.md` (it is not a doc path) and a document over `github.MAX_DOC_FILE` bytes. The command says the same: `plan --repo LINK`.
+GITHUB_COPY_NOTE = (
+    f"A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over {github.MAX_DOC_FILE:,} bytes, "
+    "so rules that live only there are not read."
+)
 
 
 def _other_repository(expected: str, given: str) -> str:

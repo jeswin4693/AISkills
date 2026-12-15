@@ -2,7 +2,7 @@
 
 A link is parsed by a strict list, the repository is **downloaded as a zip** (never cloned: a clone can run hooks, filters and
 submodule addresses that the repository itself controls, and has no size limit), and **unpacked by code that decides every file's name
-and place**: only source files in a language the graph reads, never a link, never a name that could leave the folder, with limits on how
+and place**: source files in a language the graph reads and README and doc files, never a link, never a name that could leave the folder, with limits on how
 many files and how many bytes. The result is a snapshot folder that the rest of the pipeline reads like any other folder.
 
 Nothing is run, no git is used, and no key is needed (public repositories only). The download goes only to `codeload.github.com` over

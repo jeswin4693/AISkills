@@ -561,7 +561,7 @@ export interface RiskyFile {
 }
 
 /** What the graph says about a folder. Computed from parsed code; no model took part. */
-/** Where a repository was read from. A GitHub link is downloaded (public repositories only, source files only, nothing run) into a copy on this computer. */
+/** Where a repository was read from. A GitHub link is downloaded (public repositories only, source files and README and doc files only, nothing run) into a copy on this computer. */
 export type RepoSource =
   | { kind: "folder" }
   | {

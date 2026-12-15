@@ -36,7 +36,7 @@ Nothing was run. Git history is not downloaded, so facts that come from it (how 
 ```
 
 A copy that was reused says how old it is (`a copy from 4 minutes ago`). `graph stats` shows `Repository: owner/repo` (and `(branch NAME)`) instead of the folder the copy is kept in. `plan` adds one line:
-`A copy from GitHub holds the CLAUDE.md and AGENTS.md at the top of the repository, but not .claude/CLAUDE.md and not a rules file over 200,000 bytes, so rules that live only there are not read.`
+`A copy from GitHub keeps a CLAUDE.md or AGENTS.md at the top of the repository, but not .claude/CLAUDE.md, not a symbolic link and not a rules file over 200,000 bytes (nor any document past the first 60), so rules that live only there are not read.`
 
 A link that is refused (another site, `http`, a login, a port, a deeper path), a repository GitHub does not have (or a private one), and GitHub being out of reach are each **one line**, `error: ...`, with
 exit code 2 and no traceback; what was typed is not repeated.
@@ -46,7 +46,7 @@ A folder behaves exactly as before: same output, same errors, and `skillforge.bu
 ## Limits (said plainly)
 
 - **Public repositories only**, and it needs a network. No ssh addresses, no other hosts, no `git clone`.
-- **No git history.** Facts that come from it (how often a file changes, the commit) are missing, and a copy has **no `.claude/CLAUDE.md`** (the `CLAUDE.md` and `AGENTS.md` at the top are kept, as documents), so `plan` reads the rules of those two from a link and says what it leaves out.
+- **No git history.** Facts that come from it (how often a file changes, the commit) are missing, and a copy has **no `.claude/CLAUDE.md`** and **no symbolic link** (a plain `CLAUDE.md` or `AGENTS.md` at the top is kept, as a document), so `plan` reads the rules of those two from a link and says what it leaves out.
 - **`build --repo LINK`** records the idea's evidence from the copy that is current when the build ends. The web page can pin the exact copy an idea was made from (a run records it); the command line has no stored run, so if the
   copy is older than 15 minutes, or the repository has changed since the suggest report was made, the places are looked up in newer code. `library cite` on a link records no commit.
 - **Windows path length.** A file whose path would not fit on the disk is skipped and counted as `paths too long for this disk`; a deep data folder (for example a scratch folder inside another long path) makes that count larger.
@@ -55,7 +55,7 @@ A folder behaves exactly as before: same output, same errors, and `skillforge.bu
 ## Checked
 
 - **Tests** (`tests/test_cli_github.py`, 40 tests, offline: the page's fake download stands in for GitHub and the real `cli.main` runs): each command above reads a link; the note goes to stderr and `--json` stays JSON; a branch link names its branch;
-  a young copy is reused by `graph` while `cite`, `recheck` and `refresh` download fresh each time; a changed repository makes `recheck` say MISSING; `plan` says the rules files are not downloaded; `build` with a link records the evidence and a refused link stops it
+  a young copy is reused by `graph` while `cite`, `recheck` and `refresh` download fresh each time; a changed repository makes `recheck` say MISSING; `plan` says which rules files a copy leaves out, and reads the ones it keeps (its first wording said they were not downloaded, which was wrong: slice CA); `build` with a link records the evidence and a refused link stops it
   before a model is asked; refused links, a missing repository and an unreachable GitHub are one `error:` line with exit 2 and the typed text not repeated; a folder is unchanged and a child process shows that neither importing the CLI nor a folder argument loads the builder;
   and the cheap link check in `cli.py` agrees with the builder's own on 19 link-like and folder-like samples (so the two cannot drift apart). The whole backend suite: **2,569 passed, 3 skipped** (symbolic links).
 - **Deliberate breaks: 14, all caught** (a link treated as a folder, the note on stdout, `cite`/`recheck`/`refresh` reading a young copy, a refusal not caught in either branch of `main()`, `plan` losing its rules note, everything looking like a link, the builder imported at the top, `stats`

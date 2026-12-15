@@ -153,4 +153,4 @@ except through the sandbox.
   work that was running is marked failed on the next start and can be retried.
 - Jobs run in this one server process, two at a time. This is a personal tool, not a job queue for many people.
 - Suggestions (`/suggestions`) and the reads that draw the Repository page (`/repos/analyze`, `/repos/functions`, `/repos/calls`, `/repos/guide`) are covered over HTTP.
-  The graph's `symbols`, `impact`, `path` and `duplicates` queries are not: they exist only on the command line.
+  The graph's `symbols`, `impact`, `path` and `duplicates` queries are not: they exist only on the command line, and so do the full lists of hotspots and dead code (a page gets the top 10 and the counts).

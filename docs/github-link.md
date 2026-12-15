@@ -8,7 +8,7 @@ Plan: [superpowers/plans/2026-11-23-github-link-slice-y.md](superpowers/plans/20
 https://github.com/owner/repo  --parse (strict list)-->  GithubLink(owner, repo, branch)
         |
         +-- download GitHub's zip from codeload.github.com only (size and time limited, no other redirect)
-        +-- unpack it ourselves: source files only, safe names only, size limits, never a link
+        +-- unpack it ourselves: source files (and README and doc files), safe names only, size limits, never a link
         v
    <data dir>/github/<hash of owner/repo>/<default | ref-hash>/<time>-<hash>/owner__repo/...   (a "snapshot": a folder like any other;
                                                                                               the outer names are hashes, so a long or look-alike name cannot use up the path)
@@ -103,7 +103,7 @@ repository. The reviewer also noted, and left alone, that the page's TypeScript 
 
 ## What is not here
 
-* (The command line takes a link too since slice AA: [cli-github-links.md](cli-github-links.md). Its limits are the same, and a copy has the `CLAUDE.md` and `AGENTS.md` at the top of the repository but not `.claude/CLAUDE.md`, which `plan` says.)
+* (The command line takes a link too since slice AA: [cli-github-links.md](cli-github-links.md). Its limits are the same, and a copy keeps a plain `CLAUDE.md` or `AGENTS.md` at the top of the repository but not `.claude/CLAUDE.md` or a symbolic link, which `plan` says.)
 * Private repositories, submodules (GitHub's zip leaves them out), Git LFS contents (only pointers), other hosts (GitLab, Bitbucket), and the repository's git history.
 * A repository whose zip is over 80 MB cannot be read from a link; clone it and give the folder.
 * (The drawn architecture map was built afterwards, in slice Z, and works for a link exactly as for a folder: [architecture-map.md](architecture-map.md). A flat repository such as a three-file one is one box, and the page says so.)

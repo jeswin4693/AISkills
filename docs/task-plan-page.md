@@ -30,8 +30,8 @@ Nothing is run, and nothing in the repository is changed or created. Since slice
 ## What is sent to a model
 
 The page says it before anything is sent, with the same words the command prints. With a model: **the task text; the names and places (not the contents) of the files and functions the task mentions; file and language counts; and the lines of the repository's
-`CLAUDE.md` / `AGENTS.md`**. A test pins that a distinctive string inside a function body, and the person's folder path, never reach the model. With **Don't use a model** nothing is sent. A GitHub copy keeps the `CLAUDE.md` and `AGENTS.md` at the top of the repository (they count as doc files), so their rule lines are sent like a folder's;
-it has no `.claude/CLAUDE.md`, and the plan's notes say so.
+`CLAUDE.md` / `AGENTS.md`**. A test pins that a distinctive string inside a function body, and the person's folder path, never reach the model. With **Don't use a model** nothing is sent. A GitHub copy keeps a `CLAUDE.md` or `AGENTS.md` at the top of the repository (they count as doc files), so their rule lines are sent like a folder's;
+it leaves out `.claude/CLAUDE.md` and symbolic links, and the plan's notes say so.
 
 ## The route: `POST /api/plan`
 
@@ -62,7 +62,7 @@ Code: `backend/skillforge/builder/plans.py`, `api/plan.py`; page: `frontend/src/
 - A plan made with a model is **as good as the model's reading**; code checks that every quote is in the person's words and every named target is real, not that the reading is right or complete.
 - **The size reflects only the code the request names.** If the work turns out to touch other code, that was not measured. Only proven links count.
 - Token numbers are **estimates**, and they cover context to read and files to create, not the model's own reasoning or replies. Real use is not recorded anywhere yet.
-- For a GitHub link the rule files are not read (not downloaded), and each plan downloads a copy only if the last one is older than 15 minutes.
+- For a GitHub link only a `CLAUDE.md` or `AGENTS.md` at the top of the repository is read (a plain file under 200,000 bytes: `.claude/CLAUDE.md` and a symbolic link are not in a copy), and each plan downloads a copy only if the last one is older than 15 minutes.
 - Needs the local app; off in the hosted version.
 
 ## Checked

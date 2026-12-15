@@ -15,7 +15,7 @@ export interface OutcomeInfo {
 }
 
 /** The headline of a finished run. "Nothing was run" and "too few" are never worded as a pass. */
-export function outcomeInfo(outcome: EvalOutcome, o: { skillTokens: number; cases: number; minCases: number }): OutcomeInfo {
+export function outcomeInfo(outcome: EvalOutcome, o: { skillTokens: number; cases: number; minCases: number; weakCases?: number }): OutcomeInfo {
   switch (outcome) {
     case "helped":
       return { tone: "ok", title: "The skill helped", text: "The model passed more tests with the skill than it did without it. The tests it fixed are where the skill earns its tokens." };
@@ -33,12 +33,17 @@ export function outcomeInfo(outcome: EvalOutcome, o: { skillTokens: number; case
         title: "The skill made it worse",
         text: "The model passed fewer tests with the skill than without it. Read the failed checks below: it may be a weak test or a weak skill.",
       };
-    case "too_few":
+    case "too_few": {
+      const weak = o.weakCases ?? 0;
       return {
         tone: "info",
         title: "Too few test cases to say",
-        text: `Only ${o.cases} test case${o.cases === 1 ? "" : "s"} could be run. At least ${o.minCases} are needed before this says whether the skill helps.`,
+        text:
+          weak > 0
+            ? `Only ${o.cases - weak} of the ${o.cases} test case${o.cases === 1 ? " asks" : "s ask"} for anything the reply must contain. At least ${o.minCases} such cases are needed before this says whether the skill helps.`
+            : `Only ${o.cases} test case${o.cases === 1 ? "" : "s"} could be run. At least ${o.minCases} are needed before this says whether the skill helps.`,
       };
+    }
     case "with_only":
       return {
         tone: "info",
@@ -48,6 +53,14 @@ export function outcomeInfo(outcome: EvalOutcome, o: { skillTokens: number; case
     case "not_run":
       return { tone: "warn", title: "Nothing was run", text: "No test case could be run, so there is no result." };
   }
+}
+
+/** What to say under a verdict when some cases only say what the reply must NOT do: a reply that says nothing useful passes them, so they do not count toward the cases a
+ * verdict needs. The server decides which cases are weak (code reads the checks); "" when there are none. */
+export function weakNote(weakCases: number, cases: number, minCases: number): string {
+  if (weakCases <= 0) return "";
+  const many = weakCases > 1;
+  return `${weakCases} of the ${cases} test case${cases === 1 ? "" : "s"} only say what the reply must not do, so a reply that says nothing useful passes ${many ? "them" : "it"}. ${many ? "They do" : "It does"} not count toward the ${minCases} cases a verdict needs.`;
 }
 
 /** A few words for a list of earlier runs. */

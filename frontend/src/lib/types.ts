@@ -1276,6 +1276,7 @@ export interface EvalPreviewCase {
   message: string;
   message_cut: boolean;
   checks: EvalCheckSpec[];
+  weak?: boolean; // no check asks for anything the reply must contain, so a reply of nothing passes it (absent in an answer from before slice BY)
 }
 
 /** What a run of one version would do, before any model is asked. */
@@ -1320,6 +1321,7 @@ export interface EvalCase {
   message_cut: boolean;
   with_skill: EvalAttempt;
   baseline: EvalAttempt | null;
+  weak?: boolean; // see EvalPreviewCase.weak
 }
 
 export interface EvalTally {
@@ -1341,6 +1343,7 @@ export interface EvalResult {
   baseline: EvalTally | null;
   skipped: string[];
   cases: EvalCase[];
+  weak_cases?: number; // how many of the cases are weak; they do not count toward min_cases (a result saved before slice BY has none)
 }
 
 export interface EvalRun {

@@ -2706,11 +2706,11 @@ try {
   // Text-only skills with test cases a model can be asked, written the way the builder writes them (tests/cases.json).
   const labCases = (firstMessage) => JSON.stringify([
     { name: "short change", kind: "positive", input_description: "one sentence", expected_result: "a short title", covers: ["AC1"], run_input: firstMessage,
-      assertions: [{ kind: "first_line_max_chars", value: "50", why: "title at most 50 characters" }] },
+      assertions: [{ kind: "first_line_max_chars", value: "50", why: "title at most 50 characters" }, { kind: "regex", value: "^[A-Z][a-z]+ ", why: "starts with a verb" }] },
     { name: "no description", kind: "negative", input_description: "no description", expected_result: "a question", covers: ["AC1"], run_input: "commit message please",
       assertions: [{ kind: "regex", value: "\\?|please|describe", why: "asks what changed" }] },
     { name: "many changes", kind: "edge", input_description: "many changes", expected_result: "a short list", covers: ["AC1"], run_input: "Updated README, fixed a typo, bumped the version",
-      assertions: [{ kind: "max_lines", value: "6", why: "keeps it short" }] },
+      assertions: [{ kind: "max_lines", value: "6", why: "keeps it short" }, { kind: "contains", value: "docs", why: "says what changed" }] },
   ]);
   const labZip = (name, firstMessage = "fixed the login button alignment on mobile", extra = {}) => makeZip({
     [`${name}/SKILL.md`]: `---\nname: ${name}\ndescription: Writes a short commit message from a description of what changed.\n---\n# ${name}\n\nWrite a title of at most 50 characters, starting with a verb.\n`,
@@ -2879,6 +2879,25 @@ try {
     await page.getByRole("button", { name: "Run the tests" }).click();
     await page.getByText("Too few test cases to say", { exact: true }).waitFor({ timeout: 60000 });
     await shot(page, "47-lab-too-few");
+  });
+  await step("test cases that only say what the reply must not do do not count: the Lab says how many do, in words (slice BY)", async () => {
+    // two of the three cases pass when the model says nothing (a title limit alone, a line limit alone): the engine leaves them out of the count a verdict needs
+    const weak = JSON.stringify([
+      { name: "limit only", kind: "positive", input_description: "x", expected_result: "a short title", covers: ["AC1"], run_input: "fixed the login button alignment on mobile",
+        assertions: [{ kind: "first_line_max_chars", value: "50", why: "title at most 50 characters" }] },
+      { name: "no description", kind: "negative", input_description: "x", expected_result: "a question", covers: ["AC1"], run_input: "commit message please",
+        assertions: [{ kind: "regex", value: "\\?|please|describe", why: "asks what changed" }] },
+      { name: "lines only", kind: "edge", input_description: "x", expected_result: "a short list", covers: ["AC1"], run_input: "Updated README, fixed a typo, bumped the version",
+        assertions: [{ kind: "max_lines", value: "6", why: "keeps it short" }] },
+    ]);
+    const r = await importZip("lab-weak", labZip("lab-weak", "fixed the login button alignment on mobile", { "lab-weak/tests/cases.json": weak }));
+    assert.equal(r.status, 200, `importing lab-weak: ${JSON.stringify(r.body).slice(0, 300)}`);
+    await page.goto(UI + "/testing?name=lab-weak");
+    await page.getByRole("button", { name: "Run the tests" }).click();
+    await page.getByText("Too few test cases to say", { exact: true }).waitFor({ timeout: 60000 });
+    await page.getByText(/Only 1 of the 3 test cases ask for anything the reply must contain/).waitFor();
+    assert.equal(await page.getByText("The skill helped", { exact: true }).count(), 0, "three cases ran but only one counts, so no verdict is given");
+    await shot(page, "47b-lab-weak-cases");
   });
   await step("a case saved before cases could be run is shown with its name so it can be fixed, and the fixed one runs", async () => {
     const old = JSON.stringify([{ name: "old case", kind: "positive", input_description: "x", expected_result: "y", covers: ["AC1"] }]);

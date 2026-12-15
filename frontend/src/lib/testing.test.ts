@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   blockerAdvice, callsFor, checkWords, costText, failureLines, outcomeInfo, outcomeLabel, parseVersion, pickVersion, pollAfterAnswer, pollAfterMiss,
-  progressText, repeatNote, runChoices, runLine, sideSummary, staleNote, uniqueKeys,
+  progressText, repeatNote, runChoices, runLine, sideSummary, staleNote, uniqueKeys, weakNote,
 } from "./testing";
 import type { EvalAttempt, EvalCheckResult, EvalRunSummary, EvalTry } from "./types";
 
@@ -10,6 +10,24 @@ const attempt = (passes: boolean[], details: string[][] = []): EvalAttempt => {
   const tries: EvalTry[] = passes.map((p, i) => ({ reply: "r", cut: false, passed: p, checks: p ? [check(true)] : (details[i] ?? ["it failed"]).map((d) => check(false, d)) }));
   return { passed: passes.filter(Boolean).length, runs: passes.length, tries };
 };
+
+describe("weakNote", () => {
+  it("says nothing when every case asks for something, or when the server sent no count", () => {
+    expect(weakNote(0, 3, 3)).toBe("");
+  });
+
+  it("says one weak case passes on a reply of nothing and does not count", () => {
+    expect(weakNote(1, 4, 3)).toBe(
+      "1 of the 4 test cases only say what the reply must not do, so a reply that says nothing useful passes it. It does not count toward the 3 cases a verdict needs.",
+    );
+  });
+
+  it("uses the plural for several weak cases", () => {
+    expect(weakNote(2, 4, 3)).toBe(
+      "2 of the 4 test cases only say what the reply must not do, so a reply that says nothing useful passes them. They do not count toward the 3 cases a verdict needs.",
+    );
+  });
+});
 
 describe("outcomeInfo", () => {
   const o = { skillTokens: 392, cases: 3, minCases: 3 };
@@ -40,6 +58,25 @@ describe("outcomeInfo", () => {
     expect(r.tone).toBe("info");
     expect(r.text).toContain("Only 2");
     expect(r.text).toContain("3");
+  });
+
+  it("counts only the cases that ask for something when weak ones are why there were too few", () => {
+    const r = outcomeInfo("too_few", { ...o, cases: 3, weakCases: 1 });
+    expect(r.tone).toBe("info");
+    expect(r.title).toBe("Too few test cases to say");
+    expect(r.text).toBe("Only 2 of the 3 test cases ask for anything the reply must contain. At least 3 such cases are needed before this says whether the skill helps.");
+  });
+
+  it("agrees the verb with a single weak case", () => {
+    expect(outcomeInfo("too_few", { ...o, cases: 1, weakCases: 1 }).text).toBe(
+      "Only 0 of the 1 test case asks for anything the reply must contain. At least 3 such cases are needed before this says whether the skill helps.",
+    );
+  });
+
+  it("words too few exactly as before when no case is weak, and when the server sent no count", () => {
+    const before = "Only 2 test cases could be run. At least 3 are needed before this says whether the skill helps.";
+    expect(outcomeInfo("too_few", { ...o, cases: 2 }).text).toBe(before);
+    expect(outcomeInfo("too_few", { ...o, cases: 2, weakCases: 0 }).text).toBe(before);
   });
 
   it("never claims a result when the comparison was not run", () => {

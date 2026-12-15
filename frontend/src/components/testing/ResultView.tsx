@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Badge, Button, Card } from "@/components/ui";
-import { checkWords, failureLines, outcomeInfo, progressText, repeatNote, sideSummary, staleNote, uniqueKeys } from "@/lib/testing";
+import { checkWords, failureLines, outcomeInfo, progressText, repeatNote, sideSummary, staleNote, uniqueKeys, weakNote } from "@/lib/testing";
 import type { EvalAttempt, EvalCase, EvalRun } from "@/lib/types";
 
 const SIDE_TONE = { ok: "ok", warn: "warn", bad: "bad", none: "neutral" } as const;
@@ -116,7 +116,9 @@ export function ResultView({
     );
   }
   const r = run.result;
-  const info = outcomeInfo(r.outcome, { skillTokens: r.skill_tokens, cases: r.cases.length, minCases: r.min_cases });
+  const weak = r.weak_cases ?? 0;
+  const info = outcomeInfo(r.outcome, { skillTokens: r.skill_tokens, cases: r.cases.length, minCases: r.min_cases, weakCases: weak });
+  const weakText = r.outcome === "too_few" || r.outcome === "not_run" ? "" : weakNote(weak, r.cases.length, r.min_cases); // "too few" already says it
   const stale = staleNote(run.version, latestVersion);
   const note = repeatNote(r.runs);
   return (
@@ -136,6 +138,7 @@ export function ResultView({
         </p>
       </Alert>
       {stale && <Alert tone="info" title="A newer version exists">{stale}</Alert>}
+      {weakText && <p className="text-sm text-muted">{weakText}</p>}
       {note && r.runs < 3 && r.outcome !== "not_run" && <p className="text-sm text-muted">{note}</p>}
       <section>
         <h3 className="mb-2 font-semibold">Case by case</h3>

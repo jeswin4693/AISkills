@@ -65,10 +65,13 @@ could not be judged never passes.
   passed `not_contains`, `max_chars`, `max_lines`, `first_line_max_chars` and any pattern that can match nothing, so it could be counted as a
   good answer. A zero-width character is not "empty" (see the limits).
 - **A weak test.** Code can tell a test that needs nothing from the reply: every one of its checks is a "must not" kind (`not_contains`,
-  `max_chars`, `max_lines`, `first_line_max_chars`) or a pattern whose shortest match is zero characters (`.*`, `x?`, `fix|`, `x{0,3}`,
-  or a lookahead alone). `contains` and `starts_with` always need something. A check that cannot be read counts as needing something: code
-  never calls a test weak without evidence. The width is read from the parsed pattern (`needs_content` in `evaluate/grade.py`); the pattern
-  is never run for this.
+  `max_chars`, `max_lines`, `first_line_max_chars`) or a pattern that an empty reply passes: its shortest match is zero characters (`.*`, `x?`,
+  `fix|`, `x{0,3}`) and it does not demand text some other way. A zero-width pattern that still demands text is **not** weak: a positive
+  look-around whose own pattern must see a character (`(?=.*fix)`, `(?<=fix)`, `^(?=.*a)(?=.*b)`, the usual way to write "must contain both") or a
+  word boundary (`\b`). A negative look-around (`^(?!.*TODO)`), an anchor, an optional part, and a choice with an alternative that needs
+  nothing are weak. `contains` and `starts_with` always need something. A check that cannot be read counts as needing something: code
+  never calls a test weak without evidence. This is read from the parsed pattern (`needs_content` and `_demands_text` in `evaluate/grade.py`);
+  the pattern is never run for this.
 - **What a weak test costs.** It still runs, and it can still catch a format break (a title that is too long). But it **does not count toward
   the 3 cases a verdict needs** (`MIN_CASES`): with fewer than 3 strong cases the outcome is `too_few`, whatever the weak ones scored. The
   report, the command line and the Testing Lab name how many cases are weak, in words. This is the same rule for the check, the lab and the
@@ -136,10 +139,11 @@ the skill, so the skill adds nothing there. The first run of the same build said
   - A reply of only zero-width characters (U+200B and the like) is **not** treated as empty: Python does not count them as spaces, and a
     skill's own text may use them on purpose. A reply that is only those still passes the "must not" checks. A test pins this so it is a
     decision, not a gap nobody saw.
-  - A pattern that is only a lookahead (`(?=fix)`) is called weak even though it can fail on some replies. Calling it weak errs toward asking
-    for a stronger test; the cost is one warning on a test that was fine.
-  - **The case editor does not warn about a weak case yet.** The Testing Lab says so after a run, and the design step warns, but a person
-    editing cases by hand sees nothing until the next run.
+  - Where the parsed pattern cannot show that an empty reply passes it (`\B` is the example), code says the check needs text, so a test is
+    called weak only when code is sure. (The first version of this slice called a lookahead alone weak; the final review found that false
+    for `(?=.*fix)`, `(?<=fix)` and `\b`, and it was fixed.)
+  - **The case editor does not warn about a weak case yet.** The Testing Lab marks it in the list of what would run (before a model is asked)
+    and in the result, and the design step warns, but a person editing cases by hand sees nothing until they look at the Lab or run it.
   - **A run of one is not relabelled.** A verdict from `--runs 1` is still worded as before; only the behaviour scan says "ran once" (see [canary-scan.md](canary-scan.md)).
   - The example check grades the text of the example, so a skill whose example is a placeholder ("e") fails it on purpose: that is the finding.
 - The Builder page in the browser cannot ask for `--eval` yet (the command line can). **The Testing Lab page runs a saved skill's tests in the browser** (slice AD, [testing-lab.md](testing-lab.md)): it shows what would run and what it costs before asking, keeps the result, and says when a newer version exists.

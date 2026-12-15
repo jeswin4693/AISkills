@@ -167,19 +167,19 @@ The two sentences (pinned by tests, built by code):
 
 ## Result
 
-**Executed natively on `main`** (owner's rule: one branch; the skill's "branch first" was ruled out in the ledger), tasks 1 to 6, then one fresh review of the whole slice (its result is recorded below once it is in).
+**Executed natively on `main`** (owner's rule: one branch; the skill's "branch first" was ruled out in the ledger), tasks 1 to 6, then one fresh review of the whole slice (its result is recorded below, under "Final review").
 
 ### Tests (2026-12-15)
 
 | Run | Result |
 |---|---|
-| Backend, whole suite, `-n 6` | **9,223 passed / 42 skipped / 0 failed**, 7 min 56 s, exit 0. An earlier identical run executed all the same tests with 0 failures but lost its summary line, so it was run again with the exit code captured; counting its progress marks the same way gave the same 9,223 and 42. |
-| Web, `npm test` + `npm run typecheck` | 49 files, **1,027 passed**; typecheck clean. |
-| Browser suite (Edge, side ports 3100/8100) | **215 of 215** (214 before, plus one step for weak cases). |
+| Backend, whole suite, `-n 6`, **after the review fixes** | **9,256 passed / 42 skipped / 0 failed**, 9 min 43 s, exit 0 (the 33 new tests of the fix pass on top of the 9,223 of the first full run, which was 7 min 56 s, exit 0). One run of the same code in between printed **9,225 passed / 73 skipped**, exit 0: 31 tests that passed in the others were skipped, for a reason I did not find (the log had no skip reasons); the next run, with `-rs`, was back to 42 skipped and every skip reason was one of the usual ones (needs the internet, symbolic links the account cannot make, Windows file-name rules). An even earlier run lost its summary line because I had added `-q` to a config that already has it (`-qq` hides the summary). |
+| Web, `npm test` + `npm run typecheck`, after the review fixes | 50 files, **1,031 passed** (49 files and 1,027 before); typecheck clean. |
+| Browser suite (Edge, side ports 3100/8100), after the review fixes | **215 of 215**, exit 0 (214 before this slice, plus one step for weak cases that now also checks the two preview badges). |
 
 ### Deliberate breaks: 24, all caught
 
-23 were caught by the first test written for them; **1 was strengthened** (22); none were equivalent. Each was applied alone, the named tests run, and the file restored (`git status` clean after).
+23 were caught by the first test written for them; **1 was strengthened** (22); none were equivalent. Each was applied alone, the named tests run, and the file restored (`git status` clean after). **They were run before the final review's fix pass**; that pass added 33 backend tests and 4 web tests, each seen failing first (see "Final review"), and the breaks were not repeated on the changed `needs_content`.
 
 | # | Break | First failing test |
 |---|---|---|
@@ -218,8 +218,21 @@ The two sentences (pinned by tests, built by code):
 ### Stated, not fixed
 
 1. A reply of only zero-width characters is not called empty (pinned by a test, so it is a decision).
-2. A pattern that is only a lookahead is called weak.
-3. The case editor does not warn about a weak case; the Lab names it after a run.
-4. A one-run **eval** verdict is not relabelled (only the behaviour scan says it ran once).
-5. A scan saved before this slice keeps its old verdict text.
-6. The example row grades the example's text against the checks; it does not show that the skill produces it.
+2. The case editor does not warn about a weak case; the Lab marks it in the list of what would run and in the result.
+3. A one-run **eval** verdict is not relabelled (only the behaviour scan says it ran once).
+4. A scan saved before this slice keeps its old verdict text.
+5. The example row grades the example's text against the checks; it does not show that the skill produces it.
+
+(An earlier version of this list had "a pattern that is only a lookahead is called weak". The final review showed that was wider than stated and false for `(?=.*fix)`, `\b` and others; it was fixed, see below.)
+
+### Final review (one fresh reviewer, most capable model, read-only, told the Review Focus and the rulings but not my verdict)
+
+Verdict **"With fixes"**: 0 Critical, 2 Important, 9 Minor. It ran 303 backend and 52 web tests, fuzzed 200,000 random patterns through `needs_content` (0 exceptions, 0 empty-matching patterns called strong), and confirmed Review Focus 1 to 5 are pinned on both sides. I reproduced each Important claim myself before acting. **One fix pass, each fix test-first (RED seen, then GREEN):**
+
+| Finding | Re-graded | Test that failed first | Fix |
+|---|---|---|---|
+| A zero-width pattern that demands text is called weak: `(?=.*fix)`, `^(?=.*fix)(?=.*bug)`, `(?<=fix)`, `(?=.*fix).*`, `(?=fix)`, `\b` all failed on "ok" or "..." yet were called weak (a false sentence; "helped" could become "too few"; the repair was told to change a fine test) | Important (the spec's own definition is "can match the empty text") | `test_needs_content_by_kind_and_by_the_smallest_match_of_a_pattern` (8 new strong cases, 8 failed), `test_a_zero_width_pattern_that_demands_text_is_not_called_weak` (7 failed); the weak cases that must stay weak (`^(?!.*TODO)`, `(?=)`, `^`, `$`, `(?!fix)`, `(?:(?=.*a))?`, `(?=.*a)|`) and `test_a_pattern_called_weak_really_does_pass_an_empty_reply` (checks each against `re.search(p, "")` in the test, never in the product) guard against over-correcting | `_demands_text` in `evaluate/grade.py` walks the parsed pattern; `needs_content` uses it when the width is 0 |
+| The docs say the Lab marks and names weak cases; the web code does not (only `weak_cases` was read) | Important (a false doc claim and a person who spends model calls before learning a case will not count) | `ResultView.test.tsx` "name the weak case itself…" and `PreviewPanel.test.tsx` "marks the weak case and no other" (2 failed; the "no badge" guards pass) | a warn badge "asks for nothing the reply must contain" on the preview rows and the result rows (`WEAK_CASE_LABEL`, `WEAK_CASE_TITLE` in `lib/testing.ts`); the browser step now checks exactly 2 badges before anything is asked |
+| `a{4294967295}` raises `OverflowError` out of `assertion_problem`, so out of `needs_content` and every caller (minor 6 of the review: older, but a crash from a 13 character pattern and a function documented never to raise) | Important by effect, though not caused by this slice | `test_a_pattern_whose_repeat_count_overflows_is_refused_as_malformed_not_a_crash` | `re.compile` errors caught as `(re.error, OverflowError, RecursionError)` |
+
+Of the reviewer's 9 minors, one (the overflow, third row above) was re-graded Important by its effect and fixed. **The other 8 are in the ledger as `Final: minor (deferred)` and are not fixed**: (1) design-time wording "a reply that says nothing passes them" contradicts the empty-reply rule (the runtime sentence says "says nothing useful"); (2) "(only 'must not' checks)" is wrong for a pattern-only weak test; (3) the example row says "fails its own test" when a check could not run, and repeats a sentence for an empty example; (4) "make the example and the check agree" could lead a repair to loosen a correct check; (5) the weak sentence is missing from the failed-test branch of the build report row; (6) the example is graded on every `quality_checks` call (about 0.11 s per regex, 1.5 s for a slow one); (7) two stale sentences; (8) a pattern of one `.` counts as strong though a one-character reply passes it, and that is not in the Limits. The reviewer's "declined to judge" list (a trailing space stripped from a pattern, weak cases still counted in the pass totals, the compare row PASSED when the verdict is `too_few`, saved results keeping their old outcome, private `re._parser`, hosted mode) was ruled on in the ledger and every ruling stands.

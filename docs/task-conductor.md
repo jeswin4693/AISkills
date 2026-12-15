@@ -56,19 +56,32 @@ from the previous phase's **file**, not from the whole conversation (this is als
 
 ## When it stops and asks
 
-Triggers computed by code, not by the model feeling unsure:
+The plan lists **stop triggers**: fixed conditions in `conductor/process.py` (a tier gets the ones that apply to it: nine at tier 3). **A trigger is a promise the plan makes, not a guard.** Code acts on some of them, and
+only in some of the two places a plan is carried out: the **in-app run** ([runner.md](runner.md)) and a **Claude Code suite** ([suite.md](suite.md), [enforcement.md](enforcement.md)). Before slice BZ the plan listed them with
+no word about which, and the audit of limits (item 5) found that it promised more than the run does. **Now the plan says, next to each trigger, in four words:** **stops** (code refuses the step, or ends or pauses the run),
+**partly** (only in some cases, and the sentence says which), **not checked** (no code looks at it) and **cannot happen** (the run has no way to do it).
 
-1. A gap marked blocking is unanswered.
-2. An action would touch a file outside the plan's allowed paths.
-3. The change is much larger than planned.
-4. A new dependency, a secret, or network access appears.
-5. Tests fail twice.
-6. The budget is 80% used or exceeded.
-7. A mechanical rule would be violated (this is a hard block, not a question).
-8. Any tier 3 gate; any destructive action (delete, force, overwrite).
+| # | It stops and asks when | In the in-app run | In a Claude Code suite |
+|---|---|---|---|
+| 1 | A question marked blocking is still unanswered. | **stops**: The plan cannot be approved while one has no answer, and a run starts only from an approved plan. | **stops**: The same: a suite is made only from an approved plan. |
+| 2 | An action would touch a file the plan does not allow. | **stops**: The edit is refused and the model is told why. Three refusals end the run. | **partly**: Only if you turned the hook on, and only for Write, Edit and NotebookEdit. A shell command is not seen. |
+| 3 | A rule from the plan would be broken. This is a hard stop, not a question. | **not checked**: No rule is checked by code. Only the list of allowed files is. | **not checked**: No rule is checked by code. The skill asks the agent to follow them, and a person reviews each one. |
+| 4 | A destructive action is about to happen (delete, overwrite, force). | **cannot happen**: The run applies nothing and has no action that deletes a file. A person applies the diff. | **not checked**: The hook does not see shell commands such as rm or git. |
+| 5 | A new dependency, a secret, or network access appears. | **partly**: File names that look like a key or a secret are refused. An edit to a dependency list is not stopped: a check only says it could not test it. | **not checked**: Nothing looks for a new dependency, a secret or network use. |
+| 6 | The change grows much larger than the plan said. | **stops**: The plan names no size, so a limit on changed lines by tier stands in. A bigger proposal is refused, and the run pauses at 80%. | **not checked**: Nothing measures how much the change grows. |
+| 7 | The same test fails twice. | **partly**: Only when checks are turned on for the run: then two checks that fail the same test end it. Without checks no test is run. | **not checked**: Nothing counts test failures. |
+| 8 | The reading budget is 80% used or exceeded. | **stops**: The run pauses at 80% and asks you to continue or stop. A read that would pass 100% is refused. | **partly**: A script exits 2 at 80% of the budget, but the agent has to run it and report what it used. |
+| 9 | Any phase of a tier 3 task ends. | **not checked**: The run has no phases. It asks for one approval, the plan's, before it starts. | **partly**: Only if you turned the approval hook on: the next phase's file is refused until you have typed the approval. A shell command can still write it. |
 
-The model may also raise a doubt, but it must cite evidence (a quote from the prompt or a `file:line`). To avoid
-over-asking, doubts are batched at the start of a phase, and the work stops mid-phase only for new information.
+- **Where it is written:** `process.COVER`, looked up by the trigger's own text when a plan is **read** (the Markdown, the web page, what the runner shows the model). It is never stored, so a plan saved earlier shows it too and no
+  approval's fingerprint (which covers the stored plan) changes. A text the table does not know reads "not checked".
+- **Why it cannot go stale quietly:** every "stops" and "partly" names the test that shows it, and `tests/test_stop_cover.py` fails when that test is renamed or deleted. It also fails when the in-app run starts to read the phases
+  or the triggers, or gets a new kind of action (a delete would make "cannot happen" untrue): then the table is changed on purpose.
+- **The phases:** the plan's phases table (with "A person approves") is walked by the Claude Code suite, and only there. The in-app run does not walk the phases and asks one approval, the plan's, before it starts. The plan says so
+  under the table. The approvals of the phases are enforced only by the optional approval hook ([approval-marker.md](approval-marker.md)), and a shell command can still write the marker.
+- **Not built, and said so:** the in-app run walking the phases and asking their approvals; any check of a rule; a stop for a destructive action or a new dependency in a Claude Code suite. These are the large part of the audit's
+  item 5 and a decision for the owner ([the audit](superpowers/plans/2026-12-14-limits-audit.md)).
+- **Doubts the model raises:** the in-app run has an `ask` action, so the model can pause the run with a question. Nothing checks that the question cites evidence and nothing batches questions at the start of a phase: that part of the design is not built.
 
 ## Rules: honest about what can be guaranteed
 
@@ -89,6 +102,8 @@ names the rules that were cut (up to six, then a count) with their file and line
 the first 200 were read, so N were left out"). Which rules were cut is recorded while the file is read, so a short rule that merely ends with the mark's words is not reported as cut.
 Lines are counted the way an editor counts them (`\n`, `\r\n` and `\r`), so the line in a note is the line you will find. Measured on this repository's own `CLAUDE.md`: 28 rules,
 4 of them longer than 500 characters.
+
+**What is built of this (slice BZ, said plainly):** no rule from a rule file is checked by code. The plan lists each as "a person must review it" and says so ("No rule is checked by code"); the sentence it used to carry, "Enforcement comes with the hooks step", is gone, because the hooks step is built and enforces no rule. The one list code keeps to is the **files the work may change**: always in the in-app run, and in a Claude Code suite only with the optional hook, only for Write, Edit and NotebookEdit. A linter after each edit and a refusal to finish while an artifact is missing are design only.
 
 **What "never violate" can honestly mean:** a guarantee for mechanical rules, inside the tools we control. Not for
 judgment rules, and not for anything a model does outside those tools.

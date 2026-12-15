@@ -16,7 +16,7 @@ Nothing is run, and nothing in the repository is changed or created. Since slice
  Task plan   [Read by a model]      Read by gemini/... · 2 model calls · repository shop-api      [Copy as Markdown] [Download .md]
  1. What your request contains      You asked for: route returns the tax as well — "Make `route` in `api/routes.py` return the tax too."
  2. What it does NOT say            [Blocking] What should route return when the tax is zero?   ·   Assumptions (none used until approved)
- 3. Size and process                Tier 2: Feature or refactor ... signals, phases (reads / writes / done when / approval), when it stops and asks
+ 3. Size and process                Tier 2: Feature or refactor ... signals, phases (reads / writes / done when / approval) and a note that the in-app run does not walk them, when it stops and asks (a table: what the in-app run does and what a Claude Code suite does for each trigger)
  4. Rules that apply                7 listed, from 16 found ... No rule is checked by code
  5. Token plan (estimates)          Budget ... planned reading ... what to read in order, what was not planned, files it would create
  Notes · What was NOT checked

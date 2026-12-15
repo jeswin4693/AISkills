@@ -251,7 +251,7 @@ python -m skillforge sandbox-status                     # is a safe place to run
 
 A read-only plan for any software task: what your request contains (each item with your own quote, verified) and what it
 does **not** say (questions, assumptions), how big it is (measured from the code graph), which process phases it needs and
-when to stop and ask, which rules in `CLAUDE.md` apply, and a token plan (which exact functions to read instead of whole
+when to stop and ask (with, for each stop, what the in-app run and a Claude Code suite really do about it: some are only a promise), which rules in `CLAUDE.md` apply, and a token plan (which exact functions to read instead of whole
 files). It changes nothing and runs nothing ([docs/task-conductor.md](docs/task-conductor.md)).
 
 ```powershell

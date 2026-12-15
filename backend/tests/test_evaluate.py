@@ -6,6 +6,7 @@ No real model is used: a scripted fake answers differently when it is given the 
 
 from __future__ import annotations
 
+import importlib
 import json
 
 import pytest
@@ -18,7 +19,7 @@ from skillforge.build.models import Extraction
 from skillforge.evaluate import (
     EvalReport, LoadedSkill, Reply, assertion_problem, check_assertion, eval_checks, grade, load_files, needs_tools_reason, run_eval,
 )
-from skillforge.evaluate.grade import MAX_PATTERN
+from skillforge.evaluate.grade import EMPTY_REPLY, MAX_PATTERN, is_weak, needs_content
 from skillforge.evaluate.runner import BASELINE_SYSTEM, LIMITS, MIN_CASES
 from skillforge.library import Library
 from skillforge.providers import MockProvider, ProviderError
@@ -88,6 +89,56 @@ def test_a_check_that_cannot_be_run_or_could_hang_is_refused_and_never_crashes_t
 @pytest.mark.parametrize("fine", [r"^[A-Z][a-z]+ ", r"\?|please|describe", r"^(Add|Fix|Update)\b", r"\d{3}-\d{4}", "a|b"])
 def test_ordinary_patterns_are_accepted(fine):
     assert assertion_problem(a("regex", fine)) is None
+
+
+# ---- an empty reply, and checks that need nothing from the reply (slice BY) --------------------------------------
+
+NBSP, ZERO_WIDTH = chr(0xA0), chr(0x200B)  # built, not typed as escapes: the editor turns a typed escape into the real character
+grade_module = importlib.import_module("skillforge.evaluate.grade")  # the module: `skillforge.evaluate.grade` as an attribute is the function the package re-exports
+
+
+@pytest.mark.parametrize("kind, value", [
+    ("contains", "x"), ("not_contains", "x"), ("starts_with", "x"), ("regex", "x"),
+    ("max_chars", "50"), ("max_lines", "5"), ("first_line_max_chars", "50"),
+])
+@pytest.mark.parametrize("reply", ["", "  \n\t ", NBSP])
+def test_an_empty_or_blank_reply_fails_every_kind_of_check_with_one_reason(kind, value, reply):
+    r = check_assertion(a(kind, value), reply)
+    assert r.passed is False and r.detail == EMPTY_REPLY == "the reply is empty, so nothing was checked"
+
+
+def test_a_malformed_check_on_an_empty_reply_still_says_it_could_not_be_checked():
+    assert check_assertion(a("max_chars", "0"), "").detail.startswith("could not be checked")
+
+
+def test_a_reply_of_only_invisible_characters_is_not_called_empty():
+    """Stated limit (docs/evaluate.md): only whitespace counts as empty, so a zero-width space passes a 'must not' check. Pinned so a change is deliberate."""
+    assert check_assertion(a("not_contains", "x"), ZERO_WIDTH).passed is True
+
+
+@pytest.mark.parametrize("assertion, needs", [
+    (("contains", "x"), True), (("starts_with", "x"), True),
+    (("not_contains", "x"), False), (("max_chars", "50"), False), (("max_lines", "5"), False), (("first_line_max_chars", "50"), False),
+    (("regex", "fix"), True), (("regex", r"\bfix"), True), (("regex", "a|b"), True), (("regex", "x{1,3}"), True),
+    (("regex", ".*"), False), (("regex", "x?"), False), (("regex", r"\d*"), False), (("regex", "fix|"), False),
+    (("regex", "x{0,3}"), False), (("regex", "(?=fix)"), False),
+])
+def test_needs_content_by_kind_and_by_the_smallest_match_of_a_pattern(assertion, needs):
+    assert needs_content(a(*assertion)) is needs
+
+
+def test_a_check_that_cannot_be_judged_is_never_called_weak(monkeypatch):
+    assert needs_content(a("regex", "(")) is True  # not valid: refused elsewhere, never claimed weak
+    assert needs_content(a("max_chars", "fifty")) is True
+    monkeypatch.setattr(grade_module, "_sre_parser", None)  # a Python without the parser: no evidence, so no claim
+    assert needs_content(a("regex", ".*")) is True
+
+
+def test_a_test_is_weak_only_when_it_has_checks_and_none_needs_content():
+    assert is_weak([]) is False  # nothing to run is another warning's business
+    assert is_weak([a("max_lines", "5")]) is True
+    assert is_weak([a("max_lines", "5"), a("contains", "x")]) is False
+    assert is_weak([a("not_contains", "x"), a("regex", "x?")]) is True
 
 
 # ---- loading a skill -------------------------------------------------------------------------------

@@ -20,6 +20,12 @@ A pattern written by a person or a model and run on text written by a model coul
      text of a pattern can see every slow one (`\\w*\\w*\\w*\\w*x` has no nesting at all). A pattern that is stopped fails its check and says so.
 
 Only the first MAX_GRADED characters of a reply are searched.
+
+An empty reply (nothing but whitespace) fails EVERY check, with one reason. Four of the seven kinds (not_contains, max_chars, max_lines,
+first_line_max_chars) say only what a reply must NOT be, so an empty reply would pass them: a model that says nothing would pass a test.
+`needs_content` and `is_weak` let code find a test whose checks are all of that kind (or a pattern that can match nothing), without asking a
+model and without running the pattern: the parsed pattern's smallest possible match says whether it needs a character. Only whitespace counts
+as empty: a reply of only zero-width characters is not (a stated limit).
 """
 
 from __future__ import annotations
@@ -42,6 +48,7 @@ NUMERIC = {"max_chars", "max_lines", "first_line_max_chars"}
 MAX_PATTERN = 80
 MAX_GRADED = 20_000
 MAX_NUMBER = 1_000_000
+EMPTY_REPLY = "the reply is empty, so nothing was checked"
 REGEX_TIMEOUT = 1.5  # seconds one pattern may take on one reply; an ordinary one takes microseconds, the child process about 0.07 s to start
 _REPEATED_REPEAT = re.compile(r"[+*}]\s*\)\s*[+*{?]|\)\s*[+*]\s*[+*{]")  # (a+)+  (a*)*  (a+){2,}  (a|b*)+ ... (only used without the parser)
 _GROUP_THEN_REPEAT = re.compile(r"\([^()]*[+*][^()]*\)\s*[+*{]")  # a group containing a repeat, itself repeated (same)
@@ -136,6 +143,28 @@ def assertion_problem(a: Assertion) -> str | None:
     return None
 
 
+def needs_content(a: Assertion) -> bool:
+    """Whether a reply must contain something for this check to pass. `contains` and `starts_with` do; the four "must not" kinds never do; a pattern does when
+    its smallest possible match is at least one character (read from the parsed pattern, never by running it). **Never claims "weak" without evidence**: a check
+    that cannot be run, a pattern the parser cannot read, or a Python without the parser all answer True."""
+    if a.kind in ("contains", "starts_with"):
+        return True
+    if a.kind != "regex":
+        return assertion_problem(a) is not None  # a malformed number is not a claim about the check; a well formed "must not" check needs nothing
+    if _sre_parser is None or assertion_problem(a) is not None:
+        return True
+    try:
+        return _sre_parser.parse(a.value.strip()).getwidth()[0] > 0
+    except (re.error, RecursionError, OverflowError):  # pragma: no cover - assertion_problem has parsed the same text already
+        return True
+
+
+def is_weak(assertions: list[Assertion]) -> bool:
+    """A test with checks, none of which needs anything from the reply: a reply that says nothing useful passes it. A test with no checks is not weak,
+    it is not runnable (another warning says so)."""
+    return bool(assertions) and not any(needs_content(x) for x in assertions)
+
+
 def _search(pattern: str, text: str) -> tuple[bool | None, str]:
     """Whether the pattern is found in the text, judged in a child process that is killed after REGEX_TIMEOUT: (True or False, "") or
     (None, why it could not be judged). A check that could not be judged fails: it never passes without having run."""
@@ -166,6 +195,8 @@ def check_assertion(a: Assertion, reply: str) -> AssertionResult:
     if problem:
         return AssertionResult(a.kind, a.value, a.why, False, f"could not be checked: {problem}")
     text = reply.strip()
+    if not text:  # nothing was said: the "must not" kinds would all pass, which is a pass for doing nothing
+        return AssertionResult(a.kind, a.value, a.why, False, EMPTY_REPLY)
     value = a.value.strip()
     folded = text.casefold()
     passed, detail = False, ""

@@ -254,6 +254,18 @@ def test_the_note_for_a_link_says_what_a_copy_really_leaves_out(served, make):
     )
 
 
+def test_what_the_note_says_a_copy_leaves_out_is_really_left_out(served, make):
+    """Slice CA. The note names two things a copy does not hold: `.claude/CLAUDE.md` and a rules file over the document size limit. If the code ever kept either, the note would be
+    false again, so this serves both next to a good AGENTS.md and checks that only the good one is read."""
+    from skillforge.builder import github as gh
+
+    too_big = "- a rule\n" * 30_000
+    assert len(too_big) > gh.MAX_DOC_FILE
+    served["files"] = {**SMALL, "CLAUDE.md": too_big, "AGENTS.md": "- Keep the diff small.\n", ".claude/CLAUDE.md": "- A rule only the hidden folder holds.\n"}
+    doc = make([]).client.post("/api/plan", json={"task": TASK, "repo": LINK, "no_ai": True}).json()
+    assert doc["rules_found"] == 1 and [r["text"] for r in doc["rules"]] == ["Keep the diff small."]
+
+
 # ---- hosted ------------------------------------------------------------------------------------------------
 
 

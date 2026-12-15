@@ -2893,6 +2893,9 @@ try {
     const r = await importZip("lab-weak", labZip("lab-weak", "fixed the login button alignment on mobile", { "lab-weak/tests/cases.json": weak }));
     assert.equal(r.status, 200, `importing lab-weak: ${JSON.stringify(r.body).slice(0, 300)}`);
     await page.goto(UI + "/testing?name=lab-weak");
+    await page.getByText("What would run", { exact: true }).waitFor();
+    // before any model is asked, the two weak cases are marked in the list of what would run (the third case needs a character, so it is not)
+    assert.equal(await page.getByText("asks for nothing the reply must contain", { exact: true }).count(), 2, "the preview marks exactly the two weak cases");
     await page.getByRole("button", { name: "Run the tests" }).click();
     await page.getByText("Too few test cases to say", { exact: true }).waitFor({ timeout: 60000 });
     await page.getByText(/Only 1 of the 3 test cases ask for anything the reply must contain/).waitFor();

@@ -57,6 +57,10 @@ export function outcomeInfo(outcome: EvalOutcome, o: { skillTokens: number; case
 
 /** What to say under a verdict when some cases only say what the reply must NOT do: a reply that says nothing useful passes them, so they do not count toward the cases a
  * verdict needs. The server decides which cases are weak (code reads the checks); "" when there are none. */
+/** The badge on a test case none of whose checks needs anything from the reply (slice BY); the command line says the same words. */
+export const WEAK_CASE_LABEL = "asks for nothing the reply must contain";
+export const WEAK_CASE_TITLE = "Every check of this case says only what the reply must not do, so a reply that says nothing useful passes it. It does not count toward the cases a verdict needs.";
+
 export function weakNote(weakCases: number, cases: number, minCases: number): string {
   if (weakCases <= 0) return "";
   const many = weakCases > 1;

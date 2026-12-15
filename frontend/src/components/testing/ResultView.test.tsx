@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { EvalAttempt, EvalCase, EvalResult, EvalRun } from "@/lib/types";
 import { ResultView } from "./ResultView";
@@ -7,13 +7,20 @@ import { ResultView } from "./ResultView";
 // The page must say so, and must never contradict itself ("Only 3 test cases could be run. At least 3 are needed"). Nothing is sent: no request is made in these tests.
 
 const attempt: EvalAttempt = { passed: 1, runs: 1, tries: [{ reply: "r", cut: false, passed: true, checks: [] }] };
-const kase = (name: string): EvalCase => ({ name, kind: "edge", message: "m", message_cut: false, with_skill: attempt, baseline: attempt });
-const cases = (n: number) => Array.from({ length: n }, (_, i) => kase(`case ${i + 1}`));
+const kase = (name: string, weak?: boolean): EvalCase => ({
+  name, kind: "edge", message: "m", message_cut: false, with_skill: attempt, baseline: attempt, ...(weak === undefined ? {} : { weak }),
+});
+// a case the server marked weak, one it marked not weak, and one from a result saved before slice BY (no flag at all)
+const cases = (n: number, weakNames: string[] = []) =>
+  Array.from({ length: n }, (_, i) => {
+    const name = `case ${i + 1}`;
+    return kase(name, weakNames.includes(name) ? true : i % 2 === 1 ? false : undefined);
+  });
 
-function show(outcome: EvalResult["outcome"], n: number, weakCases?: number) {
+function show(outcome: EvalResult["outcome"], n: number, weakCases?: number, weakNames: string[] = []) {
   const result: EvalResult = {
     outcome, verdict: "v", limits: "The limits.", runnable: true, reason: "", runs: 3, calls: 6, skill_tokens: 100, min_cases: 3,
-    with_skill: { passed: n, total: n }, baseline: { passed: 1, total: n }, skipped: [], cases: cases(n), ...(weakCases === undefined ? {} : { weak_cases: weakCases }),
+    with_skill: { passed: n, total: n }, baseline: { passed: 1, total: n }, skipped: [], cases: cases(n, weakNames), ...(weakCases === undefined ? {} : { weak_cases: weakCases }),
   };
   const run: EvalRun = {
     id: "r1", status: "done", kind: "skill", name: "s", version: 1, tag: "v1", content_hash: "h", runs: 3, baseline: true,
@@ -52,5 +59,23 @@ describe("a result with weak cases", () => {
   it("adds no note when nothing was run", () => {
     show("not_run", 3, 3);
     expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});
+
+describe("the case rows of a result", () => {
+  const BADGE = "asks for nothing the reply must contain";
+
+  it("name the weak case itself, so a person need not work out which one the note means", () => {
+    show("too_few", 3, 1, ["case 1"]);
+    expect(screen.getAllByText(BADGE)).toHaveLength(1);
+    const row = screen.getByText("case 1").closest("li") as HTMLElement;
+    expect(within(row).getByText(BADGE)).toBeTruthy();
+    expect(within(screen.getByText("case 2").closest("li") as HTMLElement).queryByText(BADGE)).toBeNull(); // the server said weak: false
+    expect(within(screen.getByText("case 3").closest("li") as HTMLElement).queryByText(BADGE)).toBeNull(); // an older result: no flag, no claim
+  });
+
+  it("show no badge on any case of a result that has no weak case", () => {
+    show("helped", 3, 0);
+    expect(screen.queryByText(BADGE)).toBeNull();
   });
 });

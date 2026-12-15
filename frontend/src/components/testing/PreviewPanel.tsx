@@ -1,7 +1,7 @@
 "use client";
 
 import { Alert, Badge, Card } from "@/components/ui";
-import { blockerAdvice, checkWords, uniqueKeys } from "@/lib/testing";
+import { blockerAdvice, checkWords, uniqueKeys, WEAK_CASE_LABEL, WEAK_CASE_TITLE } from "@/lib/testing";
 import type { EvalPreview } from "@/lib/types";
 
 /** What a run would do: the test cases and their checks. Or, for a skill that cannot be run, why not and what a person can do. */
@@ -35,6 +35,7 @@ export function PreviewPanel({ preview, canEdit }: { preview: EvalPreview; canEd
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">{c.name}</span>
               <Badge>{c.kind}</Badge>
+              {c.weak && <Badge tone="warn" title={WEAK_CASE_TITLE}>{WEAK_CASE_LABEL}</Badge>}
             </div>
             <p className="mt-1 text-xs font-medium text-muted">Message sent</p>
             <pre className="whitespace-pre-wrap break-words rounded bg-surface-2 p-2 text-sm">

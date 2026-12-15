@@ -1,7 +1,9 @@
 "use client";
 
 import { Alert, Badge, Button, Card } from "@/components/ui";
-import { checkWords, failureLines, outcomeInfo, progressText, repeatNote, sideSummary, staleNote, uniqueKeys, weakNote } from "@/lib/testing";
+import {
+  checkWords, failureLines, outcomeInfo, progressText, repeatNote, sideSummary, staleNote, uniqueKeys, WEAK_CASE_LABEL, WEAK_CASE_TITLE, weakNote,
+} from "@/lib/testing";
 import type { EvalAttempt, EvalCase, EvalRun } from "@/lib/types";
 
 const SIDE_TONE = { ok: "ok", warn: "warn", bad: "bad", none: "neutral" } as const;
@@ -59,6 +61,7 @@ function CaseRow({ c }: { c: EvalCase }) {
       <div className="flex flex-wrap items-center gap-2">
         <h4 className="font-medium">{c.name}</h4>
         <Badge>{c.kind}</Badge>
+        {c.weak && <Badge tone="warn" title={WEAK_CASE_TITLE}>{WEAK_CASE_LABEL}</Badge>}
       </div>
       <details className="mt-1 text-sm">
         <summary className="cursor-pointer text-muted">Message sent</summary>

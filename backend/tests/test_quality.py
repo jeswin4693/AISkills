@@ -10,7 +10,7 @@ import pytest
 import yaml
 from test_skill_build import NOW, draft, round_one, round_two, run
 
-from skillforge.build.architect import DESIGN_SYSTEM
+from skillforge.build.architect import DESIGN_SYSTEM, DESIGN_SYSTEM_WITH_SCRIPTS
 from skillforge.build.models import Assertion, IOField, RequirementSpec, SkillTest, Step
 from skillforge.build.pipeline import _assemble, rebuild
 from skillforge.build.quality import (
@@ -283,8 +283,12 @@ def test_quality_warnings_do_not_hand_a_row_that_did_not_run_to_the_repair():
     assert any("can be run against a model" in line for line in said) and not any("passes its own test" in line for line in said)
 
 
-def test_the_architect_is_told_a_test_of_only_must_not_checks_passes_when_the_agent_says_nothing():
-    assert "passes when the agent says nothing" in DESIGN_SYSTEM and "requires something in the reply" in DESIGN_SYSTEM
+@pytest.mark.parametrize("prompt", [DESIGN_SYSTEM, DESIGN_SYSTEM_WITH_SCRIPTS], ids=["no scripts", "with scripts"])
+def test_the_architect_is_told_every_test_needs_a_check_that_requires_something_in_the_reply(prompt):
+    # the demand itself ("needs at least one", not "may have"), the checks that count, and the four kinds that do not: found by a deliberate break, which a looser test missed
+    assert "Every test needs at least one assertion that requires something in the reply" in prompt
+    assert "(contains, starts_with or a regex that needs a character)" in prompt
+    assert "a test of only not_contains, max_chars, max_lines or first_line_max_chars passes when the agent says nothing" in prompt
 
 
 def test_a_skill_saved_before_triggers_existed_still_loads_and_says_so():

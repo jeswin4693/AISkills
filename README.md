@@ -200,6 +200,12 @@ judges). It says whether the skill helped, adds nothing for the tokens it costs,
 skills that are only text; a skill that reads files or runs commands cannot be tested this way
 ([docs/evaluate.md](docs/evaluate.md)).
 
+Those checks can no longer be passed by saying nothing (slice BY). An empty reply now fails every check; a test case whose
+checks only say what a reply must *not* do (a title limit, a line limit) is marked **weak** and does not count toward the 3 cases
+a verdict needs; a quality warning says when a skill's worked example breaks its own test; and a clean behaviour scan of one
+run per task says it was one run and how to repeat it (`--runs 3`). What this still misses is in the Limits of
+[docs/evaluate.md](docs/evaluate.md) and [docs/canary-scan.md](docs/canary-scan.md).
+
 With `--scripts` the skill can ship helper scripts. Every script case runs in the Linux sandbox, and a skill whose
 scripts never ran is marked DRAFT ([docs/scripts.md](docs/scripts.md)).
 

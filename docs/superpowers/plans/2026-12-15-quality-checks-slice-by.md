@@ -167,4 +167,59 @@ The two sentences (pinned by tests, built by code):
 
 ## Result
 
-(filled in at the end of Task 6: tests, breaks, what was found, what is stated and not fixed)
+**Executed natively on `main`** (owner's rule: one branch; the skill's "branch first" was ruled out in the ledger), tasks 1 to 6, then one fresh review of the whole slice (its result is recorded below once it is in).
+
+### Tests (2026-12-15)
+
+| Run | Result |
+|---|---|
+| Backend, whole suite, `-n 6` | **9,223 passed / 42 skipped / 0 failed**, 7 min 56 s, exit 0. An earlier identical run executed all the same tests with 0 failures but lost its summary line, so it was run again with the exit code captured; counting its progress marks the same way gave the same 9,223 and 42. |
+| Web, `npm test` + `npm run typecheck` | 49 files, **1,027 passed**; typecheck clean. |
+| Browser suite (Edge, side ports 3100/8100) | **215 of 215** (214 before, plus one step for weak cases). |
+
+### Deliberate breaks: 24, all caught
+
+23 were caught by the first test written for them; **1 was strengthened** (22); none were equivalent. Each was applied alone, the named tests run, and the file restored (`git status` clean after).
+
+| # | Break | First failing test |
+|---|---|---|
+| 1 | `needs_content` says True for `not_contains` | `test_needs_content_by_kind_and_by_the_smallest_match_of_a_pattern` |
+| 2 | regex branch uses `getwidth()[0] >= 0` | same (7 cases fail) |
+| 3 | regex branch uses the longest match, `getwidth()[1] > 0` | same (6 cases fail) |
+| 4 | the empty-reply rule is deleted | `test_an_empty_or_blank_reply_fails_every_kind_of_check_with_one_reason` (22) |
+| 5 | the empty-reply rule runs before the malformed-check branch | `test_a_malformed_check_on_an_empty_reply_still_says_it_could_not_be_checked` |
+| 6 | `is_weak([])` is True | `test_a_test_is_weak_only_when_it_has_checks_and_none_needs_content` |
+| 7 | `outcome()` counts every case | `test_two_strong_cases_and_one_weak_are_too_few` |
+| 7b | `outcome()` boundary `<= MIN_CASES` | `test_the_skill_helped_when_the_model_passes_with_it_and_fails_without_it` and 14 more |
+| 8 | the weak sentence is left out of `with_only` | `test_every_case_weak_without_the_comparison_still_carries_the_sentence` |
+| 9 | the `too_few` head always uses the weak form | `test_without_a_weak_case_no_verdict_changes_by_a_word` |
+| 10 | the design row counts a test with no checks as weak | `test_the_weak_test_row_says_nothing_about_tests_that_cannot_be_run_at_all` |
+| 11 | the example is graded with its line breaks collapsed | `test_the_example_is_graded_as_written_not_as_collapsed` |
+| 12 | the example row says PASSED when a check is malformed | `test_an_example_that_cannot_be_graded_is_not_run_and_never_passed` |
+| 13 | `quality_warnings` includes NOT_RUN rows | `test_quality_warnings_do_not_hand_a_row_that_did_not_run_to_the_repair` |
+| 14 | `ONE_RUN` is said by the `incomplete` verdict too | `test_only_a_clean_scan_gets_the_sentence` |
+| 15 | `ONE_RUN` for up to 3 runs per task | `test_a_clean_scan_of_more_than_one_run_does_not_say_it[2]` and `[3]` |
+| 15b | `ONE_RUN` compares with 2 | `test_a_clean_scan_of_one_run_per_task_says_it_was_one_run_before_the_limits` |
+| 16 | web: `weakNote` speaks for 0 weak cases | `ResultView.test.tsx` "says nothing extra when no case is weak…" (3 fail) |
+| 17 | web: the `too_few` text ignores `weakCases` | `testing.test.ts` "agrees the verdict…" and `ResultView.test.tsx` (3 fail) |
+| 18 | the eval command no longer marks a weak case | `test_the_eval_command_marks_a_weak_case_and_the_json_says_so` |
+| 19 | the result view always says `weak: false` | `test_the_preview_and_the_result_say_which_cases_are_weak` |
+| 20 | the preview always says `weak: false` | same |
+| 21 | a check that cannot be read is called weak | `test_a_check_that_cannot_be_judged_is_never_called_weak` |
+| 22 | the design prompt no longer demands a content check ("needs at least one" became "may have") | **not caught at first**: the old test matched two fragments that survive the change. Now `test_the_architect_is_told_every_test_needs_a_check_that_requires_something_in_the_reply` pins the demand, the three accepted kinds and the four "must not" kinds, for both prompt variants; it fails under the break. |
+
+### What was found along the way
+
+- A single weak case read "Only 0 of the 1 test case ask for…" in the browser; found by reading the browser suite's own "too few" step, fixed test-first (`agrees the verb with a single weak case`).
+- Several older fixtures broke the new rules (weak cases; an example `"e"` that failed its own test). They were fixed at the source, not by loosening a rule: that is what the rules are for.
+- The first run of the new web component test was written after the code; to prove it, the old component was put back and 2 of its 5 tests failed, then the new one was restored.
+- A driver script of mine decoded the web test output as cp1252 and crashed on two breaks; the product was never at fault; the two were re-run with UTF-8 and caught.
+
+### Stated, not fixed
+
+1. A reply of only zero-width characters is not called empty (pinned by a test, so it is a decision).
+2. A pattern that is only a lookahead is called weak.
+3. The case editor does not warn about a weak case; the Lab names it after a run.
+4. A one-run **eval** verdict is not relabelled (only the behaviour scan says it ran once).
+5. A scan saved before this slice keeps its old verdict text.
+6. The example row grades the example's text against the checks; it does not show that the skill produces it.

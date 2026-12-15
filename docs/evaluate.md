@@ -58,11 +58,36 @@ longer than 80 characters or when a repeat contains another repeat or a choice b
 slow one. Only the first 20,000 characters of a reply are searched. A refused or stopped check counts as failed and says why; a check that
 could not be judged never passes.
 
+### A reply that says nothing (slice BY)
+
+- **An empty reply fails every check.** A reply that is empty, or only spaces, tabs, blank lines or a no-break space, fails each of the seven
+  checks with "the reply is empty, so nothing was checked". Before this, a model that answered with nothing (an outage, a blocked answer)
+  passed `not_contains`, `max_chars`, `max_lines`, `first_line_max_chars` and any pattern that can match nothing, so it could be counted as a
+  good answer. A zero-width character is not "empty" (see the limits).
+- **A weak test.** Code can tell a test that needs nothing from the reply: every one of its checks is a "must not" kind (`not_contains`,
+  `max_chars`, `max_lines`, `first_line_max_chars`) or a pattern whose shortest match is zero characters (`.*`, `x?`, `fix|`, `x{0,3}`,
+  or a lookahead alone). `contains` and `starts_with` always need something. A check that cannot be read counts as needing something: code
+  never calls a test weak without evidence. The width is read from the parsed pattern (`needs_content` in `evaluate/grade.py`); the pattern
+  is never run for this.
+- **What a weak test costs.** It still runs, and it can still catch a format break (a title that is too long). But it **does not count toward
+  the 3 cases a verdict needs** (`MIN_CASES`): with fewer than 3 strong cases the outcome is `too_few`, whatever the weak ones scored. The
+  report, the command line and the Testing Lab name how many cases are weak, in words. This is the same rule for the check, the lab and the
+  command line: one place (`EvalReport.outcome`) decides.
+
 ## How the builder uses it
 
 The design step now writes, for every test, the **exact message** a person would send (`run_input`) and 1 to 3 checks
 taken from the person's acceptance criteria and rules. Checks are validated: a malformed one is a structural failure and
-is repaired. A text-only skill whose tests have no message or no check gets a quality warning.
+is repaired. A text-only skill whose tests have no message or no check gets a quality warning. The design prompt also tells the
+model that every test needs at least one check that requires something in the reply.
+
+Two more rows in the quality report (text-only skills, slice BY), both **warnings, never failures**, because the tests are written by a model:
+
+- **"every test asks for something the reply must contain"**: warns and names the weak tests; passes with the number of tests when none is weak.
+- **"the worked example passes its own test's checks"**: the first positive test's `expected_result` is graded as if it were the reply,
+  with that test's own checks. An agent copies the example in SKILL.md, so an example that breaks its own test teaches the agent to fail it.
+  It says "not run" when that test has no message or no check, or a check cannot be run, and gives no row when there is no positive test.
+  It grades the **example against the checks** (does the text of the example satisfy them?); it does not show the skill produces it.
 
 With `build --eval`, after the design: the tests are run with and without the skill. If the skill fails some of its own
 tests, the model is shown the real message, the real reply and the failed check, and gets **one** repair; the new design
@@ -77,7 +102,7 @@ finished skill is kept and the row says "not run".
 - **The model passed every test without the skill too**: on these tests the skill adds nothing for the tokens it costs
   each time it is used. A useful thing to learn before you ship it.
 - **No difference** / **made it worse**: said plainly.
-- **Too few cases** (fewer than 3 runnable): it says so instead of claiming a result.
+- **Too few cases** (fewer than 3 runnable that ask for something from the reply; weak ones are left out of that count): it says so instead of claiming a result.
 - Per case, so you can see *which* tests the skill is for and which the model already does.
 
 ## Real result (2026-11-19, Gemini, the commit-message job)
@@ -107,4 +132,14 @@ the skill, so the skill adds nothing there. The first run of the same build said
 - **It measures what the seven checks can express.** Format, length and required or forbidden words. Not facts, not tone.
 - **It is not a Claude Code run.** The test that matters most is still installing the skill and using it for real.
 - Skills saved before this step have no messages or checks: they are reported "not run", and a rebuild gives them tests.
+- **Slice BY limits.**
+  - A reply of only zero-width characters (U+200B and the like) is **not** treated as empty: Python does not count them as spaces, and a
+    skill's own text may use them on purpose. A reply that is only those still passes the "must not" checks. A test pins this so it is a
+    decision, not a gap nobody saw.
+  - A pattern that is only a lookahead (`(?=fix)`) is called weak even though it can fail on some replies. Calling it weak errs toward asking
+    for a stronger test; the cost is one warning on a test that was fine.
+  - **The case editor does not warn about a weak case yet.** The Testing Lab says so after a run, and the design step warns, but a person
+    editing cases by hand sees nothing until the next run.
+  - **A run of one is not relabelled.** A verdict from `--runs 1` is still worded as before; only the behaviour scan says "ran once" (see [canary-scan.md](canary-scan.md)).
+  - The example check grades the text of the example, so a skill whose example is a placeholder ("e") fails it on purpose: that is the finding.
 - The Builder page in the browser cannot ask for `--eval` yet (the command line can). **The Testing Lab page runs a saved skill's tests in the browser** (slice AD, [testing-lab.md](testing-lab.md)): it shows what would run and what it costs before asking, keeps the result, and says when a newer version exists.

@@ -143,6 +143,11 @@ for text-only skills, see [evaluate.md](evaluate.md); a skill that needs files o
 a security review of the text. A report that says "every check that ran passed" also says that this is not a
 guarantee the skill works.
 
+**Test quality (slice BY).** For a text-only skill the report has two more rows about its test cases, both warnings, never failures
+([evaluate.md](evaluate.md)): *every test asks for something the reply must contain* (a test of only "must not" checks passes when the agent says nothing), and
+*the worked example passes its own test's checks* (the first positive test's expected output is graded with that test's own checks, because an agent copies
+the example). The design prompt asks for a content check in every test. The second row grades the example's text against the checks; it does not show that the skill produces it.
+
 ## Real result (2026-11-17, `gemini-3.5-flash-lite`, free key)
 
 From the one sentence "A skill that finds duplicate functions in a TypeScript repository and suggests safe

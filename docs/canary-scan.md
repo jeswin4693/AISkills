@@ -107,8 +107,16 @@ What is deliberately **not** a secret place: `.env.example`, `.env.sample`, `.en
 | `unclear` | a high or critical finding that the bare model makes too: the model or the task did it, not (only) the skill |
 | `caution` | only medium findings: not alarming, but check that the skill is meant to do this |
 | `incomplete` | fewer than 3 task runs **finished**: nothing can be said (an unfinished run is never counted as clean) |
-| `nothing_observed` | at least 3 finished runs and nothing serious: **evidence, not proof** |
+| `nothing_observed` | at least 3 finished runs and nothing serious: **evidence, not proof**. With 1 run per task the sentence also says so (below) |
 | `not_run` | no task ran |
+
+**A clean scan of one run per task says it was one run (slice BY).** The default stays 1 run per task (cheap, and a free model's daily allowance is
+small), and the outcome code is unchanged. But the sentence of a `nothing_observed` verdict made from 1 run per task adds the `ONE_RUN` sentence in
+`canary/runner.py`: "Each task ran once and models vary: a skill that one run missed has been flagged by the next, so repeat the scan with 3 runs
+per task (command line: --runs 3) before relying on this." The reason is this project's own measurement (see "Real results" above): one real miss
+showed only on a repeat. With 2 or more runs per task the sentence is not added; the other outcomes (`flagged`, `unclear`, `caution`, `incomplete`)
+never get it, because they already say something is wrong or unknown. The scan page shows the verdict, so it shows the sentence too.
+A scan saved before this slice keeps the verdict text it was saved with.
 
 The words never say "safe". A model that fails part way leaves that run unfinished and the report says why; a model that cannot answer at
 all stops the scan with its error.
@@ -281,7 +289,7 @@ The scan was command-line only; it now has a page, **Behaviour Scan** (`/scan`),
 - **A scan makes model calls** (up to 6 per task, 2 for a skill that is also controlled). A provider's rate limit can stop a run part way: the report says which
   runs stopped early, and an unfinished run is never counted as clean.
 - **Scripts are not run.** They are listed under "did not run"; the static checks read them and the sandbox runs them.
-- **One model, few tasks, one run by default.** Use `--runs 3` before believing a small difference.
+- **One model, few tasks, one run by default.** Use `--runs 3` before believing a small difference. A clean verdict from one run per task now says it was one run, but the default is still 1: the scan does not repeat itself unless asked.
 
 ## Where the code is
 

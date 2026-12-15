@@ -108,3 +108,35 @@
 - [ ] Full backend suite (`-n 6`, no `-q`, exit code captured, in the background with a Monitor), `npm test` + `npm run typecheck`, the browser suite on side ports (`E2E_UI_PORT=3100 E2E_API_PORT=8100`, build first with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8100`, `SKILLFORGE_PYTHON=C:\dev\venvs\aiskills\Scripts\python.exe`; the owner's ports are not used).
 - [ ] Deliberate breaks (each must be caught): drop a COVER row; change a status without its witness; rename a witness test; make the runner read `.phases`; add a delete action; put a `|` in a how; stop `keep` from removing `stop_cover`; print the old sentence again; leave the table out of the Markdown, out of the API dict, out of the page; drop the page's fallback.
 - [ ] One fresh whole-branch review on the most capable model (the Review Focus above verbatim); fix Critical and Important test-first; ledger the rest.
+
+---
+
+## Result (2026-12-15)
+
+Built in four tasks, test-first, on `main` (the owner's one-branch rule), with the independent review's fixes in a fifth commit.
+
+| Check | Result |
+|---|---|
+| Backend, the whole suite (`-n 6`, no `-q`, exit code kept) | **9,290 passed, 42 skipped, 0 failed** (slice BY ended at 9,256 passed). The first full run before the review fixes: 9,282 passed. |
+| Web unit tests, typecheck | **1,035 passed** in 50 files (BY: 1,031), `npm run typecheck` exit 0 |
+| Browser suite (Edge, side ports 3100 and 8100, the real API) | **215 passed, 0 failed**; the plan-page step now also waits for the "Stop triggers" table and the phases note |
+| Deliberate breaks of the new code | **35, all caught** (ids 1 to 27 on the first build; 28 to 35 for the review's fixes; 10 and 18 re-aimed at the new sentences). Two of my own tests were tightened before the first run, because a swapped column would not have been caught. |
+| Independent review (a fresh reader, the most capable model, read-only, 19 tool calls, 162k tokens) | 0 Critical, 8 Important (all fixed test-first, each test seen RED first), 8 Minor deferred |
+
+### Final review
+
+Re-graded by effect, then one fix pass (commit "fix: slice BZ review"): every Important finding got a test that failed first. Nine tests were added; the full suites were run again after the pass.
+
+| # | Finding (reproduced by me in the code first) | Fix |
+|---|---|---|
+| 1, 2 | The suite's guard sentences said "only if you turned the hook on", but the guard lets everything through until the agent has made the task folder (the entry skill's first step); and there is one switch (the hook), not a separate "approval hook"; nothing waits behind the last phase | The sentences name both conditions and the last phase |
+| 3, 4 | "Code keeps to one list only: the files the work may change" overclaimed for a suite without the hook (code keeps nothing) and underclaimed for the in-app run (a size limit, a budget, secret names) | Both sentences (the Markdown, the page, "What was NOT checked") point to the table instead |
+| 5 | The suite's `rules.md`, without the hook, still said "hooks that enforce them come in a later step" | "None of these is checked by code: a person must review each one." |
+| 6 | "Cannot happen" for a destructive action left out that a run can propose to replace or empty a whole file it may change | The sentence says so; a person applies the diff |
+| 7 | A budget script that nothing runs and that stops no tool was "partly" | "Not checked", with the script named in the sentence |
+| 8 | **A regression of mine.** On this repository the plan Markdown was already about 20,900 to 21,700 characters (tiers 0 to 3, worked out by subtraction); the table added about 1,200 to 2,500 and took tier 3 to 24,173 (measured), over `PLAN_CHARS` (24,000) the runner shows its model, so the person's answers and the approval, which come last, are cut first | `render_markdown(cover=False)`: the run's model gets the plain list it always had (no table, no phases note); the suite and the page get the table |
+| (folded in) | Two clauses in the table said more than the code does: a check "says it could not test it" only with checks on; the same-test stop also needs a test command | Both sentences name the setting |
+
+**Deferred minors:** (1) `plan --json` prints `model_dump()`, so it has no `stop_cover` (the command's Markdown has it); (2) a plan saved before keeps its stored "Enforcement comes with the hooks step" line in "What was NOT checked" (the Markdown is not in the fingerprint, so it could be swapped when read); (3) `plan.py` replaces `|` in a trigger text but not a line break (the texts are made by code); (4) the guard test matches `def name(` only, so a named test that was gutted or skipped still passes; (5) each rule still reads "not enforced yet" (`rules.py`), which is true but says "yet"; (6) the pin on the run's actions checks names, not that `propose_edit` with an empty text on an existing file is only a proposal; (7) no test covers a plan near `PLAN_CHARS` (measured instead, above); (8) the agent-read `00-plan.md` says a shell command can still write the approval marker, the entry skill says shell commands are unseen: both true.
+
+**Rulings I made:** work on `main` (the owner's standing rule); no per-task subagents, one fresh review at the end; a plan saved earlier keeps its stored "not checked" sentence (the table, the phases note and the rules paragraph are worked out when a plan is read, so they show on old plans); the suite's entry skill text is unchanged; no new stop was built (the owner's "best approach"); a budget script that nothing runs reads "not checked" (the weaker word, "no claim without evidence").

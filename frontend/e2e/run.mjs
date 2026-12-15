@@ -813,7 +813,7 @@ try {
     await page.getByText("Blocking", { exact: true }).first().waitFor();
     await page.getByText(/route → api\/routes\.py:\d+/).first().waitFor();
     await page.getByText(/^Tier \d: /).waitFor();
-    await page.getByText(/None is enforced yet/).waitFor();
+    await page.getByText(/No rule is checked by code/).first().waitFor(); // the rules paragraph (slice BZ); the "What was NOT checked" list says it too
     await page.getByRole("heading", { name: "5. Token plan (estimates)" }).waitFor();
     await page.getByRole("heading", { name: "What was NOT checked" }).waitFor();
     assert.ok(!(await page.locator("main").innerText()).includes(scratch), "the plan must not show the folder's path");

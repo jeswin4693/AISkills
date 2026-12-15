@@ -17,7 +17,7 @@ Nothing is run, and nothing in the repository is changed or created. Since slice
  1. What your request contains      You asked for: route returns the tax as well — "Make `route` in `api/routes.py` return the tax too."
  2. What it does NOT say            [Blocking] What should route return when the tax is zero?   ·   Assumptions (none used until approved)
  3. Size and process                Tier 2: Feature or refactor ... signals, phases (reads / writes / done when / approval), when it stops and asks
- 4. Rules that apply                7 listed, from 16 found ... None is enforced yet
+ 4. Rules that apply                7 listed, from 16 found ... No rule is checked by code
  5. Token plan (estimates)          Budget ... planned reading ... what to read in order, what was not planned, files it would create
  Notes · What was NOT checked
 ```

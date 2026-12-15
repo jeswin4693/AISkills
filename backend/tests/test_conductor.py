@@ -524,10 +524,52 @@ def test_the_written_plan_shows_what_it_contains_what_it_does_not_and_what_was_n
     for part in (
         "# Task plan", "A plan only.", "## 1. What your request contains", '— "Fix parse_config"', "## 2. What it does NOT say",
         "**[BLOCKING]** Which file formats must it read?", "Assumptions", "UTF-8 files", "## 3. Size and process", "Tier 1: Small fix",
-        "It stops and asks when:", "## 4. Rules that apply", "None is enforced yet", "R3", "## 5. Token plan (estimates)", "Read in this order",
-        "## What was NOT checked", "no file contents",
+        "It stops and asks when:", "In the in-app run", "In a Claude Code suite", "## 4. Rules that apply", "No rule is checked by code", "R3", "## 5. Token plan (estimates)",
+        "Read in this order", "## What was NOT checked", "no file contents",
     ):
         assert part in text, part
+
+
+def _trigger_rows(text: str) -> list[str]:
+    """The data rows of the table of stop triggers in a plan's Markdown."""
+    lines = text.splitlines()
+    head = next(i for i, line in enumerate(lines) if line.startswith("| # | It stops and asks when |"))
+    rows = []
+    for line in lines[head + 2:]:
+        if not line.startswith("| "):
+            break
+        rows.append(line)
+    return rows
+
+
+@pytest.mark.parametrize("tier", [0, 1, 2, 3])
+def test_the_written_plan_says_what_code_does_for_every_stop_trigger_of_its_tier(small, tier):
+    plan = make_plan(PROMPT, repo=small, tier=tier, allow_lower=True)
+    text = render_markdown(plan)
+    rows = _trigger_rows(text)
+    assert len(rows) == len(plan.stop_triggers) == len(process.stop_triggers_for(tier))
+    for row, trigger in zip(rows, plan.stop_triggers):
+        cover = process.cover_of(trigger)
+        assert trigger in row and f"**{cover.run}**: {cover.run_how}" in row and f"**{cover.suite}**: {cover.suite_how}" in row, row
+
+
+def test_the_written_plan_says_the_in_app_run_does_not_walk_the_phases(small):
+    text = render_markdown(make_plan(PROMPT, repo=small, tier=2))
+    assert process.PHASES_NOTE in text
+    assert text.index("| # | Phase |") < text.index(process.PHASES_NOTE) < text.index("**It stops and asks when:**")
+
+
+def test_a_new_plan_no_longer_promises_enforcement_with_the_hooks_step(small):
+    plan = make_plan(PROMPT, repo=small)
+    assert not any("hooks step" in line for line in plan.not_checked)
+    assert any(line.startswith("No rule is checked by code") for line in plan.not_checked)
+    assert "None is enforced yet" not in render_markdown(plan)
+
+
+def test_a_plan_saved_with_a_trigger_text_the_table_does_not_know_still_writes_and_says_not_checked(small):
+    plan = make_plan(PROMPT, repo=small).model_copy(update={"stop_triggers": ["Something new."]})
+    rows = _trigger_rows(render_markdown(plan))
+    assert len(rows) == 1 and "Something new." in rows[0] and rows[0].count("**not checked**") == 2
 
 
 def test_a_plan_round_trips_through_json(small):

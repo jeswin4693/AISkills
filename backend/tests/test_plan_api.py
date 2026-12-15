@@ -120,7 +120,8 @@ def test_a_plan_changes_nothing_in_the_repository(make, root):
 def test_every_rule_is_marked_as_not_enforced_yet(make, root):
     doc = plan(make(model_answers()), root).json()
     assert doc["rules"] and all("not enforced" in x["enforcement"].lower() for x in doc["rules"])
-    assert any("No rule is enforced yet" in n for n in doc["not_checked"])
+    assert any(n.startswith("No rule is checked by code") for n in doc["not_checked"])  # slice BZ: it used to say "enforced yet ... comes with the hooks step"
+    assert not any("hooks step" in n for n in doc["not_checked"])
 
 
 # ---- the options ---------------------------------------------------------------------------------------------

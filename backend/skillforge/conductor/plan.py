@@ -144,7 +144,8 @@ def make_plan(
     not_checked = [
         "Nothing was run, and nothing in the repository was changed or created. This is a plan.",
         "Token numbers are estimates (about 4 characters a token). They cover context to read and files to create, not the model's own reasoning or replies.",
-        "No rule is enforced yet: a person must review each one. Enforcement comes with the hooks step.",
+        "No rule is checked by code: a person must review each one. Code keeps only the list of files the work may change "
+        "(in the in-app run always; in Claude Code only with the hook turned on, and not for shell commands).",
         "Names are matched exactly. A plain word such as build is not taken for a function unless it is written `build` or build().",
         "Only proven links count toward the size of a change. Dynamic calls and name-only matches are not counted.",
     ]
@@ -214,9 +215,19 @@ def render_markdown(p: TaskPlan) -> str:
         out += ["", f"_{t.note}_"]
     out += ["", f"Phases, each reading one file and writing one file under `{process.ARTIFACT_DIR}`:", "", "| # | Phase | Reads | Writes | Done when | A person approves |", "|---|---|---|---|---|---|"]
     out += [f"| {i} | {ph.title} | {ph.reads} | {ph.writes} | {ph.gate} | {'yes' if ph.approval else 'no'} |" for i, ph in enumerate(p.phases, start=1)]
-    out += ["", "**It stops and asks when:**", *[f"- {s}" for s in p.stop_triggers], ""]
+    # What the plan PROMISES (the phases, the triggers) is said next to what CODE does about it (slice BZ, process.COVER): the in-app run does not walk the phases, and code acts on only some of the triggers.
+    out += ["", process.PHASES_NOTE, "", "**It stops and asks when:**", "", "| # | It stops and asks when | In the in-app run | In a Claude Code suite |", "|---|---|---|---|"]
+    out += [
+        f"| {i} | {r['text'].replace('|', '/')} | **{r['run']}**: {r['run_how']} | **{r['suite']}**: {r['suite_how']} |"
+        for i, r in enumerate(process.stop_cover(p.stop_triggers), start=1)
+    ]
+    out += [""]
 
-    out += ["## 4. Rules that apply", "", f"{len(p.rules)} listed, from {p.rules_found} found in the repository's rule files and your own words. **None is enforced yet.**", ""]
+    out += [
+        "## 4. Rules that apply", "",
+        f"{len(p.rules)} listed, from {p.rules_found} found in the repository's rule files and your own words. **No rule is checked by code.** "
+        "A person must review each one. Code keeps to one list only: the files the work may change.", "",
+    ]
     out += ["| Id | Source | Rule | Why it applies |", "|---|---|---|---|"]
     out += [f"| {x.id} | {x.source}{':' + str(x.line) if x.line else ''} | {_cut(x.text.replace('|', '/'), 220)} | {x.why.replace('|', '/')} |" for x in p.rules] or ["| | | (none) | |"]
     out += [""]

@@ -146,12 +146,13 @@ def test_a_test_is_weak_only_when_it_has_checks_and_none_needs_content():
 SKILL_MD = "---\nname: commit-writer\ndescription: Writes commit messages.\n---\n# Commit Writer\n\n## Steps\n\n1. Write a title.\n"
 
 
-def case(name, kind, run_input, *assertions, covers=("AC1",)):
-    return SkillTest(name=name, kind=kind, input_description="d", expected_result="e", covers=list(covers), run_input=run_input, assertions=list(assertions))
+def case(name, kind, run_input, *assertions, covers=("AC1",), expected="e"):
+    """`expected` is the worked example when this is the first positive test: it must pass the test's own checks (slice BY), so a test that builds a skill gives it one."""
+    return SkillTest(name=name, kind=kind, input_description="d", expected_result=expected, covers=list(covers), run_input=run_input, assertions=list(assertions))
 
 
 CASES = [
-    case("short change", "positive", "fixed the login button alignment on mobile", a("first_line_max_chars", "50"), a("regex", r"^[A-Z][a-z]+ ")),
+    case("short change", "positive", "fixed the login button alignment on mobile", a("first_line_max_chars", "50"), a("regex", r"^[A-Z][a-z]+ "), expected="Fix login button alignment on mobile"),
     case("no description", "negative", "commit message please", a("regex", r"\?|please|describe")),
     case("many changes", "edge", "Updated README, fixed a typo, bumped the version, added a CI badge", a("max_lines", "6"), a("contains", "docs")),
 ]

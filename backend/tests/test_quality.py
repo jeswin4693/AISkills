@@ -10,7 +10,8 @@ import pytest
 import yaml
 from test_skill_build import NOW, draft, round_one, round_two, run
 
-from skillforge.build.models import IOField, RequirementSpec, SkillTest, Step
+from skillforge.build.architect import DESIGN_SYSTEM
+from skillforge.build.models import Assertion, IOField, RequirementSpec, SkillTest, Step
 from skillforge.build.pipeline import _assemble, rebuild
 from skillforge.build.quality import (
     CHARS_PER_TOKEN, HEAVY_DESCRIPTION_TOKENS, HEAVY_SKILL_TOKENS, clean_triggers, compose_description, core, estimate_tokens,
@@ -203,6 +204,87 @@ def test_a_step_that_is_too_long_to_follow_is_flagged_with_its_length():
              Step(title="Report", instruction="Return `duplicate_groups`.", on_failure="none")]
     c = row(quality_checks(sdm_of(workflow=steps)), "short enough")
     assert c.status == "warning" and "step 1 (63 words)" in c.detail
+
+
+# ---- a test that could not fail, and an example its own test would reject (slice BY) -------------------------------------
+
+
+def chk(kind, value):
+    return Assertion(kind=kind, value=value, why="rule")
+
+
+def mk(name, kind, run_input, expected, *checks):
+    return SkillTest(name=name, kind=kind, input_description="d", expected_result=expected, covers=["AC1"], run_input=run_input, assertions=list(checks))
+
+
+def text_only(tests):
+    return sdm_of(permissions=[], tests=list(tests))  # a text-only skill is the one whose tests are run against a model, so the one these rows are for
+
+
+def rows_named(checks, fragment):
+    return [c for c in checks if fragment in c.name]
+
+
+def test_a_test_with_only_must_not_checks_is_flagged_by_name():
+    tests = [mk("only limits", "edge", "hi", "ok", chk("max_lines", "5")), mk("real", "positive", "hi", "Fix it", chk("contains", "fix"))]
+    c = row(quality_checks(text_only(tests)), "asks for something the reply must contain")
+    assert c.name == "every test asks for something the reply must contain"
+    assert c.status == "warning" and '"only limits"' in c.detail and '"real"' not in c.detail
+    assert "A reply that says nothing passes them" in c.detail and "contains, starts_with or a regex that needs a character" in c.detail
+    good = [mk("a", "positive", "hi", "Fix it", chk("contains", "fix")), mk("b", "negative", "hi", "?", chk("regex", r"\?"))]
+    c = row(quality_checks(text_only(good)), "asks for something the reply must contain")
+    assert c.status == "passed" and c.detail == "2 test(s)"
+
+
+def test_the_weak_test_row_says_nothing_about_tests_that_cannot_be_run_at_all():
+    """No message or no check is the job of 'every test can be run'; counting such a test as weak would say the same thing twice."""
+    unrunnable = [mk("no checks", "positive", "hi", "Fix it"), mk("no message", "edge", "", "ok", chk("max_lines", "5"))]
+    assert rows_named(quality_checks(text_only(unrunnable)), "asks for something") == []
+
+
+def test_the_example_is_graded_by_its_own_tests_checks():
+    bad = [mk("p", "positive", "hi", "Fix " + "x" * 26, chk("first_line_max_chars", "20"), chk("contains", "fix"))]
+    c = row(quality_checks(text_only(bad)), "passes its own test")
+    assert c.name == "the worked example passes its own test's checks" and c.status == "warning"
+    assert "the first line is 30 characters, the limit is 20" in c.detail and "An agent copies its example" in c.detail
+    fine = [mk("p", "positive", "hi", "Fix login", chk("first_line_max_chars", "20"), chk("contains", "fix"))]
+    c = row(quality_checks(text_only(fine)), "passes its own test")
+    assert c.status == "passed" and c.detail == "all 2 check(s)"
+
+
+def test_the_example_is_graded_as_written_not_as_collapsed():
+    """SKILL.md shows the example on one line; the test's checks were written for the reply as a person reads it, with its line breaks."""
+    three_lines = [mk("p", "positive", "hi", "line one\nline two\nline three", chk("max_lines", "2"), chk("contains", "line"))]
+    c = row(quality_checks(text_only(three_lines)), "passes its own test")
+    assert c.status == "warning" and "the reply has 3 lines, the limit is 2" in c.detail
+
+
+def test_an_example_that_cannot_be_graded_is_not_run_and_never_passed():
+    for tests, words in [
+        ([mk("p", "positive", "hi", "Fix it")], "no message or no check"),
+        ([mk("p", "positive", "", "Fix it", chk("contains", "fix"))], "no message or no check"),
+        ([mk("p", "positive", "hi", "Fix it", chk("regex", "("))], "not a valid regular expression"),
+    ]:
+        c = row(quality_checks(text_only(tests)), "passes its own test")
+        assert c.status == "not run" and words in c.detail
+
+
+def test_no_positive_test_means_no_example_row_and_a_tool_skill_gets_neither_new_row():
+    only_negative = [mk("n", "negative", "hi", "?", chk("regex", r"\?")), mk("e", "edge", "hi", "ok", chk("contains", "ok"))]
+    assert rows_named(quality_checks(text_only(only_negative)), "passes its own test") == []
+    with_permissions = quality_checks(sdm_of())  # the default draft asks for read_files: its tests are never run against a model
+    assert rows_named(with_permissions, "passes its own test") == [] and rows_named(with_permissions, "asks for something") == []
+
+
+def test_quality_warnings_do_not_hand_a_row_that_did_not_run_to_the_repair():
+    sdm = text_only([mk("p", "positive", "hi", "Fix it")])  # no checks: "every test can be run" warns, the example row did not run
+    assert row(quality_checks(sdm), "passes its own test").status == "not run"
+    said = quality_warnings(sdm)
+    assert any("can be run against a model" in line for line in said) and not any("passes its own test" in line for line in said)
+
+
+def test_the_architect_is_told_a_test_of_only_must_not_checks_passes_when_the_agent_says_nothing():
+    assert "passes when the agent says nothing" in DESIGN_SYSTEM and "requires something in the reply" in DESIGN_SYSTEM
 
 
 def test_a_skill_saved_before_triggers_existed_still_loads_and_says_so():

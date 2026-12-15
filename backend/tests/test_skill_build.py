@@ -381,7 +381,7 @@ def runnable_tests() -> list[SkillTest]:
     """Test cases a model can run, so a text-only skill raises no quality warning and needs no repair call."""
     def case(name: str, kind: str) -> SkillTest:
         return SkillTest(
-            name=name, kind=kind, input_description="d", expected_result="e", covers=["AC1"], run_input="Find duplicates in: a, a",
+            name=name, kind=kind, input_description="d", expected_result="a and a are the same function", covers=["AC1"], run_input="Find duplicates in: a, a",
             assertions=[Assertion(kind="contains", value="a", why="AC1")],
         )
     return [case("finds a pair", "positive"), case("unreadable path", "negative"), case("empty repo", "edge")]

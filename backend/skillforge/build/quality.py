@@ -26,7 +26,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from ..results import FAILED, PASSED, WARNING, CheckResult
+from ..results import FAILED, NOT_RUN, PASSED, WARNING, CheckResult
 from .models import RequirementSpec, SkillDefinition
 
 MAX_DESCRIPTION = 1024
@@ -212,6 +212,46 @@ def _mentions(text: str, field_name: str) -> bool:
     return bool(exact) or norm(field_name.replace("_", " ")) in norm(text)
 
 
+def _test_strength_checks(sdm: SkillDefinition) -> list[CheckResult]:
+    """Two checks on the tests of a text-only skill, made by code on text the model already wrote (no model is asked): a test none of whose checks needs
+    anything from the reply passes when the agent says nothing, and the worked example SKILL.md teaches should pass its own test's checks. Both warn: the
+    tests and the example are written by the same model, so either one may be the wrong one."""
+    from ..evaluate.grade import assertion_problem, grade, is_weak  # here, not at the top: evaluate imports this module when it loads
+
+    out: list[CheckResult] = []
+    runnable = [t for t in sdm.tests if t.run_input.strip() and t.assertions]  # a test with no message or no check is "every test can be run"'s business
+    if runnable:
+        name = "every test asks for something the reply must contain"
+        weak = [t.name for t in runnable if is_weak(t.assertions)]
+        out.append(
+            CheckResult(
+                name, WARNING,
+                "only 'must not' checks in: " + _quoted_list(weak) + ". A reply that says nothing passes them: add a check for what the reply must contain "
+                "(contains, starts_with or a regex that needs a character).",
+            )
+            if weak else CheckResult(name, PASSED, f"{len(runnable)} test(s)")
+        )
+    positive = next((t for t in sdm.tests if t.kind == "positive"), None)
+    if positive is not None:
+        name = "the worked example passes its own test's checks"
+        problem = next((p for p in (assertion_problem(a) for a in positive.assertions) if p), None)
+        if not positive.run_input.strip() or not positive.assertions:
+            out.append(CheckResult(name, NOT_RUN, "the first positive test has no message or no check, so its example could not be graded"))
+        elif problem:
+            out.append(CheckResult(name, NOT_RUN, f"a check of the first positive test cannot be run ({problem}), so its example could not be graded"))
+        else:
+            failed = [r.detail for r in grade(positive.assertions, positive.expected_result) if not r.passed]  # the text as written, line breaks and all
+            out.append(
+                CheckResult(
+                    name, WARNING,
+                    "graded as a reply, the expected output of the first positive test fails its own test: " + "; ".join(failed[:3])
+                    + ". An agent copies its example: make the example and the check agree.",
+                )
+                if failed else CheckResult(name, PASSED, f"all {len(positive.assertions)} check(s)")
+            )
+    return out
+
+
 def quality_checks(sdm: SkillDefinition) -> list[CheckResult]:
     """Heuristics on the design. They warn: a person should read them, and the one repair attempt is asked to fix them."""
     out: list[CheckResult] = []
@@ -268,6 +308,7 @@ def quality_checks(sdm: SkillDefinition) -> list[CheckResult]:
             CheckResult(name, WARNING, "no message to send or no check to run in: " + ", ".join(unrunnable) + ". Without them a test cannot be run, so nobody learns whether the skill works.")
             if unrunnable else CheckResult(name, PASSED, f"{len(sdm.tests)} test(s)")
         )
+        out.extend(_test_strength_checks(sdm))
 
     name = "every workflow step is short enough to follow"
     long_steps = [f"step {i} ({len(s.instruction.split())} words)" for i, s in enumerate(sdm.workflow, start=1) if len(s.instruction.split()) > LONG_STEP_WORDS]
@@ -280,7 +321,7 @@ def quality_checks(sdm: SkillDefinition) -> list[CheckResult]:
 
 def quality_warnings(sdm: SkillDefinition) -> list[str]:
     """What the repair attempt is told, from the design alone."""
-    return [f"{c.name}: {c.detail}" for c in quality_checks(sdm) if c.status != PASSED]
+    return [f"{c.name}: {c.detail}" for c in quality_checks(sdm) if c.status in (WARNING, FAILED)]  # a row that did not run is told to the person, not to the repair
 
 
 # ---- checks on the written files ---------------------------------------------------------------------

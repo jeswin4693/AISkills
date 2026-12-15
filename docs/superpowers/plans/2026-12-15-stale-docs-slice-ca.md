@@ -49,4 +49,49 @@ tests `backend/tests/test_plan_api.py`, `backend/tests/test_cli_github.py`, `fro
 
 - [ ] Deliberate breaks of Task 1 and 2 (note back to the old text; the page sentence back; the guard tests with a table removed from the doc).
 - [ ] Whole backend suite (`-n 6`, exit code kept), `npm test`, `npm run typecheck`, browser suite on side ports 3100/8100 (rebuild first; the plan page text for a link is in the page).
-- [ ] Docs: roadmap, README, audit row 10, this plan's Result. One fresh review. Then ask before pushing.
+- [ ] Docs: roadmap, README, audit row 10, this plan's Result. One fresh review. Then push (the owner, 2026-12-15: "push it after the final tests pass").
+
+## Result (2026-12-15)
+
+Built in five tasks, test-first, on `main` (the owner's one-branch rule), with the independent review's fixes in their own commits.
+
+| Check | Result |
+|---|---|
+| Backend, the whole suite (`-n 6`, no `-q`, exit code kept) | **9,301 passed, 42 skipped, 0 failed** (slice BZ ended at 9,290). The run before the review fixes: 9,297 passed. |
+| Web unit tests, typecheck | **1,035 passed** in 50 files (BZ: 1,035; one test changed, none added), `npm run typecheck` exit 0 |
+| Browser suite (Edge, side ports 3100 and 8100, the real API, rebuilt first) | **215 passed, 0 failed** |
+| Deliberate breaks | **32 caught**: 12 on the first build, then 21 against the code after the review fixes (20 caught, 1 changes nothing false). Two needed work: break 17 never ran (its anchor text had moved, so it was re-anchored and caught), and break 19 was NOT caught, which showed the review's fix 2 had no guard (see below). |
+| Independent review (a fresh reader, read-only, 34 tool calls, 170k tokens) | 0 Critical, 4 Important (all fixed, each reproduced first), 8 Minor (6 fixed with them, 1 stated, 1 is this Result) |
+
+### What the audit missed
+
+The audit's agents only read the documents. Checking each claim against the code found two that were wrong (`how-it-works.md:128`: the guide really has no function graph; `repository-page.md:88`: cite and refresh are not on a page) and one that was worse than stale: **a copy made from a GitHub link keeps `CLAUDE.md` and `AGENTS.md`** (`guide/docs.py::is_doc_path` takes them as doc files, `rules.RULE_FILES` reads them, 3 rules read from a probe archive), while the plan's note, `plan --help` and the page's "what is sent" sentence said they are not downloaded and that no rule lines are sent. The old test used a copy that held a `CLAUDE.md` and still asserted "not downloaded": it pinned the wording, not the fact. What a copy really leaves out is now said and tested one claim at a time: `.claude/CLAUDE.md`, a symbolic link, a rules file over 200,000 bytes, any document past the first 60.
+
+### Final review
+
+| # | Finding (reproduced by me first) | Fix |
+|---|---|---|
+| I1 | **A regression of mine.** `plan` on a plain folder imported the builder and SQLAlchemy only to print the note | The note is fetched in the link branch only (`rules_note=True`); a child-process test |
+| I2 | My `database.md` sentence said `0006` uses `batch_alter_table`; only its comment mentions it (`0003` and `0004` call it). The older how-to advised a rebuild the project's migrations avoid on purpose (it cascade-deletes rows) | Sentence and how-to corrected; **then a guard** that reads the migrations with `ast` and compares (added after break 19 was not caught) |
+| I3 | Two more copies of the false claim: `task-plan-page.md`, `cli-github-links.md` | Corrected |
+| I4 | The note was still false for a rules file that is a symbolic link (the unpacker skips every link) | Wording "keeps a CLAUDE.md or AGENTS.md ... but not ... a symbolic link"; a test builds such an archive |
+| M1 to M5, M8 | "holds" implied the files exist; the table guard could pass with no paragraph; the placeholder guard missed near shapes and most files; migration lists incomplete; older "source files only" lines; `api.md` hotspots | All fixed (they were the same sentences as an Important one, or one-line guards) |
+
+**Deferred minors:** (M6) a plan saved before this slice keeps the old note in its stored notes (local data only, nothing re-reads it as a claim).
+
+### Rulings I made
+
+1. Worked on `main` (the owner's one-branch rule), no per-task subagents, one fresh review at the end. Cost if wrong: none seen.
+2. `agent-builder.md:61` stays: the audit's "a live-built agent exists" is unconfirmed (the library holds `sec-pr-reviewer`, but nothing records which model wrote it). Cost if wrong: one doc sentence.
+3. `how-it-works.md:128` and `repository-page.md:88` stay, because they are still true.
+4. Old roadmap rows keep their text and gain a pointer ("built later: slice X"), not a rewrite.
+5. No document states a number of migrations or tables any more (a number goes stale the next day); a test fails if one comes back.
+6. The README's "limits set per person" stays: custom per-person limits are still not built (`person-limits.md`).
+7. Fixed the six Minor findings that touched the same lines as an Important one, instead of only listing them. Cost if wrong: a little more to read in the diff.
+8. Break 15 (the document limit 60 to 600) is an equivalent change: the note and the test both read one constant, so nothing becomes false. No test added; the typed-in copy of the number is break 5, which is caught.
+
+### Stated, not fixed
+
+- The search for stale phrases is not exhaustive: about 180 documents cannot be proven clean by search.
+- Tests of the 60-document limit build their archive from the constant, so they follow the limit; they do not pin the number 60.
+- `graphify-out/` appeared in the working folder during the session (not made by this slice); it is not committed.

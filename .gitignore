@@ -20,6 +20,8 @@ node_modules/
 *.sqlite3
 /workspace-data/
 /generated-skills/
+# graphify knowledge-graph output (made by the /graphify tool; regenerate any time)
+graphify-out/
 
 # OS / editor
 .DS_Store

@@ -136,17 +136,50 @@ def assertion_problem(a: Assertion) -> str | None:
             return f"the pattern '{value[:20]}...' is longer than {MAX_PATTERN} characters"
         try:
             re.compile(value, re.IGNORECASE)
-        except re.error as exc:
+        except (re.error, OverflowError, RecursionError) as exc:  # a{4294967295} raises OverflowError, not re.error: a message for the person, never a crash
             return f"the pattern '{value}' is not a valid regular expression ({exc})"
         if _repeats_a_repeat(value):
             return f"the pattern '{value}' repeats a repeat or chooses between alternatives inside a repeat, which can hang the checker: write it more simply"
     return None
 
 
+def _boundary_ops() -> tuple:
+    names = ("AT_BOUNDARY", "AT_NON_BOUNDARY", "AT_UNI_BOUNDARY", "AT_UNI_NON_BOUNDARY", "AT_LOC_BOUNDARY", "AT_LOC_NON_BOUNDARY")
+    return tuple(getattr(_c, name) for name in names if hasattr(_c, name))
+
+
+def _demands_text(sub: object) -> bool:
+    """For a pattern whose smallest match is zero characters: does it still need something in the text? A positive look-around whose own pattern must see a
+    character does (`(?=.*fix)`, `(?<=fix)`), and so does a word boundary (`\\b` needs a word character somewhere). A negative look-around, an anchor, an optional
+    part, and a choice with an alternative that needs nothing do not. Read from the parsed pattern; the pattern is never run. Where it cannot tell it says
+    False, and the caller has already said True for anything that is not plainly zero width, so a doubt about a hard pattern never makes a test weak."""
+    for op, arg in _nodes(sub):
+        if op == _c.ASSERT:
+            if arg[1].getwidth()[0] > 0 or _demands_text(arg[1]):
+                return True
+        elif op == _c.AT:
+            if arg in _boundary_ops():
+                return True
+        elif op == _c.SUBPATTERN:
+            if _demands_text(arg[3]):
+                return True
+        elif hasattr(_c, "ATOMIC_GROUP") and op == _c.ATOMIC_GROUP:
+            if _demands_text(arg):
+                return True
+        elif op in _repeat_ops():
+            if arg[0] >= 1 and _demands_text(arg[2]):  # `(?=.*a)+` demands it, `(?=.*a)?` does not
+                return True
+        elif op == _c.BRANCH:
+            if all(_demands_text(alternative) for alternative in arg[1]):  # one alternative that needs nothing is enough to need nothing
+                return True
+    return False
+
+
 def needs_content(a: Assertion) -> bool:
     """Whether a reply must contain something for this check to pass. `contains` and `starts_with` do; the four "must not" kinds never do; a pattern does when
-    its smallest possible match is at least one character (read from the parsed pattern, never by running it). **Never claims "weak" without evidence**: a check
-    that cannot be run, a pattern the parser cannot read, or a Python without the parser all answer True."""
+    its smallest possible match is at least one character, or when it is zero width but still demands text (a positive look-around that must see a character, a
+    word boundary), all read from the parsed pattern, never by running it. **Never claims "weak" without evidence**: a check that cannot be run, a pattern the
+    parser cannot read, or a Python without the parser all answer True."""
     if a.kind in ("contains", "starts_with"):
         return True
     if a.kind != "regex":
@@ -154,7 +187,8 @@ def needs_content(a: Assertion) -> bool:
     if _sre_parser is None or assertion_problem(a) is not None:
         return True
     try:
-        return _sre_parser.parse(a.value.strip()).getwidth()[0] > 0
+        tree = _sre_parser.parse(a.value.strip())
+        return tree.getwidth()[0] > 0 or _demands_text(tree)
     except (re.error, RecursionError, OverflowError):  # pragma: no cover - assertion_problem has parsed the same text already
         return True
 

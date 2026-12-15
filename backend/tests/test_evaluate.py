@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 
 import pytest
 from test_skill_build import ANSWERS, NOW, draft, round_one, round_two, run_cli
@@ -121,10 +122,39 @@ def test_a_reply_of_only_invisible_characters_is_not_called_empty():
     (("not_contains", "x"), False), (("max_chars", "50"), False), (("max_lines", "5"), False), (("first_line_max_chars", "50"), False),
     (("regex", "fix"), True), (("regex", r"\bfix"), True), (("regex", "a|b"), True), (("regex", "x{1,3}"), True),
     (("regex", ".*"), False), (("regex", "x?"), False), (("regex", r"\d*"), False), (("regex", "fix|"), False),
-    (("regex", "x{0,3}"), False), (("regex", "(?=fix)"), False),
+    (("regex", "x{0,3}"), False),
+    # zero width but it still demands text: a positive look-around that must see a character, or a word boundary (found by the final review)
+    (("regex", "(?=fix)"), True), (("regex", "(?=.*fix)"), True), (("regex", "^(?=.*fix)(?=.*bug)"), True), (("regex", "(?<=fix)"), True),
+    (("regex", "(?=.*fix).*"), True), (("regex", r"\b"), True), (("regex", r"(?=\b)"), True), (("regex", "(?:fix|)(?=.*bug)"), True),
+    # zero width and it demands nothing: a negative look-around, an anchor, a demand that is optional or has an alternative that needs nothing
+    (("regex", "^(?!.*TODO)"), False), (("regex", "(?=)"), False), (("regex", "^"), False), (("regex", "$"), False), (("regex", "(?!fix)"), False),
+    (("regex", "(?:(?=.*a))?"), False), (("regex", "(?=.*a)|"), False),
 ])
 def test_needs_content_by_kind_and_by_the_smallest_match_of_a_pattern(assertion, needs):
     assert needs_content(a(*assertion)) is needs
+
+
+@pytest.mark.parametrize("pattern", ["^(?!.*TODO)", "(?=)", "^", "$", "(?!fix)", "(?:(?=.*a))?", "(?=.*a)|", ".*", "x?", "fix|", "x{0,3}"])
+def test_a_pattern_called_weak_really_does_pass_an_empty_reply(pattern):
+    """What 'weak' means, checked against Python itself: the pattern matches the empty text. The test runs the pattern; the product code never does."""
+    assert needs_content(a("regex", pattern)) is False
+    assert re.search(pattern, "", re.IGNORECASE) is not None
+
+
+@pytest.mark.parametrize("pattern", ["(?=fix)", "(?=.*fix)", "^(?=.*fix)(?=.*bug)", "(?<=fix)", "(?=.*fix).*", r"\b", "(?:fix|)(?=.*bug)"])
+def test_a_zero_width_pattern_that_demands_text_is_not_called_weak(pattern):
+    """The reviewer's false 'weak': each of these fails on the reply "ok" or "...", so a test of only this check does ask for something."""
+    assert needs_content(a("regex", pattern)) is True
+    assert not check_assertion(a("regex", pattern), "...").passed
+
+
+def test_a_pattern_whose_repeat_count_overflows_is_refused_as_malformed_not_a_crash():
+    """`a{4294967295}` made `re.compile` raise OverflowError, which assertion_problem did not catch: a 13 character pattern was a crash, not a message."""
+    problem = assertion_problem(a("regex", "a{4294967295}"))
+    assert problem is not None and "not a valid regular expression" in problem
+    assert needs_content(a("regex", "a{4294967295}")) is True  # cannot be run, so never claimed weak
+    result = check_assertion(a("regex", "a{4294967295}"), "some reply")
+    assert result.passed is False and "could not be checked" in result.detail
 
 
 def test_a_check_that_cannot_be_judged_is_never_called_weak(monkeypatch):

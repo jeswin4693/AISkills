@@ -362,6 +362,17 @@ def test_a_plan_saved_before_the_table_shows_it_and_its_approval_stays_intact(ma
     assert view["approval"]["intact"] is True and view["approval"]["fingerprint"] == fingerprint(row.plan, Answers.from_json(row.answers))
 
 
+def test_the_plan_a_run_shows_its_model_has_no_column_about_a_suite_but_the_suite_keeps_it(make):
+    env = make(answers_for())
+    doc = ready(env)
+    assert approve(env, doc["id"], doc["rev"]).status_code == 200
+    _, for_the_run, _ = env.builder.plans.run_source(doc["id"])
+    _, for_the_suite, _ = env.builder.plans.suite_source(doc["id"])
+    assert "In a Claude Code suite" not in for_the_run and process.PHASES_NOTE not in for_the_run
+    assert "- A question marked blocking is still unanswered.\n" in for_the_run
+    assert "| # | It stops and asks when |" in for_the_suite and process.PHASES_NOTE in for_the_suite
+
+
 # ---- approving ------------------------------------------------------------------------------------------------
 
 

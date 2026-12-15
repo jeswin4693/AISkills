@@ -144,8 +144,7 @@ def make_plan(
     not_checked = [
         "Nothing was run, and nothing in the repository was changed or created. This is a plan.",
         "Token numbers are estimates (about 4 characters a token). They cover context to read and files to create, not the model's own reasoning or replies.",
-        "No rule is checked by code: a person must review each one. Code keeps only the list of files the work may change "
-        "(in the in-app run always; in Claude Code only with the hook turned on, and not for shell commands).",
+        "No rule is checked by code: a person must review each one. What code does hold to is in the table of stop triggers in section 3.",
         "Names are matched exactly. A plain word such as build is not taken for a function unless it is written `build` or build().",
         "Only proven links count toward the size of a change. Dynamic calls and name-only matches are not counted.",
     ]
@@ -181,7 +180,9 @@ def _bullets(items, fmt) -> list[str]:
     return [fmt(i) for i in items] or ["- (none)"]
 
 
-def render_markdown(p: TaskPlan) -> str:
+def render_markdown(p: TaskPlan, *, cover: bool = True) -> str:
+    """The plan as Markdown. `cover=False` is what the in-app run shows its model (slice BZ): the stop triggers as the plain list they were, without the table about what a Claude Code suite does and without the
+    note about the phases. The run cuts the plan it shows at `PLAN_CHARS`, a plan of this repository is already about that long, and its model has no use for a column about another place."""
     r, t, tp = p.reading, p.tier, p.token_plan
     out = ["# Task plan", "", "> **A plan only.** Nothing was run, and nothing was changed or created.", ""]
     out += [f"**Request:** {p.prompt}", "", f"**Read by:** {p.model if p.mode == 'model' else 'no model (facts only)'}" + (f" · repository `{p.repo}`" if p.repo else ""), ""]
@@ -216,17 +217,20 @@ def render_markdown(p: TaskPlan) -> str:
     out += ["", f"Phases, each reading one file and writing one file under `{process.ARTIFACT_DIR}`:", "", "| # | Phase | Reads | Writes | Done when | A person approves |", "|---|---|---|---|---|---|"]
     out += [f"| {i} | {ph.title} | {ph.reads} | {ph.writes} | {ph.gate} | {'yes' if ph.approval else 'no'} |" for i, ph in enumerate(p.phases, start=1)]
     # What the plan PROMISES (the phases, the triggers) is said next to what CODE does about it (slice BZ, process.COVER): the in-app run does not walk the phases, and code acts on only some of the triggers.
-    out += ["", process.PHASES_NOTE, "", "**It stops and asks when:**", "", "| # | It stops and asks when | In the in-app run | In a Claude Code suite |", "|---|---|---|---|"]
-    out += [
-        f"| {i} | {r['text'].replace('|', '/')} | **{r['run']}**: {r['run_how']} | **{r['suite']}**: {r['suite_how']} |"
-        for i, r in enumerate(process.stop_cover(p.stop_triggers), start=1)
-    ]
-    out += [""]
+    if cover:
+        out += ["", process.PHASES_NOTE, "", "**It stops and asks when:**", "", "| # | It stops and asks when | In the in-app run | In a Claude Code suite |", "|---|---|---|---|"]
+        out += [
+            f"| {i} | {r['text'].replace('|', '/')} | **{r['run']}**: {r['run_how']} | **{r['suite']}**: {r['suite_how']} |"
+            for i, r in enumerate(process.stop_cover(p.stop_triggers), start=1)
+        ]
+        out += [""]
+    else:
+        out += ["", "**It stops and asks when:**", *[f"- {s}" for s in p.stop_triggers], ""]
 
     out += [
         "## 4. Rules that apply", "",
         f"{len(p.rules)} listed, from {p.rules_found} found in the repository's rule files and your own words. **No rule is checked by code.** "
-        "A person must review each one. Code keeps to one list only: the files the work may change.", "",
+        "A person must review each one. What code does hold to is in the table of stop triggers in section 3.", "",
     ]
     out += ["| Id | Source | Rule | Why it applies |", "|---|---|---|---|"]
     out += [f"| {x.id} | {x.source}{':' + str(x.line) if x.line else ''} | {_cut(x.text.replace('|', '/'), 220)} | {x.why.replace('|', '/')} |" for x in p.rules] or ["| | | (none) | |"]

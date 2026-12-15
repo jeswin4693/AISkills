@@ -567,6 +567,25 @@ def test_a_new_plan_no_longer_promises_enforcement_with_the_hooks_step(small):
     assert "None is enforced yet" not in render_markdown(plan)
 
 
+def test_the_rules_paragraph_and_the_not_checked_line_say_neither_too_much_nor_too_little_about_what_code_keeps_to(small):
+    """Found by the independent review: "Code keeps to one list only: the files the work may change" was wrong both ways (in a suite without the hook code keeps nothing; the in-app run also holds a size limit, a budget and secret-name refusals).
+    The table of stop triggers says what code does, so the two sentences only point to it."""
+    plan = make_plan(PROMPT, repo=small)
+    text = render_markdown(plan)
+    assert "one list only" not in text and not any("keeps only" in line for line in plan.not_checked)
+    assert "What code does hold to is in the table of stop triggers in section 3." in text
+    assert any(line.endswith("What code does hold to is in the table of stop triggers in section 3.") for line in plan.not_checked)
+
+
+def test_the_plan_for_the_runs_model_keeps_the_plain_list_and_is_no_longer_than_the_table_makes_it(small):
+    """The in-app run shows its model the plan cut at PLAN_CHARS (24,000), and on this repository a tier 3 plan is already about that long: the model does not need the column about Claude Code, so it is shown what it was shown before."""
+    plan = make_plan(PROMPT, repo=small, tier=3, allow_lower=True)
+    for_the_model, full = render_markdown(plan, cover=False), render_markdown(plan)
+    assert "In a Claude Code suite" not in for_the_model and process.PHASES_NOTE not in for_the_model
+    assert all(f"- {trigger}\n" in for_the_model for trigger in plan.stop_triggers)
+    assert "| # | It stops and asks when |" in full and len(for_the_model) < len(full) - 1000
+
+
 def test_a_plan_saved_with_a_trigger_text_the_table_does_not_know_still_writes_and_says_not_checked(small):
     plan = make_plan(PROMPT, repo=small).model_copy(update={"stop_triggers": ["Something new."]})
     rows = _trigger_rows(render_markdown(plan))

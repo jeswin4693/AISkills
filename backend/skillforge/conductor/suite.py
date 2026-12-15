@@ -385,7 +385,7 @@ def _rules_file(name: str, plan: TaskPlan, listed: Sequence[str], left_out: int,
             + (", the order of the phase files and the person's recorded approval of the phases they approve" if approvals else " and the order of the phase files")
             + ". None of the rules below is enforced by it: a person must review each one."
             if hooks
-            else "None of these is enforced yet: a person must review each one (hooks that enforce them come in a later step)."
+            else "None of these is checked by code: a person must review each one."
         ),
         "",
     ]

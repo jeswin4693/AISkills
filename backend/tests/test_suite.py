@@ -160,6 +160,12 @@ def test_the_rule_ledger_lists_the_allowed_files_and_says_how_many_were_left_out
     assert "`ok.py`" in rules and "1 more file was left out" in rules and "bad`name.py" not in rules
 
 
+def test_the_rules_file_of_a_suite_without_the_hook_does_not_promise_a_later_step(root):
+    """Found by the independent review of slice BZ: the hooks step is built and enforces no rule, so "hooks that enforce them come in a later step" promised what no step plans."""
+    rules = text(suite_of(plan_for(root, 2)), f"skills/{NAME}/files/rules.md")
+    assert "None of these is checked by code: a person must review each one." in rules and "later step" not in rules
+
+
 # ---- the artifact chain ---------------------------------------------------------------------------------------------
 
 

@@ -193,7 +193,7 @@ class PlanSessions:
                 raise BadRequest("Answer at least one question first: there is nothing to plan again from.")
             return ReplanSource(id=row.id, task=row.task, repo_name=row.repo_name, plan=plan, answers=answers, pairs=earlier_pairs(plan, answers))
 
-    def _approved(self, pid: str, user: str, not_approved: str, changed: str) -> tuple[TaskPlan, str, dict[str, Any]]:
+    def _approved(self, pid: str, user: str, not_approved: str, changed: str, *, cover: bool = True) -> tuple[TaskPlan, str, dict[str, Any]]:
         """The plan, its approved Markdown (with the answers and the approval) and the approval, only for an APPROVED plan whose record is still INTACT: a plan that is not approved has
         nothing a person has agreed to, and a record that no longer makes its fingerprint cannot be trusted. The two sentences say what could not be done, for whoever asked."""
         with self.db.session() as s:
@@ -205,7 +205,7 @@ class PlanSessions:
             approval = _approval_view(row, answers)
             if approval is None or not approval["intact"]:
                 raise BadRequest(changed)
-            return plan, render_approved(plan, answers, approval, _carried_now(row, answers)), approval
+            return plan, render_approved(plan, answers, approval, _carried_now(row, answers), cover=cover), approval
 
     def suite_source(self, pid: str, user: str = LOCAL_USER_ID) -> tuple[TaskPlan, str, dict[str, Any]]:
         """What a suite is made from (slice AP): an approved plan whose record is intact (see `_approved`)."""
@@ -219,6 +219,7 @@ class PlanSessions:
         return self._approved(
             pid, user, "Approve the plan first: a run only goes on while the plan is approved (it may have been reopened).",
             "This plan's record changed after it was approved (it no longer makes the fingerprint that was approved), so it cannot be run. Make the plan again.",
+            cover=False,  # the run's model is shown the plan cut at PLAN_CHARS, and has no use for the table about what a Claude Code suite does (slice BZ)
         )
 
     def keep(self, plan: dict[str, Any], user: str = LOCAL_USER_ID, source: ReplanSource | None = None) -> dict[str, Any]:

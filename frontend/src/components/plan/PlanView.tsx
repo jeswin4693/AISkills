@@ -297,7 +297,7 @@ export function PlanView({
         <div className="space-y-3 text-sm">
           <p>
             {plural(plan.rules.length, "rule")} listed, from {plan.rules_found} found in the repository&apos;s rule files and your own words. <strong>No rule is checked by code</strong>. A person must review
-            each one. Code keeps to one list only: the files the work may change.
+            each one. What code does hold to is in the table of stop triggers in section 3.
           </p>
           <Table label="Rules" head={["Id", "Source", "Rule", "Why it applies", "Enforcement"]}>
             {plan.rules.length === 0 ? (

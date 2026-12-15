@@ -263,9 +263,9 @@ def earlier_markdown(plan: TaskPlan) -> list[str]:
     return out
 
 
-def _plan_parts(plan: TaskPlan) -> list[str]:
-    """The plan's own Markdown and, for a plan made again, the section of the answers it was made from: the two parts the page and the command both start from."""
-    parts = [render_markdown(plan).rstrip("\n")]
+def _plan_parts(plan: TaskPlan, cover: bool = True) -> list[str]:
+    """The plan's own Markdown and, for a plan made again, the section of the answers it was made from: the two parts the page and the command both start from. `cover=False`: see `render_markdown`."""
+    parts = [render_markdown(plan, cover=cover).rstrip("\n")]
     if plan.earlier:
         parts.append("\n".join(earlier_markdown(plan)))
     return parts
@@ -276,6 +276,6 @@ def render_made_again(plan: TaskPlan) -> str:
     return "\n\n".join(_plan_parts(plan)) + "\n"
 
 
-def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None) -> str:
+def render_approved(plan: TaskPlan, answers: Answers, approval: Mapping[str, Any] | None, carried: Answers | None = None, *, cover: bool = True) -> str:
     """The plan's own Markdown, then (for a plan made again) the answers it was made from, then the answers given on this page and the approval."""
-    return "\n\n".join([*_plan_parts(plan), "\n".join(answers_markdown(plan, answers, approval, carried))])
+    return "\n\n".join([*_plan_parts(plan, cover), "\n".join(answers_markdown(plan, answers, approval, carried))])

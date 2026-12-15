@@ -51,9 +51,11 @@ describe("what code does about each stop trigger", () => {
     expect(screen.getByText("These phases are walked by the suite only.")).toBeTruthy();
   });
 
-  it("says no rule is checked by code, not that none is enforced yet", () => {
+  it("says no rule is checked by code, not that none is enforced yet, and points to the table instead of claiming one list", () => {
     render(<PlanView plan={samplePlan()} />);
     expect(screen.getByText("No rule is checked by code")).toBeTruthy();
     expect(screen.queryByText(/None is enforced yet/)).toBeNull();
+    expect(screen.queryByText(/one list only/)).toBeNull();
+    expect(screen.getByText(/What code does hold to is in the table of stop triggers in section 3\./)).toBeTruthy();
   });
 });

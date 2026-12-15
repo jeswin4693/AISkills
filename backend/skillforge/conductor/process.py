@@ -126,7 +126,7 @@ COVER: dict[str, Cover] = {
     ),
     "An action would touch a file the plan does not allow.": Cover(
         STOPS, "The edit is refused and the model is told why. Three refusals end the run.",
-        PARTLY, "Only if you turned the hook on, and only for Write, Edit and NotebookEdit. A shell command is not seen.",
+        PARTLY, "Only with the hook turned on, once the agent has made the task folder (its first step), and only for Write, Edit and NotebookEdit. A shell command is not seen.",
         run_tests=(_t("test_runner_actions.py", "test_an_edit_is_allowed_only_on_an_exact_listed_path"), _t("test_runner_loop.py", "test_three_refusals_of_the_rules_stop_the_run")),
         suite_tests=(_t("test_enforce_task_files.py", "test_a_file_that_is_not_on_the_list_is_blocked_and_says_so_in_words"),),
     ),
@@ -135,11 +135,11 @@ COVER: dict[str, Cover] = {
         NOT_CHECKED, "No rule is checked by code. The skill asks the agent to follow them, and a person reviews each one.",
     ),
     "A destructive action is about to happen (delete, overwrite, force).": Cover(
-        CANNOT, "The run applies nothing and has no action that deletes a file. A person applies the diff.",
+        CANNOT, "The run applies nothing and has no action that deletes a file. It can propose a new text for a file it may change; nothing happens until a person applies the diff.",
         NOT_CHECKED, "The hook does not see shell commands such as rm or git.",
     ),
     "A new dependency, a secret, or network access appears.": Cover(
-        PARTLY, "File names that look like a key or a secret are refused. An edit to a dependency list is not stopped: a check only says it could not test it.",
+        PARTLY, "File names that look like a key or a secret are refused. An edit to a dependency list is not stopped; with checks on, a check says it could not test it.",
         NOT_CHECKED, "Nothing looks for a new dependency, a secret or network use.",
         run_tests=(_t("test_runner_actions.py", "test_secret_names_and_dependency_folders_are_refused"), _t("test_checks.py", "test_change_that_edits_a_dependency_file")),
     ),
@@ -152,19 +152,18 @@ COVER: dict[str, Cover] = {
         ),
     ),
     "The same test fails twice.": Cover(
-        PARTLY, "Only when checks are turned on for the run: then two checks that fail the same test end it. Without checks no test is run.",
+        PARTLY, "Only when checks are on and a test command is chosen: then two checks that newly fail the same test end the run. Otherwise no test is run.",
         NOT_CHECKED, "Nothing counts test failures.",
         run_tests=(_t("test_runner_checks.py", "test_the_same_test_twice_stops_the_run_and_keeps_the_proposals"),),
     ),
     "The reading budget is 80% used or exceeded.": Cover(
         STOPS, "The run pauses at 80% and asks you to continue or stop. A read that would pass 100% is refused.",
-        PARTLY, "A script exits 2 at 80% of the budget, but the agent has to run it and report what it used.",
+        NOT_CHECKED, "A script exits 2 at 80% of the budget if the agent runs it and tells it what it used. Nothing runs it for you and nothing stops the agent.",
         run_tests=(_t("test_runner_loop.py", "test_the_reading_budget_pauses_at_80_percent_once_and_never_shows_a_read_that_would_pass_100"),),
-        suite_tests=(_t("test_suite.py", "test_the_script_exits_2_when_80_percent_of_the_budget_is_used"),),
     ),
     "Any phase of a tier 3 task ends.": Cover(
         NOT_CHECKED, "The run has no phases. It asks for one approval, the plan's, before it starts.",
-        PARTLY, "Only if you turned the approval hook on: the next phase's file is refused until you have typed the approval. A shell command can still write it.",
+        PARTLY, "Only with the hook turned on and the task folder made: the next phase's file is refused until you have typed your approval. The last phase has no next file, and a shell command can still write the marker.",
         suite_tests=(_t("test_enforce_approvals.py", "test_a_phase_file_is_refused_until_the_person_approved_the_earlier_phase"),),
     ),
 }

@@ -96,3 +96,35 @@ def test_the_cover_of_a_tier_has_one_row_for_each_of_its_triggers(tier):
 def test_the_phases_note_says_where_the_phases_are_walked_and_where_they_are_not():
     note = process.PHASES_NOTE
     assert "Claude Code suite" in note and "in-app run does not walk them" in note
+
+
+# ---- found by the independent review of the slice: a sentence in the table that said more (or less) than the code does -------------------------------------------------------------------------
+
+
+def _cover(starts_with: str) -> process.Cover:
+    return next(c for t, c in process.COVER.items() if t.startswith(starts_with))
+
+
+def test_the_suite_guard_sentences_name_every_condition_they_depend_on():
+    """The guard lets everything through until the agent has made the task folder (the entry skill's first step), and there is ONE switch, the hook: a plan with phases to approve gets the recorder with it."""
+    for start in ("An action would touch a file", "Any phase of a tier 3"):
+        how = _cover(start).suite_how
+        assert "hook turned on" in how and "task folder" in how, how
+    phase = _cover("Any phase of a tier 3").suite_how
+    assert "approval hook" not in phase and "last phase" in phase, phase  # nothing waits behind the last phase's end
+
+
+def test_the_budget_script_in_a_suite_is_not_called_a_guard():
+    """A script that exits 2 at 80% is only read if the agent runs it and tells it what it used: nothing runs it and nothing stops a tool."""
+    c = _cover("The reading budget")
+    assert c.suite == process.NOT_CHECKED and c.suite_tests == () and "Nothing runs it" in c.suite_how, c
+
+
+def test_the_destructive_row_says_what_a_run_can_still_propose():
+    how = _cover("A destructive action").run_how
+    assert "propose" in how and "person applies" in how, how
+
+
+def test_a_how_sentence_says_which_settings_it_depends_on():
+    assert "checks on" in _cover("A new dependency").run_how
+    assert "test command" in _cover("The same test fails twice").run_how

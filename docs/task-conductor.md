@@ -170,13 +170,14 @@ Options: `--tier N` (can only raise; lowering needs `--allow-lower` and is recor
 |---|---|---|
 | What the request contains, gaps, assumptions, files to create | The model reads; **code verifies** every quote, every named target and every new path | A claim without a quote in the person's words is dropped, and the plan says so |
 | Which files and functions the request names | **Code**, from the graph | A plain word such as `build` is never taken for code; a name matching several places (a function, or a file name such as `pipeline.py` that two folders have) is ambiguous: not measured, and asked about, with the matching places listed (up to five). A file name that matches one source file and a test file means the source file |
+| Questions the graph can answer (where a named thing is, which file a new test goes in) | The model **labels** each question; **code judges** the label against the graph, and a settled question is shown with its fact, not asked | Only with exactly one candidate; a wrong label can only keep a question. [settled-questions.md](settled-questions.md) |
 | The tier | **Code**, from the highest of: kind of task, files reached by proven links, a **high** risk rating, sensitive paths, risks the person named | Every signal is shown with its evidence. The tier reflects only the code the request names |
 | The phases and stop triggers | Fixed tables | `skillforge/conductor/process.py` |
 | Which rules apply | The model **chooses by id** among the rules parsed from `CLAUDE.md` / `AGENTS.md`; an id that does not exist is dropped | Rules in the prompt itself are added with the person's quote |
 | The token plan | **Code** | Rule files, then exactly the named functions (graph line ranges), then proven neighbours, then at most 3 of the most relevant tied tests; a budget by tier; a hint when naming a function would be cheaper |
 
 **What the model sees** (and the command says so before it sends anything): the task text, the names and places (not the
-contents) of the files and functions it mentions, file and language counts, and the lines of the rule files. A test
+contents) of the files and functions it mentions, file and language counts, the names of up to 10 files that hold tests (slice CE), and the lines of the rule files. A test
 checks that a distinctive string inside a function body never reaches the model.
 
 **Checked:** 79 offline tests, including that a plan changes nothing in the repository and that no file content is sent.

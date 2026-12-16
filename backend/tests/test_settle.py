@@ -112,7 +112,8 @@ def plan_of(repo, files, gaps, request=REQUEST) -> TaskPlan:
     return make_plan(request, provider=MockProvider([reading(gaps=gaps)]), repo=repo(files))
 
 
-ONE_TEST = {"inventory.py": INVENTORY, "tests/__init__.py": "", "tests/conftest.py": "", "tests/test_inventory.py": TEST_ONE}
+# __init__.py and conftest.py have content on purpose: the graph leaves an empty file out, so empty ones would never be counted and the rule that leaves them out would go untested
+ONE_TEST = {"inventory.py": INVENTORY, "tests/__init__.py": "VALUE = 1\n", "tests/conftest.py": "import pytest\n", "tests/test_inventory.py": TEST_ONE}
 
 
 def test_with_one_file_that_holds_tests_the_question_is_settled_and_only_the_real_one_blocks(repo):
@@ -131,6 +132,21 @@ def test_with_two_files_that_hold_tests_the_question_stays_and_the_page_says_not
     assert [g.question for g in plan.reading.gaps] == [WHERE_TEST.question, BELOW_ZERO.question]
     assert plan.reading.settled == []
     assert "Answered by the code" not in render_markdown(plan)
+
+
+def test_with_two_files_that_hold_tests_the_one_that_calls_the_named_code_by_a_proven_link_settles_where_the_test_goes(repo):
+    other = {"other.py": "def thing():\n    return 1\n", "tests/test_other.py": "from other import thing\n\n\ndef test_thing():\n    assert thing() == 1\n"}
+    plan = plan_of(repo, {**ONE_TEST, **other}, [WHERE_TEST, BELOW_ZERO])
+    assert [g.question for g in plan.reading.gaps] == [BELOW_ZERO.question]
+    (settled,) = plan.reading.settled
+    assert settled.question == WHERE_TEST.question and "proven link" in settled.answer and "`tests/test_inventory.py`" in settled.answer
+    assert "test_other" not in settled.answer
+
+
+def test_a_package_file_and_a_conftest_do_not_count_as_places_for_a_new_test(repo):
+    # one real test file next to a non-empty tests/__init__.py and tests/conftest.py: still one place, so the question is settled
+    plan = plan_of(repo, ONE_TEST, [WHERE_TEST])
+    assert plan.reading.gaps == [] and "The repository has one file that holds tests: `tests/test_inventory.py`" in plan.reading.settled[0].answer
 
 
 def test_a_named_function_that_the_plan_matched_settles_where_it_is(repo):

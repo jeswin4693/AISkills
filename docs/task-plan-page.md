@@ -29,7 +29,7 @@ Nothing is run, and nothing in the repository is changed or created. Since slice
 
 ## What is sent to a model
 
-The page says it before anything is sent, with the same words the command prints. With a model: **the task text; the names and places (not the contents) of the files and functions the task mentions; file and language counts; and the lines of the repository's
+The page says it before anything is sent, with the same words the command prints. With a model: **the task text; the names and places (not the contents) of the files and functions the task mentions; file and language counts; the names of up to 10 files that hold tests; and the lines of the repository's
 `CLAUDE.md` / `AGENTS.md`**. A test pins that a distinctive string inside a function body, and the person's folder path, never reach the model. With **Don't use a model** nothing is sent. A GitHub copy keeps a `CLAUDE.md` or `AGENTS.md` at the top of the repository (they count as doc files), so their rule lines are sent like a folder's;
 it leaves out `.claude/CLAUDE.md` and symbolic links, and the plan's notes say so.
 

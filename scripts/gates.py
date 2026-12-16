@@ -1,7 +1,7 @@
 """Run every gate of this repository with one command and get one honest answer (slice CC, docs/run-every-gate.md).
 
-    C:\\dev\\venvs\\aiskills\\Scripts\\python.exe scripts\\gates.py            # typecheck, web tests, backend, browser, Linux git: about 20 minutes
-    ... scripts\\gates.py --quick                                              # typecheck, web tests, backend without the real-git tests: about 4 minutes
+    C:\\dev\\venvs\\aiskills\\Scripts\\python.exe scripts\\gates.py            # typecheck, web tests, backend, browser, Linux git: about 30 minutes
+    ... scripts\\gates.py --quick                                              # typecheck, web tests, backend without the real-git tests: about 8 minutes
     ... scripts\\gates.py --live                                               # the full set plus the opt-in live tests
     ... scripts\\gates.py --only web,backend --fail-fast
 
@@ -242,7 +242,7 @@ def _ids(text: str) -> tuple[str, ...]:
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="gates.py", description="Run every gate and say honestly what passed, what failed and what did not run.")
-    parser.add_argument("--quick", action="store_true", help="typecheck, web tests and the backend without the real-git tests (about 4 minutes); NOT the full check before a commit")
+    parser.add_argument("--quick", action="store_true", help="typecheck, web tests and the backend without the real-git tests (about 8 minutes); NOT the full check before a commit")
     parser.add_argument("--live", action="store_true", help="also run the opt-in live tests (real Docker sandbox, real network)")
     parser.add_argument("--only", type=_ids, default=None, metavar="a,b", help=f"only these gates ({', '.join(GATE_IDS)})")
     parser.add_argument("--fail-fast", action="store_true", help="stop after the first failed gate (the rest are listed as not run)")

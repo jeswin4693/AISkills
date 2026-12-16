@@ -814,6 +814,7 @@ C:\dev\venvs\aiskills\Scripts\python.exe -m pytest            # one after anothe
 C:\dev\venvs\aiskills\Scripts\python.exe -m pytest -n 6       # on 6 workers at once (pytest-xdist): about 6 minutes, the same tests
 cd ..
 powershell -File scripts\linux-tests.ps1                      # the same tests on Linux git, in a throwaway container (Docker in WSL): see docs/linux-tests.md
+C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py     # EVERY gate in one run (types, web tests, backend, browser, Linux git): one table, exit 0 only if all ran and passed; --quick, --live: docs/run-every-gate.md
 cd backend
 
 # 3. For the AI parts later: copy .env.example to .env, then set LLM_MODEL and your API key

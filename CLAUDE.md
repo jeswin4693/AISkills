@@ -34,6 +34,7 @@ python -m pytest -q                                   # the same tests one after
 python -m pytest -n 6 -m "not real_git"               # the quick loop: leaves out the tests that start a real git, about 3½ minutes (12 minutes one after another)
 python -m pytest -m real_git                          # only the tests that start a real git: 232 run on Windows (about 5 minutes one after another), 10 more run only on Linux
 powershell -File ..\scripts\linux-tests.ps1           # the whole suite on LINUX git in a throwaway container (Docker in WSL), about 3½ minutes; tests the LAST COMMIT (docs/linux-tests.md)
+python ..\scripts\gates.py [--quick|--live|--only a,b|--fail-fast]   # EVERY gate in one run (types, web tests, backend, browser on side ports, Linux git): one table, exit 0 only if all ran and passed (docs/run-every-gate.md)
 python -m skillforge graph <stats|callers|impact|duplicates|...> <repo>
 python -m skillforge suggest <repo> [--facts-only]    # AI parts need a provider key in .env
 python -m skillforge guide <repo> [--json]            # how the project works, from its README and docs; every quote checked (docs/how-it-works.md)

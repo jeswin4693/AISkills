@@ -70,4 +70,21 @@
 
 ## Result
 
-(Filled in at the end of the slice.)
+Built 2026-12-16 on `main`, test-first. Doc: [kind-guess.md](../../kind-guess.md).
+
+**Commits:** the design and plan (`48634a7`), task 1 the prompt (`594b200`), task 2 the second reading (`38d2f00`), the overrule note made to stand alone (`4f8ad56`), the docs (`66f4474`), the review's fix pass (`65f8e68`) and its limits (`4f5c6b1`).
+
+**Measured with the real models first.** The default model (Gemini) was right every time (0 of 18 clear skills refused, 9 of 9 non-skills refused with the right kind); the backup model (Groq) refused 5 of 18 clear skills as "a prompt". After: Groq 0 of 18 refused, 9 of 9 non-skills refused; Gemini 0 refused of the 22 skill runs that answered, 6 of 6 non-skill answers refused (7 runs ended in a Gemini error, the one printed was `rate_limit`). The second reading never had to overrule in a real run.
+
+**Checks:** 17 tests in `test_kind_reread.py` and 1 in `test_ai_cache.py` (the first batch of each RED before the code); 26 deliberate breaks (19 on the first build, 7 on the review's fix pass), all caught, none survived. Gates on the code commit `4f5c6b1`: web type check passed, web tests 1,082, backend 9,643 passed / 48 skipped. **The browser, Linux git and live gates did not run on this commit** (the owner asked to push after the backend gate; the run was stopped at that point).
+
+**Rulings:**
+- Work stays on `main` (the owner's standing rule), no branch.
+- "Warn, never block" was dropped after the measurement: it would have lost 9 of 9 correct refusals. The approved approach is the prompt plus two readings that agree.
+- The overrule note was reworded to stand alone: the first wording said "check the requirement below", which was false because notes are not shown next to the requirement.
+- The second reading is a `fresh` call (a new flag in `AIService.generate`, `generate_with_retry` and `extract_spec`) instead of a changed prompt, so it asks the same question and only the cache is skipped.
+- A refusal now ends with "Two readings of your words agreed."
+
+**Review (fresh reader, opus): no Critical, 1 Important (fixed: the cache made the second reading a copy of the first), 4 Minor.** Fixed: the refusal left no trace of the second reading. Deferred minors: (1) at the `LLM_MAX_CALLS` budget edge the person sees the budget message, not the refusal (said in the doc); (2) on the web page the note may be visible only in `report.md` when no questions are asked (said in the doc); (3) "work that takes inputs and gives outputs is a skill" also describes a tool (measured: tools are still refused; wording left as it is).
+
+**Not built:** a "build it as a skill anyway" choice and the note on the approval card.

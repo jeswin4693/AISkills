@@ -202,6 +202,8 @@ def task_reading() -> TaskReading:
         gaps=[
             GapAsked(question="What should route return when the tax is zero?", why="Without it the zero case cannot be tested.", blocking=True, kind="other", about=""),
             GapAsked(question="Should the tax be shown on its own line?", why="It changes the output format.", blocking=False, kind="other", about=""),
+            # Slice CE: a question the graph answers (the request names `route`, and the repository has one), so the page lists it as answered by the code and never asks it.
+            GapAsked(question="Which file contains the route function?", why="The size cannot be measured without it.", blocking=True, kind="where_is_code", about="route"),
         ],
         assumptions=[AssumptionMade(text="Prices are whole cents.", why="The request does not say.")], files_to_create=[],
     )

@@ -90,6 +90,22 @@ def test_the_model_sees_the_task_and_the_names_of_what_it_mentions_and_never_a_f
     assert str(root) not in sent and str(root.parent) not in sent
 
 
+def test_a_question_the_code_already_answered_comes_back_under_settled_and_not_among_the_questions(make, root):
+    # Slice CE: SMALL has one file that holds tests (tests/test_util.py), so the model's question about where a test goes is answered by the graph.
+    where = GapAsked(question="Which test file should hold the new test?", why="w", blocking=True, kind="where_does_the_test_go", about="")
+    first, rules = model_answers()
+    env = make([reading(gaps=[where, *first.gaps], named_targets=["parse_config"]), rules])
+    doc = plan(env, root).json()
+    assert [g["question"] for g in doc["reading"]["gaps"]] == ["What should the JSON look like?"]
+    (settled,) = doc["reading"]["settled"]
+    assert settled["question"] == where.question and settled["kind"] == "where_does_the_test_go" and "tests/test_util.py" in settled["answer"]
+    assert "Answered by the code, not asked" in doc["markdown"] and where.question in doc["markdown"]
+    sent = " ".join(c["prompt"] for c in env.mock.calls)
+    assert '"test_files"' in sent and "tests/test_util.py" in sent  # the model was told where the tests are: names and a count, nothing from inside a file
+    again = TaskPlan.model_validate({k: v for k, v in doc.items() if k not in ("markdown", "source")})
+    assert again.reading.settled[0].answer == settled["answer"] and render_markdown(again) == doc["markdown"]
+
+
 def test_a_plan_without_a_repository_is_one_model_call_and_says_the_size_could_not_be_measured(make):
     env = make([model_answers()[0]])
     doc = plan(env).json()

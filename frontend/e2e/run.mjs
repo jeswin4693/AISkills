@@ -812,6 +812,11 @@ try {
     await page.getByText("What should route return when the tax is zero?").first().waitFor(); // listed in the plan (section 2) and again with its answer box (section 6)
     await page.getByText("Blocking", { exact: true }).first().waitFor();
     await page.getByText(/route → api\/routes\.py:\d+/).first().waitFor();
+    // Slice CE: the fake model also asked where `route` is, and the graph knows: that question is listed as answered by the code, is not counted among the questions and has no answer box.
+    await page.getByRole("heading", { name: "Answered by the code, not asked" }).waitFor();
+    await page.getByText(/`route` is in `api\/routes\.py` \(line \d+\)/).first().waitFor();
+    await page.getByRole("heading", { name: /^Questions \(1 blocking, 1 other\)/ }).waitFor();
+    assert.equal(await page.getByText("Which file contains the route function?").count(), 1, "a settled question is listed once and has no answer box");
     await page.getByText(/^Tier \d: /).waitFor();
     await page.getByText(/No rule is checked by code/).first().waitFor(); // the rules paragraph (slice BZ); the "What was NOT checked" list says it too
     await page.getByRole("table", { name: "Stop triggers" }).waitFor(); // slice BZ: what code does about each stop trigger, in the in-app run and in a Claude Code suite

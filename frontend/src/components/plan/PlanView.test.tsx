@@ -59,3 +59,52 @@ describe("what code does about each stop trigger", () => {
     expect(screen.getByText(/What code does hold to is in the table of stop triggers in section 3\./)).toBeTruthy();
   });
 });
+
+// Slice CE: a question the code already answered is shown as a fact, with nothing to answer or approve. It comes from the server (`reading.settled`), never worked out here.
+
+const SETTLED = [
+  { question: "Which test file should contain the new test case?", kind: "where_does_the_test_go", answer: "The repository has one file that holds tests: `tests/test_inventory.py`" },
+  { question: "Which file contains the remove_stock function?", kind: "where_is_code", answer: "`remove_stock` is in `inventory.py` (line 1)" },
+];
+
+function withSettled(settled: typeof SETTLED | undefined, over = {}) {
+  const base = samplePlan();
+  return samplePlan({ reading: { ...base.reading, ...(settled ? { settled } : {}) }, ...over });
+}
+
+describe("the questions the code already answered", () => {
+  it("lists each one with the whole question and the fact, under the questions and before the assumptions, and gives nothing to fill in or approve", () => {
+    const { container } = render(<PlanView plan={withSettled(SETTLED)} />);
+    const heading = screen.getByRole("heading", { name: "Answered by the code, not asked" });
+    const box = heading.parentElement as HTMLElement;
+    for (const s of SETTLED) {
+      expect(within(box).getByText(s.question)).toBeTruthy();
+      expect(within(box).getByText(s.answer)).toBeTruthy();
+    }
+    expect(within(box).getByText(/Nothing to approve\. If you meant something else, say so in the request and plan again\./)).toBeTruthy();
+    expect(within(box).queryAllByRole("button")).toHaveLength(0);
+    expect(within(box).queryAllByRole("textbox")).toHaveLength(0);
+    const order = Array.from(container.querySelectorAll("h4")).map((h) => h.textContent ?? "");
+    const at = (start: string) => order.findIndex((t) => t.startsWith(start));
+    expect(at("Questions (")).toBeLessThan(at("Answered by the code"));
+    expect(at("Answered by the code")).toBeLessThan(at("Assumptions"));
+  });
+
+  it("does not count them among the questions", () => {
+    render(<PlanView plan={withSettled(SETTLED)} />);
+    expect(screen.getByRole("heading", { name: /^Questions \(0 blocking, 0 other\)/ })).toBeTruthy();
+  });
+
+  it("shows no such heading for a plan with none settled, or one stored before the field existed", () => {
+    const { unmount } = render(<PlanView plan={withSettled([])} />);
+    expect(screen.queryByRole("heading", { name: /Answered by the code/ })).toBeNull();
+    unmount();
+    render(<PlanView plan={withSettled(undefined)} />);
+    expect(screen.queryByRole("heading", { name: /Answered by the code/ })).toBeNull();
+  });
+
+  it("is not shown for a plan made without a model", () => {
+    render(<PlanView plan={withSettled(SETTLED, { mode: "facts only" })} />);
+    expect(screen.queryByRole("heading", { name: /Answered by the code/ })).toBeNull();
+  });
+});

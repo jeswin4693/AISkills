@@ -771,6 +771,13 @@ export interface PlanAssumption {
   why: string;
 }
 
+/** A question the model asked that the code answered from the graph: shown with the fact, never asked (docs/settled-questions.md). `answer` is a sentence code built from graph data. */
+export interface PlanSettled {
+  question: string;
+  kind: string;
+  answer: string;
+}
+
 export interface PlanReading {
   task_type: string;
   summary: string;
@@ -780,6 +787,8 @@ export interface PlanReading {
   declared_risks: PlanItem[];
   gaps: PlanGap[];
   assumptions: PlanAssumption[];
+  /** Absent from a plan stored before slice CE. */
+  settled?: PlanSettled[];
 }
 
 export interface PlanMention {

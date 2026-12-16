@@ -147,6 +147,7 @@ export function PlanView({
   const r = plan.reading;
   const modelRead = plan.mode === "model";
   const groups = gapGroups(r.gaps);
+  const settled = r.settled ?? []; // a plan stored before slice CE has none
   const named = namedCode(plan);
   const tp = plan.token_plan;
   return (
@@ -223,6 +224,19 @@ export function PlanView({
               </>
             )}
           </div>
+          {modelRead && settled.length > 0 && (
+            <div>
+              <h4 className="font-medium">Answered by the code, not asked</h4>
+              <p className="text-muted">Nothing to approve. If you meant something else, say so in the request and plan again.</p>
+              <ul className="mt-1 list-disc space-y-1 pl-5">
+                {settled.map((s) => (
+                  <li key={s.question}>
+                    {s.question} <span className="text-muted">{s.answer}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {modelRead && (
             <div>
               <h4 className="font-medium">Assumptions (not facts: none is used until you approve it)</h4>

@@ -19,9 +19,15 @@ def test_junit_counts_tests_failures_errors_and_skips():
     assert (counts.total, counts.failed, counts.skipped, counts.passed) == (10, 2, 3, 5)  # an error counts as failed
 
 
-def test_junit_groups_skip_reasons_most_common_first():
-    counts = core.read_junit(gateskit.JUNIT_SKIPS)
-    assert counts.skip_reasons == (("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 2), ("no docker here", 1))  # the rarer one was written first in the file
+def test_junit_groups_skip_reasons_most_common_first_and_alphabetically_among_equals():
+    def case(reason):
+        return f'<testcase classname="t" name="n"><skipped type="pytest.skip" message="{reason}">x</skipped></testcase>'
+
+    # The most common reason sorts LAST alphabetically, and the two single ones are written in the wrong alphabetical order: only sorting by count, then by name, gives this answer.
+    cases = case("b single") + case("zebra common") * 3 + case("a single")
+    counts = core.read_junit(f'<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="5" tests="5">{cases}</testsuite></testsuites>')
+    assert counts.skip_reasons == (("zebra common", 3), ("a single", 1), ("b single", 1))
+    assert core.read_junit(gateskit.JUNIT_SKIPS).skip_reasons == (("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 2), ("no docker here", 1))
 
 
 def test_junit_keeps_at_most_five_skip_reasons():

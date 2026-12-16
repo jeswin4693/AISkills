@@ -27,7 +27,7 @@ from ..conductor import check_copy
 from ..conductor.actions import Proposal
 from ..conductor.check_copy import CheckRefused, survey
 from ..conductor.check_parse import OUTPUT_SHOWN
-from ..conductor.checks import OUTCOMES, TEST_CHOICES, TEST_LIMITS, CheckRunner, FolderRefused, headline, plain_test_folder, run_checks
+from ..conductor.checks import OUTCOMES, TEST_CHOICES, TEST_LIMITS, CheckRunner, FolderRefused, headline, plain_test_folder, run_checks, selection_info
 from ..conductor.install import PackageInstaller
 from ..conductor.loop_check import digest_of
 from ..conductor.runner import RunState
@@ -98,7 +98,8 @@ class CheckStops:
 
 
 def request_of(row: TaskCheck) -> dict[str, Any]:
-    """What the check was asked for: the folder the tests start in, whether to install the project's packages, and whether the person confirmed that their names are sent. It is kept in the
+    """What the check was asked for: the folder the tests start in, whether to install the project's packages, whether the person confirmed that their names are sent, and (slice CB, only when it
+    is "changed") that only the test files named for the changed files were to run. It is kept in the
     row's `result` while the check works (no column of its own) and written into the report when it ends. A record that does not have all three in the right form, or whose folder is not a plain
     one, is read as the plain check with no install: a damaged record never becomes a check with consent nobody gave."""
     raw = row.result.get("request") if isinstance(row.result, dict) else None
@@ -108,7 +109,10 @@ def request_of(row: TaskCheck) -> dict[str, Any]:
         folder = plain_test_folder(raw["folder"])
     except FolderRefused:
         return dict(_NO_REQUEST)
-    return {"folder": folder, "install": raw["install"], "confirmed": raw["install"] and raw["confirmed"]}
+    request: dict[str, Any] = {"folder": folder, "install": raw["install"], "confirmed": raw["install"] and raw["confirmed"]}
+    if raw.get("scope") == "changed":  # slice CB: anything else, a missing word included, is "all": a damaged word is not a choice somebody made
+        request["scope"] = "changed"
+    return request
 
 
 def check_view(row: TaskCheck) -> dict[str, Any]:
@@ -118,7 +122,7 @@ def check_view(row: TaskCheck) -> dict[str, Any]:
     return {
         "id": row.id, "run_id": row.run_id, "status": row.status, "outcome": row.outcome,
         "headline": headline(row.outcome, result["did_not_run"]) if result is not None and row.outcome in OUTCOMES else "",
-        "tests_choice": row.tests_choice, "request": {"folder": asked["folder"], "install": asked["install"]},
+        "tests_choice": row.tests_choice, "request": {k: v for k, v in asked.items() if k != "confirmed"},
         "created_at": row.created_at, "updated_at": row.updated_at, "error": row.error, "result": result,
     }
 
@@ -174,6 +178,9 @@ class TaskChecks:
         folder = self._folder(row)
         plan = survey(folder)
         offered, not_offered = self._offers(folder)
+        paths = sorted(p.path for p in proposals)
+        for item in offered:  # what "only the tests named for the changed files" would run, for the commands that take file names (names only: no file is opened)
+            item["selection"] = selection_info(check_copy.select_tests(item["id"], folder, item["folder"], paths)) if item["id"] in check_copy.SCOPED_COMMANDS else None
         return {
             "run_id": row.id, "files": sorted(p.path for p in proposals),
             "copy": {"files": plan.files, "bytes": plan.bytes, "skipped": dict(plan.skipped), "refused": plan.refused},
@@ -197,12 +204,12 @@ class TaskChecks:
             raise SessionNotFound("There is no such check.")
         return row
 
-    def _request_for(self, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool) -> dict[str, Any]:
+    def _request_for(self, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool, scope: str = "all") -> dict[str, Any]:
         """What this start asks for, or a `BadRequest` in words (nothing is made for a refusal): `check_request.request_for`, the one place that decides it."""
-        return request_for(self.installer, root, tests, folder, install, confirm_packages_sent)
+        return request_for(self.installer, root, tests, folder, install, confirm_packages_sent, scope)
 
     def start(
-        self, rid: str, tests: str, user: str = LOCAL_USER_ID, *, folder: str = "", install: bool = False, confirm_packages_sent: bool = False,
+        self, rid: str, tests: str, user: str = LOCAL_USER_ID, *, folder: str = "", install: bool = False, confirm_packages_sent: bool = False, scope: str = "all",
     ) -> dict[str, Any]:
         """Make the check and hand it to the background. Every refusal is raised here, in the person's own request, and makes no row."""
         if not isinstance(tests, str) or tests not in TEST_CHOICES:
@@ -212,7 +219,7 @@ class TaskChecks:
             raise WrongState("This run is still going. Wait for it to pause or end, then check its change.")
         proposals = self._proposals(run)
         root = self._folder(run)
-        request = self._request_for(root, tests, folder, install, confirm_packages_sent)
+        request = self._request_for(root, tests, folder, install, confirm_packages_sent, scope)
         plan = survey(root)
         if plan.refused:
             raise BadRequest(plan.refused)
@@ -301,7 +308,7 @@ class TaskChecks:
 
         A stop (`Cancelled`, a `BaseException` on purpose: see `sandbox.docker.Cancelled`) is caught here by name and recorded as `stopped`; the signal is dropped when the job ends, whichever way.
 
-        The request (folder, install, confirmation) is read back from the saved row, not carried in memory, so a check that a restart re-runs asks for exactly what the person asked for. When
+        The request (folder, install, confirmation, scope) is read back from the saved row, not carried in memory, so a check that a restart re-runs asks for exactly what the person asked for. When
         the person did not confirm that package names are sent, the installer is bound to `allow_network=False`: a saved copy that has gone by now is a plain "could not install", never a
         silent download."""
         stop = self.stops.event(cid)
@@ -315,6 +322,7 @@ class TaskChecks:
             installer = Bound(self.installer, request["confirmed"]) if request["install"] else None
             report = run_checks(
                 self._folder(run), self._proposals(run), check.tests_choice, self.checks, self.work_root / cid, folder=request["folder"], installer=installer, stop=stop,
+                scope=request.get("scope", "all"),
             )
             self._finish(cid, {**report.as_dict(), "request": request})
         except Cancelled:

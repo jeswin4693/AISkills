@@ -98,6 +98,9 @@ class StartCheckBody(BaseModel):
     folder: str = Field(default="", max_length=200)
     install: StrictBool = False
     confirm_packages_sent: StrictBool = False
+    # Slice CB (docs/check-this-repo.md): "all" runs every test the command finds, "changed" only the test files named for the changed files (for the commands that take file names: the service
+    # says in words when the command does not).
+    scope: Literal["all", "changed"] = "all"
 
     @field_validator("folder")
     @classmethod
@@ -246,7 +249,7 @@ def task_runs_router() -> APIRouter:
         packages are already saved: the preview says which."""
         _off(request)
         return get_builder(request.app).task_checks.start(
-            rid, body.tests, user=user_id(request), folder=body.folder, install=body.install, confirm_packages_sent=body.confirm_packages_sent,
+            rid, body.tests, user=user_id(request), folder=body.folder, install=body.install, confirm_packages_sent=body.confirm_packages_sent, scope=body.scope,
         )
 
     @r.get("/task-runs/{rid}/checks")

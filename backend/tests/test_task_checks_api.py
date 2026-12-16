@@ -104,7 +104,7 @@ def test_a_check_with_a_folder_and_an_install_is_previewed_started_and_read_over
     c, rid = lab.env.client, lab.rid
     pre = c.get(f"/api/task-runs/{rid}/checks/preview").json()
     assert {(t["folder"], t["id"]) for t in pre["tests"]} >= {("backend", "python-pytest"), ("backend", "python-unittest"), ("svc", "python-unittest")}
-    assert all(set(t) == {"id", "folder", "label", "install"} for t in pre["tests"]) and "pypi.org" in pre["sends_packages"] and pre["limits"]["install_timeout_s"] == 300
+    assert all(set(t) == {"id", "folder", "label", "install", "selection"} for t in pre["tests"]) and "pypi.org" in pre["sends_packages"] and pre["limits"]["install_timeout_s"] == 300  # slice CB: `selection`
     made = c.post(f"/api/task-runs/{rid}/checks", json={"tests": "python-unittest", "folder": "backend", "install": True, "confirm_packages_sent": True})
     assert made.status_code == 201 and made.json()["request"] == {"folder": "backend", "install": True}
     assert [k["id"] for k in made.json()["result"]["checks"]] == ["same_files", "packages", "patch_applies", "compiles", "tests"]

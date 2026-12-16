@@ -13,8 +13,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from ..conductor.check_copy import offered_tests
-from ..conductor.checks import RUNNER_PACKAGE, SUITES, TEST_LABELS, CheckRunner, FolderRefused, plain_test_folder, runner_problem
+from ..conductor.check_copy import SCOPED_COMMANDS, offered_tests
+from ..conductor.checks import RUNNER_PACKAGE, SCOPES, SUITES, TEST_LABELS, CheckRunner, FolderRefused, plain_test_folder, runner_problem
 from ..conductor.install import InstallPlan, InstallResult, PackageInstaller
 from .errors import BadRequest
 
@@ -107,26 +107,36 @@ def offers(installer: PackageInstaller, root: Path) -> tuple[list[dict[str, Any]
     return offered, not_offered
 
 
-def request_for(installer: PackageInstaller, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool) -> dict[str, Any]:
+def request_for(installer: PackageInstaller, root: Path, tests: str, folder: str, install: bool, confirm_packages_sent: bool, scope: str = "all") -> dict[str, Any]:
     """What this request asks for, or a `BadRequest` in words (nothing is made for a refusal). The test command must be one the project offers in that folder; an install must be possible
-    (the readers accept the list, pytest is among the packages for the pytest command) and, unless the packages are already saved, the person must have confirmed that their names are sent."""
+    (the readers accept the list, pytest is among the packages for the pytest command) and, unless the packages are already saved, the person must have confirmed that their names are sent.
+
+    `scope` (slice CB): "changed" runs only the test files named for the changed files, and only for a command that takes file names. It is kept in the record only when it is "changed": a record
+    without it is "all", the way every record was made before this slice."""
     try:
         where = plain_test_folder(folder)
     except FolderRefused as exc:
         raise BadRequest(str(exc)) from exc
+    if not isinstance(scope, str) or scope not in SCOPES:
+        raise BadRequest(f"The scope of the tests must be one of: {', '.join(SCOPES)}.")
+    chosen = {"scope": "changed"} if scope == "changed" else {}
     if tests == "none":
         if install:
             raise BadRequest("Installing packages is for running tests. Choose a test command, or leave Install unticked.")
         if where:
             raise BadRequest("A folder is for running tests. Choose a test command, or leave the folder empty.")
+        if chosen:
+            raise BadRequest("Choosing only some of the tests is for running tests. Choose a test command, or leave the choice at all the tests.")
         return {"folder": "", "install": False, "confirmed": False}
+    if chosen and tests not in SCOPED_COMMANDS:
+        raise BadRequest(f"{NOUN[tests]} is not given file names by this check, so the check cannot run only some of its tests. Choose all the tests.")
     if not any(o.command == tests and o.folder == where for o in offered_tests(root)):
         place = f' in "{where}"' if where else ""
         raise BadRequest(f'The project has no {NOUN[tests]} tests{place} that the check could find, so it cannot run them. Choose "{TEST_LABELS["none"]}" or another command.')
     if not install:  # the confirmation belongs to an install: without one it is ignored, not stored
         if tests in PACKAGE_NEEDED:
             raise BadRequest(f"{PACKAGE_NEEDED[tests]} has to be among the project's packages, so Install must be ticked for it.")
-        return {"folder": where, "install": False, "confirmed": False}
+        return {"folder": where, "install": False, "confirmed": False, **chosen}
     plan = installer.plan(SUITES[tests].kind, root, where)
     if plan.refused:
         raise BadRequest(f"These packages cannot be installed: {'; '.join(plan.refused)}")
@@ -135,4 +145,4 @@ def request_for(installer: PackageInstaller, root: Path, tests: str, folder: str
         raise BadRequest(problem)
     if plan.cached is None and not confirm_packages_sent:
         raise BadRequest(CONFIRM_PACKAGES)
-    return {"folder": where, "install": True, "confirmed": bool(confirm_packages_sent)}
+    return {"folder": where, "install": True, "confirmed": bool(confirm_packages_sent), **chosen}

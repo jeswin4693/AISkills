@@ -26,9 +26,10 @@ from typing import NamedTuple
 import pytest
 from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo
 
-from skillforge.evidence import git_dirty, git_head
+from skillforge.evidence import git_dirty, git_head, snapshot
 from skillforge.graph import files as graph_files
 from skillforge.graph import history
+from skillforge.graph.gitenv import UNKNOWN, UNREADABLE
 
 pytestmark = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
 
@@ -211,6 +212,43 @@ def test_a_filter_in_the_repository_makes_git_dirty_true_without_asking_git(tmp_
     _clean_filter(repo, marker, tmp_path / "scripts")
     assert git_dirty(repo) is True  # cannot be ruled out without running the filter, so it is not run
     assert not marker.exists()
+
+
+def _watch_run_git(monkeypatch) -> list[tuple]:
+    """Record every `run_git` call that `git_dirty` makes, and let it go through."""
+    calls: list[tuple] = []
+    real = snapshot.run_git
+
+    def watching(root, *args, **kwargs):
+        calls.append(args)
+        return real(root, *args, **kwargs)
+
+    monkeypatch.setattr(snapshot, "run_git", watching)
+    return calls
+
+
+def test_a_filter_question_with_no_answer_makes_git_dirty_true_without_asking_git_status(tmp_path, monkeypatch):
+    """Found by a deliberate break: nothing reached the `UNKNOWN` answer, so "not known whether a filter exists" could quietly have run `git status`."""
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n"})  # clean: only the unknown answer can make the result True
+    monkeypatch.setattr(snapshot, "filter_state", lambda root: UNKNOWN)
+    calls = _watch_run_git(monkeypatch)
+    assert git_dirty(repo) is True
+    assert calls == []
+
+
+def test_settings_git_cannot_read_do_not_make_git_dirty_true_by_themselves(tmp_path, monkeypatch):
+    """Found by a deliberate break: `UNREADABLE` (git exit 128) must go on to `git status`, whose own answer then counts (False when it fails, as before this slice)."""
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    monkeypatch.setattr(snapshot, "filter_state", lambda root: UNREADABLE)
+    calls = _watch_run_git(monkeypatch)
+    assert git_dirty(repo) is False  # a clean repository stays clean
+    assert [args[0] for args in calls] == ["status"]
+    (repo / "a.py").write_bytes(b"x = 2\n")
+    assert git_dirty(repo) is True  # and status is still the judge of a change
 
 
 def test_a_filter_in_the_person_s_own_global_settings_does_not_make_every_repository_dirty(tmp_path, monkeypatch):

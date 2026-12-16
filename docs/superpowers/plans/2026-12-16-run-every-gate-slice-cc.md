@@ -178,4 +178,33 @@ Inputs the spec implies but a happy path would not exercise, most likely first. 
 
 ## Result
 
-(filled in by Task 5, step 7)
+Built 2026-12-16 as five tasks, all on `main`: the design (`65a9a39`), this plan (`9fe5995`), the readers and rules (`7df1356`, `a361878`), the process runner (`cd2e872`), the gates and the command (`e768645`, with a flush fix `9b32500`), a stronger test of the skip-reason order (`ae09532`) and the docs (`3193ef1`).
+
+**Tests added:** 127 (76 in `test_gates_core.py`, 12 in `test_gates_run.py`, 39 in `test_gates_cli.py`), all offline and safe to run side by side.
+
+**The command, run for real (2026-12-16):**
+
+| Run | Result |
+|---|---|
+| `--only typecheck,web` (commit `cd2e872`) | both passed; web counted 1,077 tests; exit 0 |
+| `--quick` (commit `9b32500`, clean tree) | typecheck, web (1,077) and backend (9,223 passed, 36 skipped, 7:14) passed; the other three said "not run" with the reason; the last line said "NOT ALL GATES"; exit 0 |
+| a deliberate type error | the type check was FAILED (tsc exit code 2) and its last lines were printed; exit 1 |
+| three deliberate failures (a changed UI sentence and a probe test) | web FAILED (3 failed: 1 probe and 2 existing tests that also check the sentence), backend FAILED (1 failed, 9,517 passed, 48 skipped, 10:17), browser FAILED (1 failed, 215 passed, 5:06); exit 1; every probe removed, the tree clean, nothing left listening on 3100 or 8100 |
+| a dirty tree with `--only linux` | NOT RUN with the commit-first message; exit 2 |
+| my own listener on port 3100 with `--only browser` | NOT RUN, "port 3100 is in use"; nothing was started on it; exit 2 |
+| **`--live`, the final run, commit `3193ef1`, clean tree** | **ALL GATES passed, exit 0, 46 minutes:** type check passed (0:17), web 1,077 passed (0:24), backend 9,517 passed / 48 skipped (10:58), browser 216 passed (4:11), Linux git 9,437 passed / 128 skipped (5:53), live 63 passed (24:38) |
+
+The Linux run skipped 128 tests against 48 on Windows. The table does not show why (that gate's log gives only pytest's last line), and I did not look into it.
+
+**Deliberate breaks:** 47 one-line breaks in `gates_core.py`, `gates_run.py` and `gates.py` (the `judge` rules, the readers, the exit codes, the last line, the "not run" reasons, the process runner) were each run against the tests and restored. 46 were caught the first time. **One survived:** the JUnit reader's skip reasons were not sorted by count, because in my sample the most common reason also came first alphabetically. I made the test use a common reason that sorts last and two single reasons in the wrong order, added a break for "equal counts not alphabetical", and now **47 of 47 are caught**.
+
+**What the work showed:**
+- Python holds output back when it goes to a file or a pipe, so a 20-minute run could not be followed by a Monitor until it ended. `say_now` prints every line with `flush=True`; the test for it failed first.
+- Playwright's `getByText` is a substring match, so a probe that only added a letter to a sentence was not a break.
+- The quick run took 7:14 for the backend alone (10:58 inside the full run), where `CLAUDE.md` says about 3½ minutes for `-n 6 -m "not real_git"`. That line is not changed here.
+- A test that passes the first time proves nothing until a deliberate break shows it can fail.
+- My Monitor for the final run used `cut` as its last pipe stage, which does not flush per line, so it delivered no event for 30 minutes; the run was not affected and I read its log directly. Its `tail -f` pipeline also kept running after the Monitor said it had expired, and I stopped those processes by their ids.
+
+**Not built, on purpose:** CI and a git hook (local use only); anything that commits or pushes; `npm run e2e:phone` in any mode. **Not proven:** the POSIX branch of the process-tree kill and of the keep-awake call was written and unit-tested with fakes but never run on Linux or macOS.
+
+**Review:** no independent reviewer was used (no product code changed; it is a developer script). I read all three scripts again while and after the final run (self-review) and found nothing to fix. The final run was made on `3193ef1`; the commits after it change only documents and two "about N minutes" sentences in `gates.py`, so they are not part of that run.

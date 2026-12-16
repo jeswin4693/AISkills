@@ -11,9 +11,9 @@ Design: [run-every-gate-design](superpowers/specs/2026-12-16-run-every-gate-desi
 From the repository folder, with the project's Python (a bare `python` has no pytest):
 
 ```powershell
-C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py              # typecheck, web tests, backend, browser, Linux git: about 30 minutes
+C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py              # typecheck, web tests, backend, browser, Linux git: about 25 minutes
 C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --quick      # typecheck, web tests, backend without the real-git tests: about 8 minutes
-C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --live       # the full set plus the opt-in live tests (real Docker sandbox, real network)
+C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --live       # the full set plus the opt-in live tests (real Docker sandbox, real network): about 25 minutes more
 C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --only web,backend --fail-fast
 ```
 

@@ -1,8 +1,8 @@
 """Run every gate of this repository with one command and get one honest answer (slice CC, docs/run-every-gate.md).
 
-    C:\\dev\\venvs\\aiskills\\Scripts\\python.exe scripts\\gates.py            # typecheck, web tests, backend, browser, Linux git: about 30 minutes
+    C:\\dev\\venvs\\aiskills\\Scripts\\python.exe scripts\\gates.py            # typecheck, web tests, backend, browser, Linux git: about 25 minutes
     ... scripts\\gates.py --quick                                              # typecheck, web tests, backend without the real-git tests: about 8 minutes
-    ... scripts\\gates.py --live                                               # the full set plus the opt-in live tests
+    ... scripts\\gates.py --live                                               # the full set plus the opt-in live tests: about 25 minutes more
     ... scripts\\gates.py --only web,backend --fail-fast
 
 A gate is "passed" only if it ran and its result was read (gates_core.py). The exit code is 0 only when every chosen gate passed, 1 when one failed, 2 when one did not run or was unclear.

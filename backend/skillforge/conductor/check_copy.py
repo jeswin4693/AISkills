@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +26,9 @@ SEARCH_MAX = 50_000  # names looked at when deciding which test commands to offe
 OFFERS_MAX = 20  # test offers kept (one per command per folder): a long list is a page nobody reads, and the cut is by name, so it is the same every time. Twenty, because a folder of
 # JavaScript tests can be offered three commands and a monorepo has several such folders; which of them the project can run is decided later, from its own package files
 OFFER_DEPTH = 3  # how many folders down a folder with a project file may be to be offered as the place the tests start
+SCOPED_COMMANDS = frozenset({"python-pytest", "node-vitest", "node-jest"})  # the test commands that take file names, so "only the tests named for the changed files" can be asked of them (slice CB)
+SELECT_MAX = 200  # test files one selection passes on: a command line and a page both stay small, and the cut is by name, so it is the same every time
+SELECT_CHARS = 12_000  # and the characters of their names (one more for each): a command line has a limit too (32,767 on Windows, where the box is started through wsl.exe), and long names under the count limit could pass it
 SKIP_REASONS = ("dependency_folder", "secret_name", "link", "hard_link", "too_large", "unreadable")  # why a file was left out: every one is always counted, zero or not
 
 
@@ -267,3 +270,126 @@ def offered_tests(root: Path) -> list[TestOffer]:
         if folder in found
     ]
     return sorted(offers, key=lambda o: (o.folder, o.command))[:OFFERS_MAX]
+
+
+# ---- "only the tests named for the changed files" (slice CB, docs/check-this-repo.md) ----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Selection:
+    """Which test files a check runs when the person asks for "only the tests named for the changed files". `files` exist in the project and are named for a changed file (or are changed
+    themselves), as paths from the folder the tests start in. `new` are changed test files that do not exist yet: the change makes them, so they can only run after it. `total` is every test
+    file of the runner's kind in the folder. `outside` counts changed paths that are not in the folder (its tests cannot be named for them), `cut` the selected files left out by `SELECT_MAX`
+    and `unplain` the ones whose names the check will not pass on to a command line. `unnamed` are the changed code files (in the folder) that no test file is named for: the report says so, because
+    "these tests are named for what changed" must never be read as "every change has a test". `pulled` (vitest only) counts the test files that are NOT in `files` but that vitest runs as well,
+    because it reads a name as a filter on a path, not as a path (measured: `Check.test.ts` also lists `PlanCheck.test.tsx`): a `.tsx` next to a `.ts` of the same name, or a file at the top of the
+    folder whose name another file's path contains. Without it "only 1 of 52 test files ran" could be false."""
+
+    files: tuple[str, ...]
+    new: tuple[str, ...]
+    total: int
+    outside: int
+    cut: int
+    unplain: int
+    unnamed: tuple[str, ...] = ()
+    pulled: int = 0
+
+
+_PLAIN_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.\-]*\Z")  # one name in a path: no space, no bracket, never a first dash or dot (a name that starts with a dash is read as an option)
+_SCRIPT_END = re.compile(r"\.[cm]?[jt]sx?\Z")
+
+
+def _plain_path(rel: str) -> bool:
+    return all(_PLAIN_PART.match(part) for part in rel.split("/"))
+
+
+def _is_test_of(python: bool, name: str, parts: Sequence[str]) -> bool:
+    """Whether this file name is a test file for the runner's kind (the same names `offered_tests` looks for), given the folders above it."""
+    return kind_of_test_file(name, "test" in parts) == "python" if python else is_js_runner_test(name, "__tests__" in parts)
+
+
+def _named_for(python: bool, name: str):
+    """A function from a test file's name to whether it is named for the file `name`, or None when `name` is not a file a test is named after. Python: `test_<stem>.py`, `test_<stem>_<more>.py`
+    and `<stem>_test.py` (the `_` ends the name, so `test_checksum.py` is not for `checks.py`). JavaScript and TypeScript: `<stem>.test.<ext>` and `<stem>.spec.<ext>`. An `__init__` or
+    `__main__` is named for nothing, and a style, data or document file is not code a test is named after."""
+    if python:
+        if not name.endswith(".py"):
+            return None
+        stem = name[:-3]
+        if not stem or stem.startswith("__"):
+            return None
+        return lambda test: test in (f"test_{stem}.py", f"{stem}_test.py") or (test.startswith(f"test_{stem}_") and test.endswith(".py"))
+    ending = _SCRIPT_END.search(name)
+    if ending is None:
+        return None
+    stem = name[: ending.start()]
+    if not stem or stem.endswith((".test", ".spec")):
+        return None
+    pattern = re.compile(rf"{re.escape(stem)}\.(?:test|spec)\.[cm]?[jt]sx?\Z")
+    return lambda test: pattern.match(test) is not None
+
+
+def _within(names: Sequence[str], count: int, chars: int) -> list[str]:
+    """The first of `names` (sorted already) that fit in `count` names and `chars` characters (one more for each, the space between names): the same names every time, and never a command line
+    that is too long to start (which would have been refused for the wrong reason)."""
+    kept: list[str] = []
+    used = 0
+    for name in names:
+        if len(kept) >= count or used + len(name) + 1 > chars:
+            break
+        kept.append(name)
+        used += len(name) + 1
+    return kept
+
+
+def select_tests(command: str, root: Path, folder: str, changed: Iterable[str]) -> Selection:
+    """The test files of `folder` (a plain sub-folder of `root`, "" for the project itself) that are named for the project paths in `changed`. It reads NAMES only: no file is opened, so a
+    selection says "these tests are named for what changed", never "these tests cover it". Folders of installed packages and links are not looked into (the walk of `offered_tests`)."""
+    if command not in SCOPED_COMMANDS:
+        raise ValueError(f"No selection of tests exists for {command!r}.")
+    python = command == "python-pytest"
+    base = Path(root) / folder if folder else Path(root)
+    found: set[str] = set()  # every test file of this kind in the folder, as a path from the folder
+    seen = 0
+    for here, dirs, names in os.walk(base, followlinks=False):
+        dirs[:] = [d for d in dirs if d.lower() not in SKIPPED_DIRS and not _is_link(os.path.join(here, d))]
+        parts = Path(here).relative_to(base).parts
+        for name in names:
+            seen += 1
+            if _is_test_of(python, name, parts):
+                found.add("/".join((*parts, name)))
+        if seen > SEARCH_MAX:
+            break
+    prefix = f"{folder}/" if folder else ""
+    chosen: set[str] = set()
+    new: set[str] = set()
+    outside = 0
+    unnamed: set[str] = set()
+    for path in changed:
+        if not isinstance(path, str) or not path.startswith(prefix):
+            outside += 1
+            continue
+        rel = path[len(prefix) :]
+        *above, name = rel.split("/")
+        if _is_test_of(python, name, above):
+            (chosen if rel in found else new).add(rel)
+            continue
+        matches = _named_for(python, name)
+        if matches is not None:
+            hits = {test for test in found if matches(test.rsplit("/", 1)[-1])}
+            chosen.update(hits)
+            if not hits:
+                unnamed.add(rel)
+    plain = sorted(test for test in chosen if _plain_path(test))
+    plain_new = sorted(test for test in new if _plain_path(test))
+    files = _within(plain, SELECT_MAX, SELECT_CHARS)
+    made = _within(plain_new, SELECT_MAX - len(files), SELECT_CHARS - sum(len(name) + 1 for name in files))  # the run after the change is given both lists: one budget for the two
+    pulled = 0
+    if command == "node-vitest" and (files or made):
+        reads = re.compile("|".join(re.escape(name) for name in (*files, *made)))  # vitest keeps a file whose path CONTAINS a name
+        given = set(files)
+        pulled = sum(1 for test in found if test not in given and reads.search(test) is not None)
+    return Selection(
+        files=tuple(files), new=tuple(made), total=len(found), outside=outside, cut=(len(plain) - len(files)) + (len(plain_new) - len(made)),
+        unplain=(len(chosen) - len(plain)) + (len(new) - len(plain_new)), unnamed=tuple(sorted(unnamed)), pulled=pulled,
+    )

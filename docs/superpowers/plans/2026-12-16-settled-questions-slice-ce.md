@@ -42,7 +42,7 @@
 
 **Interfaces:**
 - Produces: `GapAsked.kind: Literal["where_is_code", "where_does_the_test_go", "other"]` and `GapAsked.about: str`, both required, no defaults. `Gap.kind: str = "other"`, `Gap.about: str = ""`. `Settled(question: str, kind: str, answer: str)`. `Reading.settled: list[Settled] = Field(default_factory=list)`.
-- Produces: `settle.holds_tests(path: str, is_test: bool) -> bool` and `settle.test_files(g) -> list[str]` (sorted paths of graph files that hold tests).
+- Produces: `settle.holds_tests(path: str, is_test: bool) -> bool` and `settle.files_holding_tests(g) -> list[str]` (sorted paths of graph files that hold tests).
 - Produces: `intake.facts_for_model(mentions, languages, file_count, test_files: list[str] | None = None) -> str`; with a list it adds `"test_files": {"count": N, "paths": [first 10]}`, with `None` the key is absent.
 - Produces: `verify_reading` copies `kind` and `about` onto each `Gap` it makes.
 
@@ -50,12 +50,12 @@
   - `test_the_model_schema_requires_kind_and_about_and_keeps_no_default`: `GapAsked.model_json_schema()` has `required` containing `kind` and `about`, no property has a `default`, `properties["kind"]["enum"] == ["where_is_code", "where_does_the_test_go", "other"]`; `GapAsked(question="q", why="w", blocking=True)` raises `ValidationError`.
   - `test_an_old_stored_plan_without_the_new_fields_still_loads`: a `Reading` and a `Gap` built from JSON without `kind`, `about`, `settled` load with `kind == "other"`, `about == ""`, `settled == []`.
   - `test_holds_tests_leaves_out_scaffolding`: parametrised: `tests/test_a.py` True; `tests/__init__.py`, `tests/conftest.py`, `conftest.py`, `tests/fixtures/data.py`, `tests/mocks/m.py`, `web/__mocks__/x.ts`, `tests/testing/h.py` False; `src/a.py` (is_test False) False; matching ignores case of folder names.
-  - `test_test_files_of_a_graph_counts_only_files_that_hold_tests` (build a graph with `tests/__init__.py`, `tests/test_one.py`, `src/a.py`: `test_files(g) == ["tests/test_one.py"]`).
+  - `test_test_files_of_a_graph_counts_only_files_that_hold_tests` (build a graph with `tests/__init__.py`, `tests/test_one.py`, `src/a.py`: `files_holding_tests(g) == ["tests/test_one.py"]`).
   - `test_the_facts_give_the_model_the_test_file_count_and_at_most_ten_names`: 12 paths gives `count == 12` and 10 names; `None` gives no `test_files` key; the facts contain no file contents.
   - `test_the_prompt_asks_one_thing_per_question_names_the_kinds_and_says_not_to_ask_where_the_test_goes_when_there_is_one_test_file`: `INTAKE_SYSTEM` contains the exact phrases chosen in step 3 (write them first in the test: `one thing`, `where_is_code`, `where_does_the_test_go`, `one test file`).
   - `test_verify_reading_carries_the_kind_and_the_name_onto_the_stored_question`.
 - [ ] **Step 2: Run them to see them fail** (`python -m pytest tests/test_settled_models.py`). Expected: FAIL (missing fields, missing `settle` module).
-- [ ] **Step 3: Implement** the models (a `Field(description=...)` on each new `GapAsked` field saying what the kind means, since the schema goes to the model), `settle.holds_tests` (not `conftest.py` and not `__init__.py` by file name; not in a folder named `fixtures`, `mocks`, `__mocks__`, `testing`, case-insensitive; `is_test` must be true), `settle.test_files`, the `facts_for_model` change, the three `INTAKE_SYSTEM` lines, `verify_reading`, and the `make_plan` call: `intake.facts_for_model(mentions, languages, len(g.files), settle.test_files(g))`.
+- [ ] **Step 3: Implement** the models (a `Field(description=...)` on each new `GapAsked` field saying what the kind means, since the schema goes to the model), `settle.holds_tests` (not `conftest.py` and not `__init__.py` by file name; not in a folder named `fixtures`, `mocks`, `__mocks__`, `testing`, case-insensitive; `is_test` must be true), `settle.test_files`, the `facts_for_model` change, the three `INTAKE_SYSTEM` lines, `verify_reading`, and the `make_plan` call: `intake.facts_for_model(mentions, languages, len(g.files), settle.files_holding_tests(g))`.
 - [ ] **Step 4: Update every existing `GapAsked(` call** in the files listed above (`kind="other", about=""`), then run `python -m pytest tests/test_settled_models.py tests/test_conductor.py tests/test_plan_approval.py tests/test_replan.py tests/test_plan_api.py tests/test_suite.py -n 6`. Expected: all pass, nothing skipped for a reason of ours.
 - [ ] **Step 5: Commit** `feat: the model labels each question, and the facts tell it how many test files there are (slice CE, 1/3)`.
 
@@ -69,7 +69,7 @@
 - Test: `backend/tests/test_settle.py` (create)
 
 **Interfaces:**
-- Consumes (Task 1): `Gap.kind`, `Gap.about`, `Settled`, `Reading.settled`, `settle.test_files(g)`.
+- Consumes (Task 1): `Gap.kind`, `Gap.about`, `Settled`, `Reading.settled`, `settle.files_holding_tests(g)`.
 - Produces: `settle.settle_gaps(gaps: list[Gap], mentions: list[Mention], reach: list[Reach], test_files: list[str]) -> tuple[list[Gap], list[Settled]]`. Kept questions keep their order; settled ones are in their original order.
 - Produces: `Reading.settled` filled by `make_plan`; `render_markdown` adds the "Answered by the code, not asked" list.
 

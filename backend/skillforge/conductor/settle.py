@@ -82,7 +82,7 @@ def _where_the_test_goes(test_files: list[str], reach: list[Reach]) -> str | Non
         return f"The repository has one file that holds tests: `{test_files[0]}`"
     holding = set(test_files)
     per_target = [{t for t in r.tests_tied if t in holding} for r in reach]
-    if not per_target or not all(per_target):  # a named target with no proven test says nothing about where ITS test goes
+    if not all(per_target):  # a named target with no proven test says nothing about where ITS test goes (no target at all gives an empty union, so it is kept below)
         return None
     tied = set().union(*per_target)
     if len(tied) != 1:

@@ -157,7 +157,7 @@ python -m skillforge graph hotspots   C:\path\to\repo
 ```
 
 Every answer says how sure it is (proven link, or a name-only guess), and the limits are stated in
-[docs/graph.md](docs/graph.md). Nothing is written into the repository you analyse.
+[docs/graph.md](docs/graph.md). Nothing is written into the repository you analyse (slice CD made this true for git too: `git status` used to refresh your `.git/index`, and a repository's own settings could start a program through the graph's git reads; both are closed and tested, see [docs/guarded-git-reads.md](docs/guarded-git-reads.md)).
 
 ## Get AI suggestions for a repository
 

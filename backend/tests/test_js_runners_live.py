@@ -4,8 +4,10 @@ Needs the internet AND a Linux sandbox with the Node image (see docs/sandbox-wsl
 container that has a network), the real installer installs it with `npm ci --ignore-scripts`, and the real runner runs in the real read-only, network-less test box. What the scripted tests of
 test_checks_jest.py can only assume (what each runner really prints, and that its report survives a box with a read-only project) is shown here, once for each version that was measured.
 
-The versions are exact so a run is the same tomorrow. vitest 5 is not here on purpose: it cannot start in the box (it writes its report into the project's own folder), and `runner_problem` refuses it
-before anything runs (test_check_request_js.py).
+The versions are exact so a run is the same tomorrow. vitest 5 runs since slice CB: given no report file it writes `.vitest/json` into the project's own folder and crashes in the read-only box,
+so the command names a file on the box's scratch disk (`checks.VITEST_SCRIPT`); 6 and later are refused as untried by `runner_problem` (test_check_request_js.py). vitest 5 is NOT one of the cases
+here: the container's npm (10.9.9) crashes in `npm ci` ("Cannot read properties of null (reading 'edgesOut')") on a small lockfile made with the `--legacy-peer-deps` this file needs to make a
+lockfile at all (measured twice, 2026-12-15), so vitest 5.1.1 is proved on a lockfile npm made properly, this repository's own frontend (test_check_this_repo_live.py).
 """
 
 from __future__ import annotations
@@ -134,3 +136,27 @@ def test_a_project_with_the_runner_and_no_test_files_is_could_not_run_and_never_
     assert tests.status == "could_not_run" and sentence in tests.detail, tests
     assert report.outcome != "tests_regressed"
     assert report.did_not_run, report.as_dict()  # what did not run is listed, never silently dropped (the exact words are pinned in test_checks_jest.py)
+
+
+# ---- only the tests named for the changed files, in the real box (slice CB) -----------------------------------------------------------------------
+
+OTHER_TEST = {
+    "jest": "test('other always fails', () => { expect(1).toBe(2); });\n",
+    "vitest": "import { test, expect } from 'vitest';\ntest('other always fails', () => { expect(1).toBe(2); });\n",
+}
+
+
+@network
+@pytest.mark.parametrize("command, package, version, files, breaks, keeps", CASES)
+def test_only_the_test_file_named_for_the_changed_file_runs_and_a_break_in_it_is_found_by_name(tmp_path, runner, command, package, version, files, breaks, keeps):
+    """`--runTestsByPath` for jest and the file names for vitest, in the locked box. A second test file holds a test that FAILS: it is not named for `sum.js`, so it must not run. Were it run, it would
+    show among the tests that failed before the change, and the count of tests that ran would be three, not two."""
+    root = made_project(tmp_path, runner, package, version, {**files, "other.test.js": OTHER_TEST[package]})
+    installer = PackageInstaller(InstallCache(tmp_path / "installs"), runner)
+    broken = run_checks(root, propose(root, breaks), command, runner, tmp_path / "work" / "one", installer=installer, scope="changed")
+    skip_if_image_missing(broken)
+    assert broken.outcome == "tests_regressed", broken.as_dict()
+    assert broken.tests["before"]["ran"] == 2 and broken.tests["before"]["failed"] == [], broken.tests  # `other.test.js` did not run
+    assert broken.tests["newly_failing"] == ["sum.test.js::subtracts"], broken.tests
+    assert broken.tests["selection"]["named"] == ["sum.test.js"] and (broken.tests["selection"]["ran"], broken.tests["selection"]["of"]) == (1, 2)
+    assert any("only 1 of 2 test files ran" in line for line in broken.did_not_run), broken.did_not_run

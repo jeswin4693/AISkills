@@ -15,7 +15,11 @@ from skillforge.conductor.checks import COULD_NOT_RUN, FAILED, NODE_IMAGE, PASSE
 from skillforge.sandbox import RunResult
 
 JEST_ARGV = ("node", "/node_modules/jest/bin/jest.js", "--ci", "--json", "--runInBand", "--watchman=false", "--coverage=false", "--forceExit")
-VITEST_ARGV = ("node", "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--no-color", "--no-file-parallelism", "--coverage.enabled=false", "--configLoader=runner")
+VITEST_SCRIPT = (
+    "node /node_modules/vitest/vitest.mjs run --reporter=json --outputFile=/tmp/skillforge-vitest.json --no-color --no-file-parallelism --coverage.enabled=false --configLoader=runner \"$@\"; "
+    "code=$?; cat /tmp/skillforge-vitest.json 2>/dev/null; exit $code"
+)
+VITEST_ARGV = ("sh", "-c", VITEST_SCRIPT, "sh")  # slice CB: the report goes to the box's scratch disk and is printed, so vitest 5 (which writes into the project otherwise) runs too
 FILES = {"package.json": "{}\n", "src/sum.js": "module.exports = (a, b) => a + b;\n", "src/sum.test.js": "test('x', () => {});\n"}
 EDIT = {"src/sum.js": "module.exports = (a, b) => a - b;\n"}
 HUMAN = "FAIL ./src/sum.test.js\n  ● sum › adds\n\nTests:       1 failed, 1 passed, 2 total\n"
@@ -47,7 +51,7 @@ class Box(FakeRunner):
 
     @staticmethod
     def is_test(argv) -> bool:
-        return any(part.endswith(("jest.js", "vitest.mjs")) for part in argv)
+        return any("jest.js" in part or "vitest.mjs" in part for part in argv)  # vitest's is inside the script of a `sh -c` (slice CB)
 
     def runs(self):
         return [c for c in self.calls if self.is_test(c[1])]
@@ -85,7 +89,7 @@ def test_each_command_has_a_label_that_names_the_runner_and_says_what_is_run():
 
 def test_the_commands_are_started_by_their_real_files_because_the_cache_copy_has_no_links():
     # `node_modules/.bin/jest` is a link, and the cache copier skips links (docs/install-packages.md): so `npx jest` would not exist in the box
-    assert JEST_ARGV[1] == "/node_modules/jest/bin/jest.js" and VITEST_ARGV[1] == "/node_modules/vitest/vitest.mjs"
+    assert JEST_ARGV[1] == "/node_modules/jest/bin/jest.js" and "node /node_modules/vitest/vitest.mjs run " in VITEST_ARGV[2]
 
 
 # ---- before and after, by name ---------------------------------------------------------------------------------------------------------------

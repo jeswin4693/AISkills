@@ -36,7 +36,7 @@ from ..sandbox import Cancelled, DockerRunner, ImageNotPulled, InstallRun, Limit
 from ..sandbox.docker import SAFE_SEGMENT, bounded_run
 from ..sandbox.images import RUNNERS
 from .actions import FILE_MAX_BYTES, Proposal, Refused, patch_text, plain_relative
-from .check_copy import left_out_of_the_copy, make_copy, stale_files, write_proposals
+from .check_copy import SELECT_CHARS, SELECT_MAX, Selection, left_out_of_the_copy, make_copy, select_tests, stale_files, write_proposals
 from .check_parse import SuiteResult, clean_output, missing_module, parse_jest_json, parse_pytest, parse_tap, parse_unittest, says_no_tests
 from .deps import edits_dependencies
 from .workspaces import mounts_for
@@ -59,10 +59,13 @@ TITLES = {
 }
 FINDING_CHECKS = ("patch_applies", "compiles", "tests")  # the checks whose passing counts as "nothing found" (the first one, and the packages, are preconditions, not findings)
 
-TEST_LIMITS = Limits(timeout_s=120, memory="512m")  # tests are heavier than a script; the safety is in the flags, which are not changed
+# 900,000 bytes of output hold the JSON report of about 2,000 tests (measured: about 400 bytes a test) and stay under what `bounded_run` keeps (1,000,000), which is how a longer one is seen to be cut.
+TEST_LIMITS = Limits(timeout_s=120, memory="512m", max_output_bytes=900_000)  # tests are heavier than a script; the safety is in the flags, which are not changed
 COMPILE_LIMITS = Limits()
 GIT_TIMEOUT_S = 30
 CHECK_DEADLINE_S = 480  # no sandbox call STARTS after this many seconds; the longest one that did start (120 s) and git (30 s, twice) can still end after it: about ten minutes at most
+SCOPES = ("all", "changed")  # which test files a check runs (slice CB, docs/check-this-repo.md): every one in the folder, or only the ones named for the changed files
+SELECTION_SHOWN = 20  # how many names of test files the report lists
 PY_IMAGE = RUNNERS["python"][0]
 NODE_IMAGE = RUNNERS["javascript"][0]
 _PY_COMPILE = "import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')"  # reads the file and compiles it, writes nothing (the copy is mounted read-only)
@@ -81,7 +84,20 @@ class SuiteCommand:
     # can never be taken for the report; what a report cannot say is read from standard error by `_run_suite`; and the output shown to a person is standard error (the runner's own human report) when
     # there is any, because the JSON is for programs.
     json_report: bool = False
+    # What goes between the command and the names of test files when the check runs only some of them (slice CB): `()` for a command that takes the names as they are, `("--runTestsByPath",)` for
+    # jest, whose words are patterns unless told otherwise. `None` for a command that takes no names, so a selection cannot be made for it (unittest discovers, `node --test` takes its own).
+    file_args: tuple[str, ...] | None = None
 
+
+# vitest's report goes to a file on the box's own scratch disk and is then printed (slice CB). Measured in the real box (docs/check-this-repo.md): vitest 5 given no file creates `.vitest/json` inside
+# the project, which is read-only there, so it crashed with `ENOENT` and printed no report; given `--outputFile` it ran (3.2.4 and 4.1.12 too, by the live tests). The file is printed last, so the report
+# is still the last line of standard output; vitest's own exit code is kept; `"$@"` is the names of the test files, handed over as they are and never read by the shell as anything else.
+VITEST_REPORT = "/tmp/skillforge-vitest.json"
+VITEST_SCRIPT = (
+    "node /node_modules/vitest/vitest.mjs run --reporter=json "
+    f"--outputFile={VITEST_REPORT} --no-color --no-file-parallelism --coverage.enabled=false --configLoader=runner \"$@\"; "
+    f"code=$?; cat {VITEST_REPORT} 2>/dev/null; exit $code"
+)
 
 SUITES: dict[str, SuiteCommand] = {
     "python-unittest": SuiteCommand(
@@ -92,7 +108,7 @@ SUITES: dict[str, SuiteCommand] = {
     # would stop the whole run, and a project's `addopts` is text a project chose.
     "python-pytest": SuiteCommand(
         "python-pytest", "Python pytest (python -m pytest)", PY_IMAGE, ("python", "-m", "pytest", "-p", "no:cacheprovider", "--color=no", "-rfE", "-o", "addopts="), parse_pytest,
-        "pytest found no tests.", "python",
+        "pytest found no tests.", "python", file_args=(),
     ),
     "node-test": SuiteCommand(
         "node-test", "Node's test runner (node --test)", NODE_IMAGE, ("node", "--test", "--test-reporter=tap"), parse_tap, "Node's test runner found no tests.", "node",
@@ -103,12 +119,11 @@ SUITES: dict[str, SuiteCommand] = {
     "node-jest": SuiteCommand(
         "node-jest", "jest (jest --ci --json)", NODE_IMAGE,
         ("node", "/node_modules/jest/bin/jest.js", "--ci", "--json", "--runInBand", "--watchman=false", "--coverage=false", "--forceExit"),
-        parse_jest_json, "jest found no tests.", "node", json_report=True,
+        parse_jest_json, "jest found no tests.", "node", json_report=True, file_args=("--runTestsByPath",),
     ),
     "node-vitest": SuiteCommand(
-        "node-vitest", "vitest (vitest run --reporter=json)", NODE_IMAGE,
-        ("node", "/node_modules/vitest/vitest.mjs", "run", "--reporter=json", "--no-color", "--no-file-parallelism", "--coverage.enabled=false", "--configLoader=runner"),
-        parse_jest_json, "vitest found no tests.", "node", json_report=True,
+        "node-vitest", "vitest (vitest run --reporter=json)", NODE_IMAGE, ("sh", "-c", VITEST_SCRIPT, "sh"),
+        parse_jest_json, "vitest found no tests.", "node", json_report=True, file_args=(),
     ),
 }
 TEST_CHOICES = ("none", *SUITES)
@@ -116,13 +131,13 @@ TEST_LABELS = {"none": "Do not run tests", **{k: v.label for k, v in SUITES.item
 
 RUNNER_PACKAGE = {"node-jest": "jest", "node-vitest": "vitest"}  # the package each of these commands needs among the project's OWN packages: the check never adds one the project did not list
 VITEST_FIRST = (3, 1)  # the first vitest that accepts `--configLoader=runner`, without which vite writes a file next to node_modules, which is read-only in the box (3.0.9 and 2.x refuse the option)
-VITEST_NEXT_MAJOR = 5  # from vitest 5 the JSON reporter writes into the project's own folder (`.vitest/json`), read-only in the box: it crashes and prints no report
+VITEST_NEXT_MAJOR = 6  # the newest vitest this check was tried with is 5.1 (slice CB); from 6 on it is refused as untried, not known to fail
 _VERSION_START = re.compile(r"(\d+)\.(\d+)")
 
 
 def runner_problem(command: str, runners: tuple[tuple[str, str], ...]) -> str:
     """Why the version of this command's runner that the project locks cannot be run in the test box, in a sentence, or `""` when it can (or when the command has no such rule). Only `node-vitest`
-    has one: 3.1 up to 4.x, measured in the real box (see docs/js-test-runners.md). jest has none: it was measured at 29.7 and 30.5, and any other version whose report cannot be read ends as
+    has one: 3.1 up to 5.x. Only 3.2.4, 4.1.12 and 5.1.1 were run in the real box; the rest of the window is not tried (see docs/js-test-runners.md). jest has none: it was measured at 29.7 and 30.5, and any other version whose report cannot be read ends as
     "could not run", which is never a pass. `runners` is `InstallPlan.node_runners`: (name, exact version) pairs a reader has already checked, so a version that is not digits and dots is
     refused here and not guessed at. A runner missing from the list is the caller's to report (it is "not among the project's packages"), not a version problem."""
     if command != "node-vitest":
@@ -137,10 +152,7 @@ def runner_problem(command: str, runners: tuple[tuple[str, str], ...]) -> str:
     if (major, minor) < VITEST_FIRST:
         return f"vitest {version} is older than {VITEST_FIRST[0]}.{VITEST_FIRST[1]}, the first version that can start in the read-only test box (it needs the option --configLoader=runner)."
     if major >= VITEST_NEXT_MAJOR:
-        return (
-            f"vitest {version} is newer than {VITEST_NEXT_MAJOR - 1}.x: from version {VITEST_NEXT_MAJOR} it writes its report into the project's own folder, "
-            "which is read-only in the test box, so it cannot run here."
-        )
+        return f"vitest {version} is newer than {VITEST_NEXT_MAJOR - 1}.x, the newest version this check was tried with, so it is not run here."
     return ""
 
 
@@ -421,11 +433,20 @@ class _Where:
     workdir: str = ""
 
 
-def _run_suite(runner: CheckRunner, suite: SuiteCommand, folder: Path, where: _Where | None = None) -> tuple[_Ran | None, str]:
-    """One run of the test command: what it said, or why it could not be asked."""
+def _argv(suite: SuiteCommand, files: Sequence[str]) -> list[str]:
+    """The command, and with `files` (slice CB) the names of the test files it is to run, after whatever its runner wants before them. The names were checked to be plain by `select_tests`."""
+    if not files:
+        return list(suite.argv)
+    if suite.file_args is None:
+        raise ValueError(f"{suite.id} takes no file names.")
+    return [*suite.argv, *suite.file_args, *files]
+
+
+def _run_suite(runner: CheckRunner, suite: SuiteCommand, folder: Path, where: _Where | None = None, files: Sequence[str] = ()) -> tuple[_Ran | None, str]:
+    """One run of the test command: what it said, or why it could not be asked. With `files`, only those test files (as paths from the folder the tests start in)."""
     where = where or _Where()
     try:
-        result = runner(suite.image, folder, list(suite.argv), TEST_LIMITS, mounts=where.mounts, env=where.env, workdir=where.workdir)
+        result = runner(suite.image, folder, _argv(suite, files), TEST_LIMITS, mounts=where.mounts, env=where.env, workdir=where.workdir)
     except SandboxUnavailable as exc:
         return None, str(exc)
     if suite.json_report:
@@ -458,6 +479,11 @@ def _baseline_problem(run: _Ran, suite: SuiteCommand, installed: bool = False) -
         return f"The tests need a package that is not installed in the sandbox ({run.suite.missing_module}). This check was run without installing the project's packages."
     if run.suite.no_tests:
         return suite.no_tests
+    if run.suite.parsed and run.suite.ran == 0 and run.exit_code != 0:
+        # The runner's own report, and not one test in it (the independent review of slice CB): a test file that cannot even start (a jsdom component test in the box, a syntax error) is a failed
+        # FILE, not a failed test. The run after the change would fail the same way, "it failed before it too" would call that a pass, and nothing would have been tested at all.
+        listed = f": {_names(run.suite.failed)}" if run.suite.failed else ""
+        return f"No test ran before the change (exit code {run.exit_code}){listed}, so there is nothing to compare the run after it with."
     if run.exit_code != 0 and not run.suite.parsed:
         if run.truncated and suite.json_report:  # the report is the LAST thing jest and vitest print to standard output, and the sandbox keeps the START of it
             return (
@@ -486,8 +512,75 @@ def _info(suite: SuiteCommand | None, before: _Ran | None = None, after: _Ran | 
     }
 
 
+def _files(count: int) -> str:
+    return f"{count} test file{'s' if count != 1 else ''}"
+
+
+def selection_info(selection: Selection) -> dict[str, Any]:
+    """What the report says about a selection: counts, and the first names (names only, never a claim that these tests cover anything)."""
+    return {
+        "named": list(selection.files[:SELECTION_SHOWN]), "ran": len(selection.files) + selection.pulled, "of": selection.total, "new": len(selection.new), "outside": selection.outside,
+        "cut": selection.cut, "unplain": selection.unplain, "unnamed": list(selection.unnamed[:SELECTION_SHOWN]),
+        **({"pulled": selection.pulled} if selection.pulled else {}),  # only said when it happened: the report keeps the shape it had
+    }
+
+
+def _unplain_note(count: int) -> str:
+    return (
+        f"{_files(count)} named for the changed files {'has' if count == 1 else 'have'} a name the check does not pass on (it passes on only letters, digits, underscores, dashes and dots, "
+        "with a slash between folders, and no name may start with a dash or a dot)."
+    )
+
+
+def _nothing_named(selection: Selection, installing: bool) -> str:
+    """The sentence for a selection with no test file that exists to run before the change. Nothing is run, so nothing is installed either: an install sends package names to a registry. A file that
+    IS named but whose name is not passed on is said as that, never as "no test file is named" (the independent review of slice CB)."""
+    done = "no test was run and no package was installed" if installing else "no test was run"
+    anyway = "To run tests anyway, choose all the tests in the folder."
+    note = f" {_unplain_note(selection.unplain)}" if selection.unplain else ""
+    if selection.new:
+        return (
+            "The only test files named for the changed files are new ones that the change makes, so nothing could run before the change and there is nothing to compare with: "
+            f"{done}.{note} {anyway}"
+        )
+    if selection.unplain:
+        return f"{_unplain_note(selection.unplain)} So {done}. {anyway}"
+    return f"No test file is named for the changed files, so {done}. {anyway}"
+
+
+def _partial_run(results: Sequence[CheckResult], info: Mapping[str, Any]) -> str:
+    """"" or the sentence that says the tests that passed or failed were only SOME of the test files. A run that "could not run" has its own reason, and a selection that is every test file needs no
+    sentence. This is the line that reaches the headline, so a pass on a part is never read as a pass on the whole."""
+    selection = info.get("selection")
+    tests = next((r for r in results if r.id == "tests"), None)
+    if not selection or tests is None or tests.status == COULD_NOT_RUN:
+        return ""
+    parts: list[str] = []
+    ran, of = selection["ran"], selection["of"]
+    if ran < of:
+        left = of - ran
+        parts.append(f"only {ran} of {of} test files ran, the ones named for the changed files; the other {left} {'was' if left == 1 else 'were'} not run.")
+    if selection["new"]:
+        parts.append(f"{_files(selection['new'])} the change makes ran after it only.")
+    if selection.get("pulled"):
+        parts.append(f"{selection['pulled']} more test file{'s' if selection['pulled'] != 1 else ''} ran too, because vitest reads a name as part of a longer path.")
+    if selection["cut"]:
+        parts.append(
+            f"{_files(selection['cut'])} named for the changed files {'was' if selection['cut'] == 1 else 'were'} left out, because the check passes on at most {SELECT_MAX} test files "
+            f"and {SELECT_CHARS:,} characters of names."
+        )
+    if selection["unplain"]:
+        parts.append(_unplain_note(selection["unplain"]))
+    if selection["unnamed"]:
+        parts.append(f"No test is named for: {_names(selection['unnamed'])}.")
+    if selection["outside"]:
+        parts.append(f"{selection['outside']} changed file{'s are' if selection['outside'] != 1 else ' is'} outside the folder the tests start in, so no test was chosen for {'it' if selection['outside'] == 1 else 'them'}.")
+    return " ".join(parts)
+
+
 def _tests_check(
     runner: CheckRunner, suite: SuiteCommand | None, copy_root: Path, before: _Ran | None, blocked: str, where: _Where | None = None, installed: bool = False,
+    files: Sequence[str] = (),
 ) -> tuple[CheckResult, dict[str, Any]]:
     title = TITLES["tests"]
     if suite is None:
@@ -495,7 +588,7 @@ def _tests_check(
     # Each result below shows the output of ONE run, and says whether the sandbox cut THAT run: the run before when nothing could be compared or the run after could not be made, else the run after.
     if before is None or blocked:
         return CheckResult("tests", title, COULD_NOT_RUN, blocked, before.output if before else "", output_cut=before.truncated if before else False), _info(suite, before)
-    after, reason = _run_suite(runner, suite, copy_root, where)
+    after, reason = _run_suite(runner, suite, copy_root, where, files)  # `files`: the test files that exist now plus the ones the change makes
     if after is None:
         return CheckResult("tests", title, COULD_NOT_RUN, reason, before.output, output_cut=before.truncated), _info(suite, before)
 
@@ -642,7 +735,7 @@ def _dependency_edit_problem(proposals: Sequence[Proposal], read: Iterable[str] 
 
 def run_checks(
     root: Path, proposals: Sequence[Proposal], tests: str, runner: CheckRunner, work: Path, *, folder: str = "", installer: Installer | None = None,
-    deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic, stop: threading.Event | None = None,
+    deadline_s: float = CHECK_DEADLINE_S, clock: Callable[[], float] = time.monotonic, stop: threading.Event | None = None, scope: str = "all",
 ) -> CheckReport:
     """Make the copy in `work` (which must not exist), run the checks and return what they found. The copy is removed whatever happens. A project too large to copy raises `CheckRefused`;
     a problem of the project's (a missing package, a failing test) is a result, never an exception. No sandbox call starts after `deadline_s` seconds.
@@ -651,18 +744,31 @@ def run_checks(
     it, before each sandbox call, inside the call and inside the install. It reports nothing: half of a check is not a check. The copy is removed all the same.
 
     `folder` is the sub-folder of the project the tests start in ("" for the project itself); it must be a plain one and must exist in the copy, else `ValueError`. With an `installer` (and a test
-    command chosen) the project's packages are installed after the files are found unchanged and given to the tests; without one nothing is installed, as before slice AV."""
+    command chosen) the project's packages are installed after the files are found unchanged and given to the tests; without one nothing is installed, as before slice AV.
+
+    `scope` (slice CB, docs/check-this-repo.md): "all" runs every test the command finds; "changed" runs only the test files NAMED for the changed files (`check_copy.select_tests`: names only, a file
+    is never opened), the same list before the change and after it, plus after it the test files the change makes. It exists for a project whose whole suite does not fit the time the box gives, and
+    only for the commands that take file names (`ValueError` for the others). The report then says how many test files ran out of how many, among what did not run."""
     if tests not in TEST_CHOICES:
         raise ValueError(f"Unknown test command: {tests!r}")
+    if scope not in SCOPES:
+        raise ValueError(f"Unknown scope: {scope!r}")
     ordered = sorted(proposals, key=lambda p: p.path)
     if not ordered:
         raise ValueError("There is nothing to check: the run proposed no edit.")
     clean = plain_test_folder(folder)
     suite = SUITES.get(tests)
+    if scope == "changed" and (suite is None or suite.file_args is None):
+        raise ValueError(f"A selection of test files cannot be made for {tests!r}: it takes no file names.")
     install = installer if suite is not None else None  # with no tests chosen there is nothing to install for
     copy_root = Path(work)
     runner = _Deadline(runner, deadline_s, clock, stop)
     extra: dict[str, Any] = {"folder": clean} if clean or installer is not None else {}  # what the report says beyond what it said before slice AV
+    if scope == "changed":
+        extra["scope"] = scope  # a check that asked for everything keeps the report it always had
+    before_files: tuple[str, ...] = ()  # the test files each run is given when a selection was asked for: before the change, and after it (those, and the ones the change makes)
+    after_files: tuple[str, ...] = ()
+    nothing_named = ""
     where = _Where(workdir=f"/skill/{clean}" if clean else "")
     try:
         runner.check_stop()  # a stop that came before anything was made makes nothing
@@ -676,6 +782,13 @@ def run_checks(
             why = "Not tried: a file the change is made from is not as the run read it."
             results = [_same_files(stale, left_out_of_the_copy(root, copy_root, stale)), *([CheckResult("packages", TITLES["packages"], COULD_NOT_RUN, why)] if install else []), *_not_tried(why)]
             return _report(results, {**_info(suite), **extra}, copy)
+        if scope == "changed":
+            selection = select_tests(tests, copy_root, clean, [p.path for p in ordered])  # on the copy as it is: a test file the change makes is not in it yet, so it is `new`
+            extra["selection"] = selection_info(selection)
+            before_files, after_files = selection.files, (*selection.files, *selection.new)
+            if not before_files:
+                nothing_named = _nothing_named(selection, installer is not None)
+                install = None  # nothing will run, so nothing is installed
         results = [_same_files(())]
         not_installed = ""
         read_files: Sequence[str] = ()  # the files the install read: a change to one of them is a change to what is installed
@@ -699,17 +812,19 @@ def run_checks(
         before: _Ran | None = None
         blocked = ""
         if suite is not None:
-            if not_installed:
+            if nothing_named:
+                blocked = nothing_named  # no run at all: not before the change, so not after it either
+            elif not_installed:
                 blocked = f"The tests were not run, because the packages could not be installed: {not_installed}"  # tests that need packages are not run without them
             else:
-                before, blocked = _run_suite(runner, suite, copy_root, where)  # on the copy as it is, before any proposal is written
+                before, blocked = _run_suite(runner, suite, copy_root, where, before_files)  # on the copy as it is, before any proposal is written
                 if before is not None:
                     blocked = _baseline_problem(before, suite, install is not None)
                     if not blocked and install is not None:
                         blocked = _dependency_edit_problem(ordered, read_files)
         write_proposals(copy_root, ordered)
         results.append(_compile_check(runner, copy_root, ordered))
-        tests_result, info = _tests_check(runner, suite, copy_root, before, blocked, where, install is not None)
+        tests_result, info = _tests_check(runner, suite, copy_root, before, blocked, where, install is not None, after_files)
         results.append(tests_result)
         return _report(results, {**info, **extra}, copy)
     finally:
@@ -717,4 +832,8 @@ def run_checks(
 
 
 def _report(results: list[CheckResult], info: dict[str, Any], copy: dict[str, Any]) -> CheckReport:
-    return CheckReport(verdict_of(results), results, info, copy, [f"{r.title}: {r.detail}" for r in results if r.status == COULD_NOT_RUN])
+    did_not_run = [f"{r.title}: {r.detail}" for r in results if r.status == COULD_NOT_RUN]
+    partial = _partial_run(results, info)
+    if partial:
+        did_not_run.append(f"{TITLES['tests']}: {partial}")
+    return CheckReport(verdict_of(results), results, info, copy, did_not_run)

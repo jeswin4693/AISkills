@@ -1,7 +1,7 @@
 """Slice BO, task 5: jest and vitest in the one place that decides what a check may be asked for (`builder/check_request.py`, `conductor/checks.py::runner_problem`, docs/js-test-runners.md).
 
 `node-jest` and `node-vitest` are offered only where the project itself lists the runner (the check never adds a package the project did not list) and, for vitest, only in the versions that can
-start in the read-only test box (3.1 up to 4.x: measured, see the doc). The page's list (`offers`) and the server's refusal (`request_for`) share one rule, so they cannot disagree.
+start in the read-only test box (3.1 up to 5.x: 3.2.4, 4.1.12 and 5.1.1 were measured, see the doc). The page's list (`offers`) and the server's refusal (`request_for`) share one rule, so they cannot disagree.
 """
 
 from __future__ import annotations
@@ -39,8 +39,8 @@ def root(tmp_path):
 # ---- the rule itself --------------------------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("version", ["3.1.0", "3.1.9", "3.2.4", "3.9.9", "4.0.0", "4.1.12", "4.99.0", "3.1.0-beta.1", "4.0.0-rc.2"])
-def test_vitest_from_3_1_up_to_4_x_can_run_here(version):
+@pytest.mark.parametrize("version", ["3.1.0", "3.1.9", "3.2.4", "3.9.9", "4.0.0", "4.1.12", "4.99.0", "5.0.0", "5.1.1", "5.99.0", "3.1.0-beta.1", "4.0.0-rc.2", "5.0.0-beta.1"])
+def test_vitest_from_3_1_up_to_5_x_can_run_here(version):
     assert runner_problem(VITEST, (("vitest", version),)) == ""
 
 
@@ -51,11 +51,9 @@ def test_a_vitest_older_than_3_1_is_refused_with_the_reason(version):
     )
 
 
-@pytest.mark.parametrize("version", ["5.0.0", "5.1.2", "6.0.0", "12.3.4", "5.0.0-beta.1"])
-def test_a_vitest_from_version_5_is_refused_with_the_reason(version):
-    assert runner_problem(VITEST, (("vitest", version),)) == (
-        f"vitest {version} is newer than 4.x: from version 5 it writes its report into the project's own folder, which is read-only in the test box, so it cannot run here."
-    )
+@pytest.mark.parametrize("version", ["6.0.0", "6.1.2", "12.3.4", "6.0.0-beta.1"])
+def test_a_vitest_from_version_6_is_refused_as_untried_with_the_reason(version):
+    assert runner_problem(VITEST, (("vitest", version),)) == f"vitest {version} is newer than 5.x, the newest version this check was tried with, so it is not run here."
 
 
 @pytest.mark.parametrize("version", ["26.6.3", "27.5.1", "29.7.0", "30.5.2", "31.0.0"])
@@ -114,9 +112,9 @@ def test_packages_that_cannot_be_read_say_so_for_each_runner_and_the_built_in_ru
 
 
 def test_a_vitest_the_box_cannot_start_is_listed_as_not_offered_with_the_version_reason(root):
-    offered, not_offered = cr.offers(installer(("vitest", "5.1.2")), root)
+    offered, not_offered = cr.offers(installer(("vitest", "6.0.0")), root)
     assert VITEST not in [o["id"] for o in offered]
-    assert [(o["id"], o["reason"]) for o in not_offered if o["id"] == VITEST] == [(VITEST, runner_problem(VITEST, (("vitest", "5.1.2"),)))]
+    assert [(o["id"], o["reason"]) for o in not_offered if o["id"] == VITEST] == [(VITEST, runner_problem(VITEST, (("vitest", "6.0.0"),)))]
 
 
 def test_an_offered_runner_carries_the_install_view_and_a_label(root):
@@ -159,8 +157,8 @@ def test_a_runner_the_project_does_not_list_is_refused_in_words(root, command, n
 
 def test_a_vitest_the_box_cannot_start_is_refused_with_the_reason(root):
     with pytest.raises(BadRequest) as caught:
-        cr.request_for(installer(("vitest", "5.1.2")), root, VITEST, "", True, True)
-    assert str(caught.value) == runner_problem(VITEST, (("vitest", "5.1.2"),))
+        cr.request_for(installer(("vitest", "6.0.0")), root, VITEST, "", True, True)
+    assert str(caught.value) == runner_problem(VITEST, (("vitest", "6.0.0"),))
 
 
 def test_a_list_that_cannot_be_read_is_refused_with_its_own_reasons(root):
@@ -195,7 +193,7 @@ def test_the_built_in_node_runner_is_unchanged_it_needs_no_packages(root):
 
 
 @pytest.mark.parametrize("jest", [None, "26.6.3", "29.7.0", "30.5.2"])
-@pytest.mark.parametrize("vitest", [None, "2.1.9", "3.0.9", "3.1.0", "3.2.4", "4.1.12", "5.1.2"])
+@pytest.mark.parametrize("vitest", [None, "2.1.9", "3.0.9", "3.1.0", "3.2.4", "4.1.12", "5.1.2", "6.0.0"])
 def test_the_list_and_the_refusal_always_agree(root, jest, vitest):
     runners = tuple(pair for pair in (("jest", jest), ("vitest", vitest)) if pair[1])
     offered, not_offered = cr.offers(installer(*runners), root)

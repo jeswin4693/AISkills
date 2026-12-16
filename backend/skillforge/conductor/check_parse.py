@@ -177,7 +177,7 @@ def parse_pytest(output: str) -> SuiteResult:
 # The commands are `node /node_modules/jest/bin/jest.js --ci --json ...` and `node /node_modules/vitest/vitest.mjs run --reporter=json ...` (docs/js-test-runners.md). What they print was settled
 # by running them in the real box: ONE line of JSON on standard output, the last thing printed there (a test can print lines of its own before it), in a shape the two runners share.
 
-REPORT_MAX = 300_000  # characters of the report line; the sandbox keeps at most 200,000 bytes of what a run printed, so a longer line did not come from it
+REPORT_MAX = 900_000  # characters of the report line; the sandbox keeps at most 900,000 bytes of what a test run printed (`checks.TEST_LIMITS`), so a longer line did not come from it
 REPORT_DEPTH_MAX = 64  # nesting of containers; real reports stay under about 12
 BOX_PREFIX = "/skill/"  # where the box mounts the project: removed from a file's name, so two runs name a test alike and no path of the box is shown
 _RESULT_STATUSES = frozenset({"passed", "failed", "pending", "skipped", "todo", "disabled", "focused"})  # a test's, or a file's: jest says `pending` where vitest says `skipped`

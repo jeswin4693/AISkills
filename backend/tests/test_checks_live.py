@@ -141,11 +141,12 @@ def test_the_secret_file_never_reaches_the_container(tmp_path, runner):
 
 
 def test_a_run_that_prints_more_than_the_sandbox_keeps_says_its_output_was_cut(tmp_path, runner):
-    """The real box keeps the START of what a command printed (200,000 bytes of each stream). A test that prints 300,000 bytes and then fails after the change is compared by exit code (the failure is
-    listed at the END, which was cut), and the item that shows its output says the box is missing the end: the real sandbox sets the flag, not only a scripted one."""
+    """The real box keeps the START of what a command printed (`TEST_LIMITS.max_output_bytes`, 900,000 bytes of each stream since slice CB). A test that prints 1,200,000 bytes and then fails after the
+    change is compared by exit code (the failure is listed at the END, which was cut), and the item that shows its output says the box is missing the end: the real sandbox sets the flag, not only a
+    scripted one."""
     chatty = {
         "test_calc.py": (
-            "import unittest\n\nfrom calc import add\n\n\nclass Adds(unittest.TestCase):\n    def test_add(self):\n        for _ in range(3000):\n            print('x' * 99)\n"
+            "import unittest\n\nfrom calc import add\n\n\nclass Adds(unittest.TestCase):\n    def test_add(self):\n        for _ in range(12000):\n            print('x' * 99)\n"
             "        self.assertEqual(add(1, 2), 3)\n"
         ),
     }

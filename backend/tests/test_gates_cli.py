@@ -384,6 +384,25 @@ def test_a_quick_run_exits_0_but_says_it_is_not_all_gates(tmp_path):
     assert code == 0 and "NOT ALL GATES" in said[-1] and "backend tests is partial (real-git tests left out)" in said[-1]
 
 
+def test_the_default_output_is_flushed_line_by_line_so_a_redirected_run_can_be_followed(monkeypatch):
+    # Python holds output back when it goes to a file or a pipe: a Monitor on a 20-minute run would see nothing until the end.
+    class Out:
+        def __init__(self):
+            self.chunks, self.flushes = [], 0
+
+        def write(self, text):
+            self.chunks.append(text)
+            return len(text)
+
+        def flush(self):
+            self.flushes += 1
+
+    out = Out()
+    monkeypatch.setattr("sys.stdout", out)
+    gates.say_now("[12:00:00] START web typecheck")
+    assert "".join(out.chunks) == "[12:00:00] START web typecheck\n" and out.flushes >= 1
+
+
 def test_the_run_folder_is_new_every_run(tmp_path):
     first = gates.make_run_dir(tmp_path, COMMIT)
     second = gates.make_run_dir(tmp_path, COMMIT)

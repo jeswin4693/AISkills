@@ -151,6 +151,11 @@ def choose_set(*, quick: bool, live: bool, only: Sequence[str] | None) -> tuple[
     return selected, left_out
 
 
+def say_now(line: str) -> None:
+    """Print one line and flush it. Python holds output back when it goes to a file or a pipe, and a 20-minute run that a Monitor cannot see until it ends is no use."""
+    print(line, flush=True)
+
+
 def _now() -> str:
     return time.strftime("%H:%M:%S")
 
@@ -193,7 +198,7 @@ def _run_plan(gate_id: str, plan: Plan, *, commit: str, run_dir: Path, environ: 
 
 def run_gates(selected: Sequence[str], *, left_out: Mapping[str, str], fail_fast: bool, commit: str, python: str, repo: Path, run_dir: Path, quick: bool, changed: int,
               environ: Mapping[str, str], which=shutil.which, port_free=runmod.port_is_free, edge_present=_edge_installed, runner=runmod.run_process,
-              say: Callable[[str], None] = print) -> list[core.GateResult]:
+              say: Callable[[str], None] = say_now) -> list[core.GateResult]:
     """Every gate, in the usual order, one after another. A gate outside the set is "not run" with its reason; a chosen gate that cannot start is "not run" with its reason; a Ctrl-C ends the
     gate that was running and marks it and every later chosen gate "not run: interrupted"; with `fail_fast` the first failed gate does the same with "stopped after a failure"."""
 
@@ -252,7 +257,7 @@ def make_run_dir(base: Path, commit: str) -> Path:
 
 
 def main(argv: Sequence[str] | None = None, *, runner=runmod.run_process, git=runmod.git_state, base: Path | None = None, which=shutil.which, port_free=runmod.port_is_free,
-         edge_present=_edge_installed, environ: Mapping[str, str] | None = None, say: Callable[[str], None] = print, repo: Path = REPO, python: str = sys.executable) -> int:
+         edge_present=_edge_installed, environ: Mapping[str, str] | None = None, say: Callable[[str], None] = say_now, repo: Path = REPO, python: str = sys.executable) -> int:
     args = parse_args(argv)
     environ = dict(os.environ) if environ is None else environ
 

@@ -29,6 +29,7 @@ NO_FILTERS = "the repository's own settings define no filter"
 HAS_FILTERS = "the repository's own settings define a filter"
 UNREADABLE = "git could not read the repository's settings"
 UNKNOWN = "it is not known whether the repository defines a filter"
+GIT_FAILURES = (OSError, subprocess.SubprocessError)  # what `run_git` raises when git is missing, cannot start or does not answer in time: a caller catches this and answers "no git"
 _SCOPES = frozenset({"system", "global", "local", "worktree", "command"})  # the words `git config --show-scope` uses
 _REPOSITORY_SCOPES = frozenset({"local", "worktree"})  # the repository's own files: the only settings somebody else can have written
 
@@ -92,7 +93,7 @@ def filter_state(root: Path | str) -> str:
     reading settings starts no program. The person's own global and system settings are trusted: Git LFS installed for them is a filter, and must not make every repository look changed."""
     try:
         done = run_git(root, "config", "--show-scope", "--name-only", "--get-regexp", r"^filter\.", timeout=30)
-    except (OSError, subprocess.SubprocessError):
+    except GIT_FAILURES:
         return UNKNOWN
     if done.returncode == 1:  # git's own "nothing matched"
         return NO_FILTERS

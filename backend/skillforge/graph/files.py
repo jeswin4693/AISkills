@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from .gitenv import git_env
+from .gitenv import GIT_FAILURES, run_git
 from .languages import language_of_path
 from .tsconfig import CONFIG_NAMES
 
@@ -56,20 +55,13 @@ def is_test_support_path(path: str) -> bool:
 
 
 def _git_files(root: Path) -> list[str] | None:
-    env = git_env(root)  # a folder inside the data folder never sees a repository above it
+    # `run_git` keeps a folder inside the data folder from seeing a repository above it, and a repository's own settings cannot start a program here (docs/guarded-git-reads.md)
     try:
-        inside = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
-            capture_output=True, text=True, timeout=30, env=env,
-        )
-        if inside.returncode != 0 or inside.stdout.strip() != "true":
+        inside = run_git(root, "rev-parse", "--is-inside-work-tree", timeout=30)
+        if inside.returncode != 0 or inside.stdout.decode("utf-8", "replace").strip() != "true":
             return None
-        out = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-C", str(root), "ls-files", "-z", "--cached", "--others",
-             "--exclude-standard"],
-            capture_output=True, timeout=120, env=env,
-        )
-    except (OSError, subprocess.SubprocessError):
+        out = run_git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", timeout=120)
+    except GIT_FAILURES:
         return None
     if out.returncode != 0:
         return None

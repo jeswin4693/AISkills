@@ -42,6 +42,11 @@ def test_the_switches_are_on_every_command_line():
     assert hooks.is_dir() and list(hooks.iterdir()) == []  # git looks for hooks there and finds none
 
 
+def test_git_failures_cover_a_missing_git_and_a_slow_one():
+    assert issubclass(FileNotFoundError, gitenv.GIT_FAILURES)  # no git on the machine
+    assert issubclass(subprocess.TimeoutExpired, gitenv.GIT_FAILURES)  # git did not answer in time
+
+
 def test_the_hooks_folder_is_one_folder_for_the_whole_process():
     assert guarded_args() == guarded_args()
 

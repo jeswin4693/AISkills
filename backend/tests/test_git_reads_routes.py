@@ -1,0 +1,233 @@
+"""A repository's own files cannot make the product's read-only git calls start a program (slice CD, docs/guarded-git-reads.md).
+
+A folder somebody else made can hold a `.git` whose settings or hooks name a program, and git starts it when it is asked a plain question. Seven routes were measured on 2026-12-16
+(a `core.fsmonitor` command, a clean filter, a `post-index-change` hook, a signature program, a submodule's own `core.fsmonitor` and clean filter, and the first again behind a `.git`
+FILE). Each test plants a harmless program that only appends its name to a marker file, then:
+
+1. the CONTROL: runs PLAIN git (the test's own, with none of the product's switches). If the marker does not appear, this git does not start it on that route and the test SKIPS with the
+   reason: a pass would prove nothing (a check is "passed" only if it ran);
+2. deletes the marker and calls the four things the product asks git: `git_dirty`, `git_head`, `_git_files` and `history.collect_with_notes`;
+3. asserts the marker still does not exist.
+
+Real git in a throwaway folder, `isolate_git` first, nothing outside `tmp_path`.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import stat
+import subprocess
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import NamedTuple
+
+import pytest
+from gitkit import HAS_GIT, HOME_CONFIG, git, isolate_git, make_repo
+
+from skillforge.evidence import git_dirty, git_head
+from skillforge.graph import files as graph_files
+from skillforge.graph import history
+
+pytestmark = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
+
+IDENTITY = ("-c", "user.name=Setup", "-c", "user.email=setup@example.com")
+
+
+class Route(NamedTuple):
+    control: tuple[str, ...]  # the plain git command that must start the marker
+    retouch: Callable[[], None]  # run after the control: it refreshed the index, so give the file a new time and git must read the content again
+
+
+def _script(path: Path, marker: Path, name: str, tail: str = "") -> Path:
+    """A harmless program: appends its name to the marker, then does `tail`. LF endings and the execute bit, so the same test runs in the Linux container."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\necho {name} >> "{marker.as_posix()}"\n{tail}', encoding="utf-8", newline="\n")
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    return path
+
+
+def _touch(path: Path, seconds_ahead: int) -> None:
+    """A modification time the index does not remember, without changing a byte: git has to read the content to learn that nothing changed (the only moment a clean filter runs, and the
+    moment `git status` refreshes, and so WRITES, the index)."""
+    when = time.time_ns() + seconds_ahead * 1_000_000_000
+    os.utime(path, ns=(when, when))
+
+
+# ---- the seven routes: each plants a program and returns how to see that plain git starts it ----------------------------------------------------------
+
+
+def _fsmonitor(repo: Path, marker: Path, scratch: Path) -> Route:
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    program = _script(repo / ".git" / "marker-fsmonitor.sh", marker, "fsmonitor", 'printf "\\0"\n')
+    git(repo, "config", "core.fsmonitor", f"'{program.as_posix()}'")  # git runs it through a shell: the path is quoted
+    return Route(("status", "--porcelain"), lambda: None)
+
+
+def _fsmonitor_behind_a_git_file(repo: Path, marker: Path, scratch: Path) -> Route:
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    scratch.mkdir(parents=True, exist_ok=True)  # `move` into a folder that does not exist falls back to copy and delete, which Windows refuses for git's read-only object files
+    gitdir = scratch / "elsewhere.git"
+    shutil.move(str(repo / ".git"), str(gitdir))
+    (repo / ".git").write_text(f"gitdir: {gitdir.as_posix()}\n", encoding="utf-8")  # the folder's `.git` is a FILE that points at the real one
+    program = _script(gitdir / "marker-fsmonitor.sh", marker, "fsmonitor", 'printf "\\0"\n')
+    git(repo, "config", "core.fsmonitor", f"'{program.as_posix()}'")
+    return Route(("status", "--porcelain"), lambda: None)
+
+
+def _clean_filter(repo: Path, marker: Path, scratch: Path) -> Route:
+    make_repo(repo, {".gitattributes": b"*.py filter=probe\n", "a.py": b"x = 1\n"})  # committed while no filter is defined: nothing runs yet
+    program = _script(repo / ".git" / "marker-clean.sh", marker, "clean_filter", "cat\n")
+    git(repo, "config", "filter.probe.clean", f"sh '{program.as_posix()}'")
+    target = repo / "a.py"
+    _touch(target, 60)
+    return Route(("status", "--porcelain"), lambda: _touch(target, 120))
+
+
+def _post_index_change_hook(repo: Path, marker: Path, scratch: Path) -> Route:
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    _script(repo / ".git" / "hooks" / "post-index-change", marker, "post-index-change")  # fired when git writes the index
+    target = repo / "a.py"
+    _touch(target, 60)
+    return Route(("status", "--porcelain"), lambda: _touch(target, 120))
+
+
+def _signature_program(repo: Path, marker: Path, scratch: Path) -> Route:
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    raw = subprocess.run(["git", "-C", str(repo), "cat-file", "commit", "HEAD"], capture_output=True, check=True).stdout
+    head, _, message = raw.partition(b"\n\n")
+    # the same commit with a (fake) signature header: bytes, not text, because a text pipe turns "\n" into "\r\n" on Windows and git refuses the object
+    signed = head + b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\n" + message
+    git(repo, "update-ref", "HEAD", git(repo, "hash-object", "-t", "commit", "-w", "--stdin", input=signed))
+    program = _script(scratch / "marker-gpg.sh", marker, "gpg", "exit 1\n")
+    git(repo, "config", "log.showSignature", "true")
+    git(repo, "config", "gpg.program", program.as_posix())  # git starts this one directly, without a shell: no quotes
+    return Route(("log", "-n", "1"), lambda: None)
+
+
+def _submodule(repo: Path, marker: Path, scratch: Path, *, filter_instead: bool) -> Route:
+    origin = scratch / "origin"
+    make_repo(origin, {"a.py": b"x = 1\n", **({".gitattributes": b"*.py filter=probe\n"} if filter_instead else {})})
+    make_repo(repo, {"b.py": b"y = 1\n"})
+    git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", origin.as_posix(), "sub")
+    git(repo, *IDENTITY, "commit", "-q", "-m", "with a submodule")
+    sub = repo / "sub"
+    if filter_instead:
+        program = _script(scratch / "marker-clean.sh", marker, "submodule_clean_filter", "cat\n")
+        git(sub, "config", "filter.probe.clean", f"sh '{program.as_posix()}'")
+    else:
+        program = _script(scratch / "marker-fsmonitor.sh", marker, "submodule_fsmonitor", 'printf "\\0"\n')
+        git(sub, "config", "core.fsmonitor", f"'{program.as_posix()}'")
+    target = sub / "a.py"
+    _touch(target, 60)
+    return Route(("status", "--porcelain"), lambda: _touch(target, 120))  # the OUTER status goes into the submodule and asks its own settings
+
+
+ROUTES = {
+    "fsmonitor": _fsmonitor,
+    "fsmonitor_behind_a_git_file": _fsmonitor_behind_a_git_file,
+    "clean_filter": _clean_filter,
+    "post_index_change_hook": _post_index_change_hook,
+    "signature_program": _signature_program,
+    "submodule_fsmonitor": lambda repo, marker, scratch: _submodule(repo, marker, scratch, filter_instead=False),
+    "submodule_clean_filter": lambda repo, marker, scratch: _submodule(repo, marker, scratch, filter_instead=True),
+}
+
+
+def _ask_the_product(repo: Path) -> None:
+    """Every question the graph and the evidence code put to git."""
+    git_dirty(repo)
+    git_head(repo)
+    graph_files._git_files(repo)
+    history.collect_with_notes(repo, {"a.py"})
+
+
+@pytest.mark.parametrize("route", list(ROUTES))
+def test_a_repository_cannot_start_a_program_through_the_products_git_calls(route, tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    repo, marker = tmp_path / "repo", tmp_path / "marker.txt"
+    planted = ROUTES[route](repo, marker, tmp_path / "scripts")
+
+    git(repo, *planted.control, check=False)  # the control: plain git
+    if not marker.exists():
+        pytest.skip(f"this git does not start the planted program by itself on the route {route!r}, so a pass would prove nothing")
+    marker.unlink()
+    planted.retouch()
+
+    _ask_the_product(repo)
+    assert not marker.exists(), f"the route {route!r} started a program through a read-only call of the product: {marker.read_text(encoding='utf-8').split()}"
+
+
+# ---- what a read must not do, and what must stay the same --------------------------------------------------------------------------------------------
+
+
+def test_git_dirty_never_rewrites_the_index(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    index, target = repo / ".git" / "index", repo / "a.py"
+    _touch(target, 60)
+    before = index.read_bytes()
+    git(repo, "status", "--porcelain")  # the control: plain git refreshes the entry and writes the index
+    if index.read_bytes() == before:
+        pytest.skip("this git did not rewrite the index for a file with a new time, so a pass would prove nothing")
+    index.write_bytes(before)
+    _touch(target, 120)
+    assert git_dirty(repo) is False  # same bytes: not changed
+    assert index.read_bytes() == before, "git_dirty wrote into the person's .git/index"
+
+
+def test_a_normal_repository_gives_the_same_answers(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n", "pkg/b.py": b"y = 1\n"})
+    (repo / "a.py").write_bytes(b"x = 2\n")
+    git(repo, "add", "-A")
+    git(repo, *IDENTITY, "commit", "-q", "-m", "second")
+
+    assert sorted(graph_files._git_files(repo) or []) == ["a.py", "pkg/b.py"]
+    assert git_head(repo) == git(repo, "rev-parse", "--short=12", "HEAD")
+    commits, churn, _, _ = history.collect_with_notes(repo, {"a.py", "pkg/b.py"})
+    assert commits == 2 and churn["a.py"] == 2 and churn["pkg/b.py"] == 1
+
+    assert git_dirty(repo) is False  # clean
+    _touch(repo / "a.py", 60)
+    assert git_dirty(repo) is False  # a new time and the same bytes is not a change: git still reads the content
+    (repo / "a.py").write_bytes(b"x = 3\n")
+    assert git_dirty(repo) is True  # a changed file
+    git(repo, "checkout", "--", "a.py")
+    (repo / "new.py").write_bytes(b"z = 1\n")
+    assert git_dirty(repo) is True  # an untracked file counts
+    (repo / "new.py").unlink()
+    assert git_dirty(repo) is False
+
+
+def test_a_filter_in_the_repository_makes_git_dirty_true_without_asking_git(tmp_path, monkeypatch):
+    isolate_git(monkeypatch, tmp_path)
+    repo, marker = tmp_path / "repo", tmp_path / "marker.txt"
+    _clean_filter(repo, marker, tmp_path / "scripts")
+    assert git_dirty(repo) is True  # cannot be ruled out without running the filter, so it is not run
+    assert not marker.exists()
+
+
+def test_a_filter_in_the_person_s_own_global_settings_does_not_make_every_repository_dirty(tmp_path, monkeypatch):
+    home = isolate_git(monkeypatch, tmp_path)
+    (home / ".gitconfig").write_text(HOME_CONFIG + '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n', encoding="utf-8")
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    assert git_dirty(repo) is False  # Git LFS installed for the person is theirs: trusted
+
+
+def test_the_graph_and_the_evidence_code_start_git_only_through_run_git():
+    """A guard, like the project's other guard tests: a new `subprocess` call in either package fails here until it goes through `graph/gitenv.py::run_git` (or is argued for)."""
+    root = Path(__file__).resolve().parents[1] / "skillforge"
+    offenders = [
+        path.relative_to(root).as_posix()
+        for folder in ("graph", "evidence")
+        for path in sorted((root / folder).rglob("*.py"))
+        if path.name != "gitenv.py" and "subprocess" in path.read_text(encoding="utf-8")
+    ]
+    assert offenders == [], f"these start a program themselves, not through run_git: {offenders}"

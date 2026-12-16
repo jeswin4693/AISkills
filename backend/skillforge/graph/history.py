@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import itertools
-import subprocess
 from pathlib import Path
 
-from .gitenv import git_env
+from .gitenv import GIT_FAILURES, run_git
 
 MAX_COMMITS = 1500
 MAX_FILES_PER_COMMIT = 40  # bigger commits (mass renames, formatting) say nothing about coupling
@@ -30,13 +29,13 @@ def collect_with_notes(root: Path, indexed: set[str]) -> tuple[int | None, dict[
     """`collect`, and a fourth value: notes saying what the two limits (MAX_COMMITS, MAX_PAIRS) left out. Nothing is cut without a note, and a note is made
     only when something really was cut: a history of exactly MAX_COMMITS commits, or exactly MAX_PAIRS pairs, is whole."""
     try:
-        out = subprocess.run(
+        out = run_git(
+            root,
             # one commit more than will be used: seeing it is the proof that older history exists
-            ["git", "-c", "core.quotepath=false", "-C", str(root), "log", "--no-merges", "--relative",
-             "--name-only", "--pretty=format:%x00", "-n", str(MAX_COMMITS + 1)],
-            capture_output=True, timeout=120, env=git_env(root),
+            "log", "--no-merges", "--relative", "--name-only", "--pretty=format:%x00", "-n", str(MAX_COMMITS + 1),
+            timeout=120,
         )
-    except (OSError, subprocess.SubprocessError):
+    except GIT_FAILURES:
         return None, {}, [], []
     if out.returncode != 0:
         return None, {}, [], []

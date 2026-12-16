@@ -11,13 +11,12 @@ from __future__ import annotations
 import ast
 import hashlib
 import re
-import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..graph import languages, query
-from ..graph.gitenv import git_env
+from ..graph.gitenv import GIT_FAILURES, HAS_FILTERS, UNKNOWN, filter_state, run_git
 from ..graph.model import RepoGraph, Symbol
 from .model import MAX_LIST, Evidence, Ref
 
@@ -64,18 +63,25 @@ def resolve_ref(g: RepoGraph, text: str) -> Resolved:
 def git_head(root: str | Path) -> str | None:
     """The short id of the repository's current commit, None outside git or when git is not there."""
     try:
-        out = subprocess.run(["git", "-C", str(root), "rev-parse", "--short=12", "HEAD"], capture_output=True, timeout=15, env=git_env(root))
-    except (OSError, subprocess.SubprocessError):
+        out = run_git(root, "rev-parse", "--short=12", "HEAD", timeout=15)
+    except GIT_FAILURES:
         return None
     text = out.stdout.decode("utf-8", errors="replace").strip()
     return text if out.returncode == 0 and _SHA.fullmatch(text) else None
 
 
 def git_dirty(root: str | Path) -> bool:
-    """Whether the folder has uncommitted changes (untracked files count: the graph reads them too). False outside git."""
+    """Whether the folder has uncommitted changes (untracked files count: the graph reads them too). False outside git.
+
+    `git status` is the one question that can start a program of the repository's own: to know whether a file changed it reads the file through the repository's clean filter, a command the
+    repository names. A filter has a name the repository chooses, so no fixed switch turns it off; instead, when the repository's OWN settings define one, git is not asked and the answer is
+    True (uncommitted changes cannot be ruled out). The person's own filters (Git LFS) do not count. Submodules are not entered (their own settings are somebody else's too), and the index is
+    not refreshed (`GIT_OPTIONAL_LOCKS=0`): see `graph/gitenv.py` and docs/guarded-git-reads.md."""
+    if filter_state(root) in (HAS_FILTERS, UNKNOWN):
+        return True
     try:
-        out = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--", "."], capture_output=True, timeout=60, env=git_env(root))
-    except (OSError, subprocess.SubprocessError):
+        out = run_git(root, "status", "--porcelain", "--ignore-submodules=dirty", "--", ".", timeout=60)
+    except GIT_FAILURES:
         return False
     return out.returncode == 0 and bool(out.stdout.strip())
 

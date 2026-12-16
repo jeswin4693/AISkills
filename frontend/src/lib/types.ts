@@ -1856,6 +1856,27 @@ export interface TaskCheckInstall {
   needs_network: boolean;
 }
 
+/**
+ * Which test files a check ran, or would run, when only the tests named for the changed files were asked for (slice CB, docs/check-this-repo.md). The match is by file NAME only: nothing here says these
+ * tests cover the change. `named` holds the first names only; `ran` is how many there are in all, `of` how many test files the folder has, `new` the test files the change makes (run after it only).
+ */
+export interface TaskCheckSelection {
+  named: string[];
+  ran: number;
+  of: number;
+  new: number;
+  /** Changed files that are outside the folder the tests start in: no test is chosen for them. */
+  outside: number;
+  /** Test files named for the changed files that were left out because there were too many. */
+  cut: number;
+  /** Test files named for the changed files whose names hold unusual characters: never passed on to the test runner. */
+  unplain: number;
+  /** Vitest only, and only when it happens: test files NOT named for the changed files that vitest runs as well, because it reads a name as part of a longer path. `ran` counts them, `named` does not. */
+  pulled?: number;
+  /** Changed code files that have no test named for them (the first names only). */
+  unnamed: string[];
+}
+
 /** One place the tests can start (the project itself or a folder of it) and one command that can run them there. */
 export interface TaskCheckOffer {
   id: TaskTestCommand;
@@ -1863,6 +1884,8 @@ export interface TaskCheckOffer {
   folder: string;
   label: string;
   install: TaskCheckInstall;
+  /** Which test files "only the tests named for the changed files" would run for this offer; null when the command takes no file names (so only "all the tests" can be asked for). Absent from an older server. */
+  selection?: TaskCheckSelection | null;
 }
 
 /** An offer the project does NOT get, with the reason (for example pytest, which is offered only where the project lists it among its packages). */
@@ -1895,6 +1918,8 @@ export interface TaskCheckStartBody {
   folder: string;
   install: boolean;
   confirm_packages_sent: boolean;
+  /** Present only as "changed": run only the test files named for the changed files. Left out, every test in the folder runs (what a request always meant before slice CB). */
+  scope?: "changed";
 }
 
 export interface TaskCheckItem {
@@ -1925,6 +1950,9 @@ export interface TaskCheckResult {
     folder?: string;
     /** What was installed for the tests, when an install was asked for and ran (absent otherwise). */
     packages?: { kind: "python" | "node"; packages: number; floating: boolean; install_scripts: number; files: string[]; from_cache: boolean; not_read?: string[]; workspaces?: number };
+    /** "changed" when only the tests named for the changed files were asked for, and then which files (slice CB). Both are absent when every test was asked for, and in a report made before slice CB. */
+    scope?: "changed";
+    selection?: TaskCheckSelection;
   };
   copy: { files: number; bytes: number; skipped: Record<string, number> };
   did_not_run: string[];
@@ -1938,8 +1966,8 @@ export interface TaskCheck {
   /** Written by code from the outcome, then everything that did not run. It never says the change works, is safe or is right. Empty until the check is done. */
   headline: string;
   tests_choice: TaskCheckTests;
-  /** What the check was asked for beyond the command: the folder the tests start in and whether the project's packages are installed first. Kept on a check that failed too. */
-  request: { folder: string; install: boolean };
+  /** What the check was asked for beyond the command: the folder the tests start in, whether the project's packages are installed first, and (only when chosen) that only the tests named for the changed files run. Kept on a check that failed too. */
+  request: { folder: string; install: boolean; scope?: "changed" };
   created_at: string;
   updated_at: string;
   error: string;

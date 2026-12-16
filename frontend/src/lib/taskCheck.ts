@@ -1,6 +1,7 @@
 import { formatWhen, plural } from "./format";
 import type {
-  TaskCheck, TaskCheckInstall, TaskCheckItemStatus, TaskCheckNotOffered, TaskCheckOffer, TaskCheckOutcome, TaskCheckPreview, TaskCheckStartBody, TaskCheckStatus, TaskCheckSuiteRun, TaskRun,
+  TaskCheck, TaskCheckInstall, TaskCheckItemStatus, TaskCheckNotOffered, TaskCheckOffer, TaskCheckOutcome, TaskCheckPreview, TaskCheckResult, TaskCheckSelection, TaskCheckStartBody, TaskCheckStatus,
+  TaskCheckSuiteRun, TaskRun,
 } from "./types";
 
 // The page's own rules for a check of a run's proposed change (slice AU, docs/check-the-change.md) and for installing the project's packages first (slice AV, docs/install-packages.md). The SERVER
@@ -111,10 +112,76 @@ export const defaultChoice = (preview: Pick<TaskCheckPreview, "tests">): string 
 /** The offer a choice names, or null for "do not run tests" and for a choice the project did not offer. */
 export const offerOf = (preview: Pick<TaskCheckPreview, "tests">, choice: string): TaskCheckOffer | null => preview.tests.find((o) => offerKey(o) === choice) ?? null;
 
-/** What the check was asked for, in words: the command, where the tests start and whether the project's packages were installed first. */
-export function requestLine(tests: string, request: { folder: string; install: boolean }): string {
+/** What the check was asked for, in words: the command, where the tests start, whether the project's packages were installed first and, when chosen, that only some of the tests were asked for. */
+export function requestLine(tests: string, request: { folder: string; install: boolean; scope?: "changed" }): string {
   if (tests === NONE) return testsLabel(NONE);
-  return `${shortName(tests)} in ${request.folder === "" ? "the project root" : request.folder}${request.install ? ", with the project's packages installed" : ""}`;
+  const where = request.folder === "" ? "the project root" : request.folder;
+  const only = request.scope === "changed" ? ", only the tests named for the changed files" : "";
+  return `${shortName(tests)} in ${where}${request.install ? ", with the project's packages installed" : ""}${only}`;
+}
+
+// ---- which tests: all of them, or only the ones named for the changed files (slice CB, docs/check-this-repo.md) ---------------------------------------
+
+export type TaskCheckScope = "all" | "changed";
+
+/** The two choices in words. "Named for" is the honest part: the server picks test files by their NAMES, so these words never say the tests cover the change. */
+export const SCOPE_LABEL: Record<TaskCheckScope, string> = {
+  all: "All the tests in this folder",
+  changed: "Only the tests named for the changed files",
+};
+
+const BY_NAME = "The match is by file name only, so nothing here says the tests chosen cover the change.";
+
+/**
+ * Which test files "only the tests named for the changed files" would run (or ran), in words. The sentences are about names and counts and nothing else: the page never says these tests cover the
+ * change, and says so each time. A project the server could not name any test file for gets the plain statement that no test would run.
+ */
+export function selectionSentence(selection: TaskCheckSelection): string {
+  const parts: string[] = [];
+  const pulled = selection.pulled ?? 0; // `ran` counts them; the names do not
+  const asked = selection.ran - pulled;
+  if (asked > 0) {
+    const more = asked > selection.named.length ? ` and ${asked - selection.named.length} more` : "";
+    parts.push(`${asked} of the ${selection.of} test files ${asked === 1 ? "is" : "are"} named for the changed files: ${selection.named.join(", ")}${more}.`);
+  } else if (selection.new > 0) {
+    parts.push("The only test files named for the changed files are new ones the change makes, so no test would run before the change and nothing can be compared.");
+  } else {
+    parts.push("No test file is named for the changed files, so no test would run.");
+  }
+  if (pulled > 0) parts.push(`${plural(pulled, "more test file")} would run too, because vitest reads a name as part of a longer path.`);
+  if (selection.new > 0 && asked > 0) parts.push(`${plural(selection.new, "test file")} the change makes will run after it only.`);
+  if (selection.unnamed.length > 0) parts.push(`No test is named for: ${selection.unnamed.join(", ")}.`);
+  if (selection.outside > 0) {
+    const one = selection.outside === 1;
+    parts.push(`${plural(selection.outside, "changed file")} ${one ? "is" : "are"} outside this folder, so no test is chosen for ${one ? "it" : "them"}.`);
+  }
+  if (selection.cut > 0) parts.push(`${plural(selection.cut, "more test file")} named for the changed files ${selection.cut === 1 ? "is" : "are"} left out because there are too many to run in one check.`);
+  if (selection.unplain > 0) {
+    const one = selection.unplain === 1;
+    parts.push(`${plural(selection.unplain, "test file")} named for the changed files ${one ? "has a name" : "have names"} the check does not pass on to the test runner (an unusual character), so ${one ? "it is" : "they are"} not run.`);
+  }
+  parts.push(BY_NAME);
+  return parts.join(" ");
+}
+
+/**
+ * Which test files a finished check ran, as one line, or "" for a check that ran every test (or one saved before slice CB) and for a selection that named no test file. "Run" is said only when the
+ * tests were run before AND after the change: the server stores which files were asked for before it installs anything, so a check that stopped at the install, or had no box, has a selection and
+ * no run (the independent review of slice CB). Then the line says "asked for" and that the tests were not run both times.
+ */
+export function ranFilesLine(tests: Partial<Pick<TaskCheckResult["tests"], "selection" | "before" | "after">>): string {
+  const s = tests.selection;
+  if (!s || s.named.length === 0) return "";
+  const done = Boolean(tests.before && tests.after);
+  const pulled = s.pulled ?? 0;
+  const asked = s.ran - pulled;
+  const more = asked > s.named.length ? ` and ${asked - s.named.length} more` : "";
+  const after = s.new > 0 ? `; ${plural(s.new, "test file")} the change makes ${done ? "ran" : "would run"} after it only` : "";
+  const too = pulled > 0 ? `; ${plural(pulled, "more test file")} ${done ? "ran" : "would run"} too, because vitest reads a name as part of a longer path` : "";
+  const head = done
+    ? `Test files run, the ones named for the changed files (${s.ran} of ${s.of})`
+    : `Test files asked for, the ones named for the changed files (${s.ran} of ${s.of}), but the tests were not run both before and after the change`;
+  return `${head}: ${s.named.join(", ")}${more}${after}${too}`;
 }
 
 // ---- when a check may be started, and what it sends --------------------------------------------------------------------------------------------
@@ -127,11 +194,12 @@ const no = (why: string) => ({ ok: false, why });
  * so before anyone clicks. The consent rule: an install that would use the network (`needs_network`) waits for the tick that confirms the names and versions are sent; a saved copy sends nothing and
  * needs none; a list the readers refused is never installed; pytest, jest and vitest have to be among the project's packages, so each needs the install.
  */
-export function canStart(preview: Pick<TaskCheckPreview, "tests" | "copy">, choice: string, install: boolean, confirmed: boolean): { ok: boolean; why: string } {
+export function canStart(preview: Pick<TaskCheckPreview, "tests" | "copy">, choice: string, install: boolean, confirmed: boolean, scope: TaskCheckScope = "all"): { ok: boolean; why: string } {
   if (preview.copy.refused) return no(preview.copy.refused);
   if (choice === NONE) return OK;
   const offer = offerOf(preview, choice);
   if (!offer) return no("That is not a test command this project offers. Choose one from the list.");
+  if (scope === "changed" && !offer.selection) return no(`${shortName(offer.id)} is not given file names by this check, so the check cannot run only some of its tests. Choose "${SCOPE_LABEL.all}".`);
   const needed = PACKAGE_NEEDED[offer.id];
   if (!install) return needed ? no(`${needed} has to be one of the project's packages, so tick \"Install the project's packages first\" to run it.`) : OK;
   if (offer.install.refused.length > 0) return no("The project's packages cannot be installed (see why above). Clear \"Install the project's packages first\" to run the tests without them.");
@@ -145,10 +213,13 @@ export function canStart(preview: Pick<TaskCheckPreview, "tests" | "copy">, choi
  * Exactly what starting sends. The confirmation travels only with an install that would use the network, so a tick left behind (for another offer, or after the install was cleared) is never
  * consent, and a saved copy is run with the network off on the server. "Do not run tests" sends no folder and no install.
  */
-export function startBody(preview: Pick<TaskCheckPreview, "tests">, choice: string, install: boolean, confirmed: boolean): TaskCheckStartBody {
+export function startBody(preview: Pick<TaskCheckPreview, "tests">, choice: string, install: boolean, confirmed: boolean, scope: TaskCheckScope = "all"): TaskCheckStartBody {
   const offer = choice === NONE ? null : offerOf(preview, choice);
   if (!offer) return { tests: "none", folder: "", install: false, confirm_packages_sent: false };
-  return { tests: offer.id, folder: offer.folder, install, confirm_packages_sent: install && offer.install.needs_network && confirmed };
+  const body: TaskCheckStartBody = { tests: offer.id, folder: offer.folder, install, confirm_packages_sent: install && offer.install.needs_network && confirmed };
+  // The scope is sent only when it is "changed" AND this offer can be given file names: a choice left behind for another offer is never sent, and "all" is what a request without it already means.
+  if (scope === "changed" && offer.selection) body.scope = "changed";
+  return body;
 }
 
 /** The day a saved copy was made, as the server wrote it (so it reads the same in every time zone). Anything that is not a date is shown as it came, as text. */

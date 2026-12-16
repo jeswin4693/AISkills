@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { api } from "@/lib/api";
+import { plural } from "@/lib/format";
 import {
-  LIMITS_SENTENCE, NONE, OUTCOME_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence, notOfferedLine,
-  STOPPED_SENTENCE, offerKey, offerOf, outcomeTone, outputCutNote, requestLine, startBody, statusTone, suiteLine, testsLabel, workingSentence,
+  LIMITS_SENTENCE, NONE, OUTCOME_LABEL, SCOPE_LABEL, allRanSentence, canCheck, canStart, checkLine, checkStatusLabel, checksLabel, copySentence, defaultChoice, installSentence, limitsSentence,
+  notOfferedLine, STOPPED_SENTENCE, offerKey, offerOf, outcomeTone, outputCutNote, ranFilesLine, requestLine, selectionSentence, startBody, statusTone, suiteLine, testsLabel, workingSentence,
 } from "@/lib/taskCheck";
+import type { TaskCheckScope } from "@/lib/taskCheck";
 import type { TaskCheck, TaskCheckOffer, TaskCheckPreview, TaskRun } from "@/lib/types";
 import { useTaskCheck } from "@/lib/useTaskCheck";
 import { Alert, Badge, Button, Spinner } from "../ui";
@@ -36,6 +38,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
   const [picked, setPicked] = useState<string | null>(null); // an offer's key (folder and command), or NONE
   const [install, setInstall] = useState(false); // cleared by default: nothing is installed, and nothing is sent, until the person asks
   const [confirmed, setConfirmed] = useState(false); // the tick that package names and versions may be sent to the registry; cleared whenever what it was for changes
+  const [scope, setScope] = useState<TaskCheckScope>("all"); // which tests: all of them, or only those named for the changed files (slice CB); belongs to the offer that was picked, so choosing another clears it
   const [earlier, setEarlier] = useState<TaskCheck[] | null>(null);
   const [checkId, setCheckId] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -65,6 +68,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
     setPicked(null);
     setInstall(false);
     setConfirmed(false);
+    setScope("all");
     if (!allowed) return;
     let alive = true;
     api
@@ -108,9 +112,12 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
     setStopError(null);
   }, [checkId]);
 
+  const scopeSentenceId = useId(); // the sentence that says which test files "only the tests named for the changed files" means, so the group can be read with it
   const choice = picked ?? (preview ? defaultChoice(preview) : NONE);
   const offer: TaskCheckOffer | null = preview ? offerOf(preview, choice) : null;
-  const gate = preview ? canStart(preview, choice, install, confirmed) : null;
+  // A choice of "only the tests named for the changed files" counts only for an offer that can be given file names: what a refreshed preview no longer offers is not sent and does not block.
+  const effectiveScope: TaskCheckScope = offer?.selection ? scope : "all";
+  const gate = preview ? canStart(preview, choice, install, confirmed, effectiveScope) : null;
   const sending = Boolean(offer && install && offer.install.needs_network); // an install that would send package names and versions to the registry
   const going = check?.status === "working" || (earlier ?? []).some((c) => c.status === "working");
   const why = starting
@@ -129,6 +136,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
     setPicked(key);
     setInstall(false); // what was ticked belonged to the offer before: another list of packages is another decision
     setConfirmed(false);
+    setScope("all"); // and so is which of its tests: a choice made for one command is never sent for another
   }
 
   async function start() {
@@ -136,7 +144,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
     setStarting(true);
     setStartError(null);
     try {
-      const made = await api.startTaskCheck(run.id, startBody(preview, choice, install, confirmed));
+      const made = await api.startTaskCheck(run.id, startBody(preview, choice, install, confirmed, effectiveScope));
       setCheckId(made.id);
       adopt(made);
       void refresh();
@@ -178,6 +186,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
   if (!allowed && (earlier ?? []).length === 0) return null; // nothing to check yet, and nothing earlier to show
 
   const result = check?.result ?? null;
+  const ranFiles = result ? ranFilesLine(result.tests) : "";
 
   return (
     <section id="check" aria-label="Check the change" className="space-y-4 border-t border-border pt-5">
@@ -263,6 +272,27 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
                   </details>
                 )}
               </fieldset>
+
+              {offer?.selection && (
+                <fieldset className="space-y-2 rounded-md border border-border p-3" aria-describedby={scope === "changed" ? scopeSentenceId : undefined}>
+                  <legend className="px-1 font-medium">Which of these tests</legend>
+                  <label className="flex items-start gap-2">
+                    <input type="radio" name="check-scope" className="mt-1 size-4" checked={scope === "all"} onChange={() => setScope("all")} />
+                    <span>{SCOPE_LABEL.all}</span>
+                  </label>
+                  <label className="flex items-start gap-2">
+                    <input type="radio" name="check-scope" className="mt-1 size-4" checked={scope === "changed"} onChange={() => setScope("changed")} />
+                    <span>
+                      {SCOPE_LABEL.changed} ({offer.selection.ran} of {plural(offer.selection.of, "test file")})
+                    </span>
+                  </label>
+                  {scope === "changed" && (
+                    <p id={scopeSentenceId} className="text-xs text-muted break-words">
+                      {selectionSentence(offer.selection)}
+                    </p>
+                  )}
+                </fieldset>
+              )}
 
               {offer && (
                 <fieldset className="space-y-2 rounded-md border border-border p-3">
@@ -409,6 +439,7 @@ export function PlanCheck({ run, onChanged }: { run: TaskRun; onChanged?: () => 
                     <li>Before the change: {suiteLine(result.tests.before)}</li>
                     <li>After the change: {suiteLine(result.tests.after)}</li>
                   </ul>
+                  {ranFiles && <p className="text-xs break-all text-muted">{ranFiles}</p>}
                   {result.tests.newly_failing.length > 0 && (
                     <div>
                       <p className="font-medium">Failing after the change, not before it</p>

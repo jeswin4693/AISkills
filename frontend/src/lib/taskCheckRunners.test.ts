@@ -39,7 +39,7 @@ describe("jest and vitest in words", () => {
   });
 
   it("says why a runner is not offered, as one line of the server's own words", () => {
-    const reason = "vitest 5.1.2 is newer than 4.x: from version 5 it writes its report into the project's own folder, which is read-only in the test box, so it cannot run here.";
+    const reason = "vitest 6.0.0 is newer than 5.x, the newest version this check was tried with, so it is not run here.";
     expect(notOfferedLine({ id: "node-vitest", folder: "web", label: "x", reason })).toBe(`web: vitest: ${reason}`);
     expect(notOfferedLine({ id: "node-jest", folder: "", label: "x", reason: "jest is not among the project's packages." })).toBe("(project root): jest: jest is not among the project's packages.");
   });

@@ -1991,6 +1991,40 @@ try {
     await page.setViewportSize({ width: 1280, height: 900 });
     assert.equal(await page.evaluate(() => window.__pwned), undefined);
   });
+  // Slice CB (docs/check-this-repo.md): "Only the tests named for the changed files". The run changes api/routes.py, which is OUTSIDE the backend folder, so for backend's pytest no test file is named. The
+  // selection is the real server code (file names only), the page says in words what would run, the choice goes back to the server and is kept on the check, and a check that names no test file runs no
+  // test and installs nothing (an install sends package names to a registry, so a run that runs nothing must not make one).
+  await step("only the tests named for the changed files: the page says which would run, the choice is sent and kept, and a check that names no test file runs nothing and installs nothing", async () => {
+    const installsBefore = installsStarted();
+    await checkBox().getByRole("radio", { name: /^backend: Python pytest/ }).check();
+    const which = checkBox().getByRole("group", { name: "Which of these tests" });
+    await which.waitFor();
+    assert.ok(await which.getByRole("radio", { name: /^All the tests in this folder/ }).isChecked(), "every test is what is chosen first");
+    assert.equal(await checkBox().getByRole("radio", { name: /^Python unittest/ }).count(), 1, "the project's own unittest offer is still there");
+    await which.getByRole("radio", { name: /^Only the tests named for the changed files \(0 of 1 test file\)/ }).check();
+    await which.getByText(/^No test file is named for the changed files, so no test would run\./).waitFor();
+    await which.getByText(/1 changed file is outside this folder, so no test is chosen for it\./).waitFor();
+    await which.getByText(/The match is by file name only, so nothing here says the tests chosen cover the change\./).waitFor();
+    await checkBox().getByRole("radio", { name: /^worker: Python unittest/ }).check(); // another command: the choice is forgotten, and a command that takes no file names has none to make
+    assert.equal(await checkBox().getByRole("group", { name: "Which of these tests" }).count(), 0, "unittest takes no file names, so the choice is not offered for it");
+    await checkBox().getByRole("radio", { name: /^backend: Python pytest/ }).check();
+    assert.ok(await checkBox().getByRole("radio", { name: /^All the tests in this folder/ }).isChecked(), "and it starts again at every test, not at what was chosen for another command");
+    await checkBox().getByRole("radio", { name: /^Only the tests named for the changed files/ }).check();
+    await installTick().check(); // pytest has to be among the packages; a saved copy of them exists, so nothing is sent and nothing is confirmed
+    assert.equal(await confirmTick().count(), 0);
+    const asked = startedCheck();
+    await checkButton().click();
+    assert.deepEqual((await asked).postDataJSON(), { tests: "python-pytest", folder: "backend", install: true, confirm_packages_sent: false, scope: "changed" }, "exactly what was chosen is what is sent");
+    const shown = page.getByLabel("The check");
+    await shown.getByText(/No test file is named for the changed files, so no test was run and no package was installed\./).first().waitFor({ timeout: 30000 });
+    await shown.getByText("Python pytest in backend, with the project's packages installed, only the tests named for the changed files", { exact: true }).waitFor();
+    assert.equal(installsStarted(), installsBefore, "a check that runs no test starts no install container");
+    const kept = await (await fetch(`${API}/api/task-runs/${checkedRunId}/checks`)).json();
+    assert.ok(kept.some((c) => c.request.scope === "changed" && c.request.folder === "backend"), "the choice is kept on the check");
+    assert.ok(kept.some((c) => c.request.scope === undefined), "and a check that asked for every test has no scope in its record");
+    await shot(page, "35l2-plan-check-only-named-tests");
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+  });
   // Slice BD (finishes the half-fixed output note of slice BB task 5): the sandbox itself keeps only the START of what a command printed. The scripted sandbox says it cut the failing run (the server
   // code that turns that into the item's `output_cut` and the page's sentence are the real ones), and the page must say the END of the output is missing, not that "the last 4,000 characters" are shown.
   await step("a run the sandbox cut says so next to the tool's output: the end is missing, the project's markup is still only characters, and a run it did not cut says nothing of it", async () => {
@@ -1999,7 +2033,7 @@ try {
       fs.writeFileSync(regressFlag, "on");
       fs.writeFileSync(cutFlag, "on");
       await checkButton().click();
-      await checkBox().getByText(/The output was longer than the 200,000 bytes kept, so its end, where failures are listed, was cut\./).waitFor({ timeout: 30000 });
+      await checkBox().getByText(/The output was longer than the 900,000 bytes kept, so its end, where failures are listed, was cut\./).waitFor({ timeout: 30000 });
       await checkBox().getByText("What the tool printed").click();
       const sandboxWords = "The sandbox keeps only the first part of what a tool prints, and this tool printed more, so the last part of its output is missing here.";
       await checkBox().getByText(sandboxWords, { exact: true }).waitFor();
@@ -2011,7 +2045,7 @@ try {
       fs.rmSync(cutFlag); // the same failure again, this time from a run the sandbox did not cut
       await checkButton().click();
       await checkBox().getByText(/^1 test fail after the change that did not fail before it: /).waitFor({ timeout: 30000 }); // its failure is named now: the output was whole, so the names could be trusted
-      assert.equal(await checkBox().getByText(/The output was longer than the 200,000 bytes kept/).count(), 0, "and the check of a run that was not cut does not say it was");
+      assert.equal(await checkBox().getByText(/The output was longer than the 900,000 bytes kept/).count(), 0, "and the check of a run that was not cut does not say it was");
       assert.equal(await checkBox().getByText(sandboxWords, { exact: true }).count(), 0, "a run the sandbox did not cut says nothing of a cut");
       fs.rmSync(regressFlag);
       assert.equal(await page.evaluate(() => window.__pwned), undefined, "a script in a project's own output must never run");

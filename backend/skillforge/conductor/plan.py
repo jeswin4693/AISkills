@@ -87,12 +87,13 @@ def make_plan(
         root = Path(repo).resolve()
         g = build_graph(root, use_cache=True, with_history=False)  # NotADirectoryError says what is wrong
     mentions = find_mentions(g, heard) if g else []
+    test_files = settle.files_holding_tests(g) if g is not None else []  # what the model is told, and what a question about where a test goes is judged by
 
     raw = None
     if provider is not None:
         facts = None
         if g is not None:
-            facts = intake.facts_for_model(mentions, dict(Counter(f.lang for f in g.files.values())), len(g.files), settle.files_holding_tests(g))
+            facts = intake.facts_for_model(mentions, dict(Counter(f.lang for f in g.files.values())), len(g.files), test_files)
         raw, used = intake.read_task(provider, words, facts, pairs)
         calls += used
         reading, vnotes, targets = intake.verify_reading(raw, words, answers)
@@ -109,8 +110,9 @@ def make_plan(
     resolved = [m for m in mentions if not m.ambiguous and m.target]
     measured = bool(reach)
     code_gaps = intake.code_gaps(mentions, reading.task_type, g is not None, measured)
-    gaps = sorted([*code_gaps, *reading.gaps], key=lambda x: not x.blocking)
-    reading = reading.model_copy(update={"gaps": gaps})
+    kept, settled = settle.settle_gaps(reading.gaps, mentions, reach, test_files)  # a question the graph answers is shown with its fact, not asked (slice CE)
+    gaps = sorted([*code_gaps, *kept], key=lambda x: not x.blocking)
+    reading = reading.model_copy(update={"gaps": gaps, "settled": settled})
 
     decision = sizing.decide_tier(
         reading.task_type, reach, [m.file for m in resolved], reading.declared_risks, sensitive=sensitive, override=tier, allow_lower=allow_lower,
@@ -202,6 +204,9 @@ def render_markdown(p: TaskPlan, *, cover: bool = True) -> str:
         out += named_lines
         out += ["## 2. What it does NOT say", ""]
         out += [f"**Questions** ({len(blocking)} blocking, {len(r.gaps) - len(blocking)} other). Answer these before work starts:", "", *question_lines]
+        if r.settled:
+            out += ["", "**Answered by the code, not asked** (nothing to approve; if you meant something else, say so in the request and plan again):",
+                    *[f"- {s.question} — {s.answer}" for s in r.settled]]
         out += ["", "**Assumptions** (not facts: none is used until you approve it):", *_bullets(r.assumptions, lambda a: f"- {a.text} _{a.why}_"), ""]
     else:
         out += ["## 1. What your request contains, and what it does not say", "",

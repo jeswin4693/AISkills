@@ -39,7 +39,8 @@ wrote, or with a changed word, is still refused. (A real build was stopped after
 sentences from different paragraphs and the old rule wanted one unbroken piece: found by using the builder in a browser, fixed test-first, `tests/test_skill_requirements.py`.)
 An item with no verifiable quote counts as not answered, and you are
 asked about it. "None" counts as an answer for inputs and constraints, but only if you said so. A request that
-is a prompt, tool or agent rather than a skill is refused with an explanation.
+is a prompt, tool or agent rather than a skill is refused with an explanation, but only when two readings of your words agree: a clear skill is not refused for one weak
+reading ([kind-guess.md](kind-guess.md)).
 
 **An answered item is kept between rounds (slice AK).** Each round the model reads all of your words again, and a model that answers a little differently the second time can leave out an item it backed in the
 round before (a real build lost "constraints" this way and asked for it again). Code now keeps such an item, but only when its quote is **still** your own words: the old quote is checked again against the words as they are now,

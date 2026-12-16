@@ -152,7 +152,9 @@ Off unless `SKILLFORGE_LLM_CACHE=1`. Keyed by a hash of provider, model, schema,
 that already passed schema validation; never used for `act` (a test must be able to ask twice); entries expire after 7
 days, at most 500 are kept. Files are written under the per-user data folder (`llm-cache/`, next to the graph cache,
 outside OneDrive), not the database, because the command line never opens the database. **A cache hit returns the same
-answer, so a "retry" with the same prompt does not get a fresh sample**; that is why it is off by default.
+answer, so a "retry" with the same prompt does not get a fresh sample**; that is why it is off by default. A call that
+truly needs a new sample passes `fresh=True` (`AIService.generate`, `generate_with_retry`): it never reads the cache, and
+its new answer replaces the stored one. Only the second reading of a refused kind uses it ([kind-guess.md](kind-guess.md)).
 
 ## Decisions
 

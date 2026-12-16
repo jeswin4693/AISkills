@@ -29,11 +29,11 @@ untried on a real host and stay as they are. Usage rows are the daily allowance'
 ## Commands (run from `backend/`)
 
 ```powershell
-python -m pytest -n 6                                 # all tests, offline, on 6 workers at once (pytest-xdist): the check before a commit, about 6½ minutes (a few need a Linux Docker and skip without one)
+python -m pytest -n 6                                 # all tests, offline, on 6 workers at once (pytest-xdist): the check before a commit, about 11 minutes (10:58 measured on 2026-12-16; a few need a Linux Docker and skip without one)
 python -m pytest -q                                   # the same tests one after another, the reference run, about 17 minutes
 python -m pytest -n 6 -m "not real_git"               # the quick loop: leaves out the tests that start a real git, about 7 minutes (7:14 measured on 2026-12-16; the older "12 minutes one after another" was not measured again)
 python -m pytest -m real_git                          # only the tests that start a real git: 232 run on Windows (about 5 minutes one after another), 10 more run only on Linux
-powershell -File ..\scripts\linux-tests.ps1           # the whole suite on LINUX git in a throwaway container (Docker in WSL), about 3½ minutes; tests the LAST COMMIT (docs/linux-tests.md)
+powershell -File ..\scripts\linux-tests.ps1           # the whole suite on LINUX git in a throwaway container (Docker in WSL), about 6 minutes (5:53 measured on 2026-12-16); tests the LAST COMMIT (docs/linux-tests.md)
 python ..\scripts\gates.py [--quick|--live|--only a,b|--fail-fast]   # EVERY gate in one run (types, web tests, backend, browser on side ports, Linux git): one table, exit 0 only if all ran and passed (docs/run-every-gate.md)
 python -m skillforge graph <stats|callers|impact|duplicates|...> <repo>
 python -m skillforge suggest <repo> [--facts-only]    # AI parts need a provider key in .env

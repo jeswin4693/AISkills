@@ -8,7 +8,7 @@ in a throwaway container, with one command. Design and what it found: [the desig
 You need Docker inside WSL ([sandbox-wsl.md](sandbox-wsl.md)). From the repository folder, in PowerShell:
 
 ```powershell
-powershell -File scripts\linux-tests.ps1                                   # the whole suite, 6 workers: about 3½ minutes
+powershell -File scripts\linux-tests.ps1                                   # the whole suite, 6 workers: about 6 minutes (5:53 measured on 2026-12-16)
 powershell -File scripts\linux-tests.ps1 -PytestArgs "-n 6 -m real_git"    # only the tests that start a real git: about a minute
 powershell -File scripts\linux-tests.ps1 -PytestArgs "tests/test_commit_make.py -k trailing"
 ```

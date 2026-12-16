@@ -811,7 +811,7 @@ uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requ
 # 2. Run the tests (offline)
 cd backend
 C:\dev\venvs\aiskills\Scripts\python.exe -m pytest            # one after another: about 17 minutes
-C:\dev\venvs\aiskills\Scripts\python.exe -m pytest -n 6       # on 6 workers at once (pytest-xdist): about 6 minutes, the same tests
+C:\dev\venvs\aiskills\Scripts\python.exe -m pytest -n 6       # on 6 workers at once (pytest-xdist): about 11 minutes, the same tests
 cd ..
 powershell -File scripts\linux-tests.ps1                      # the same tests on Linux git, in a throwaway container (Docker in WSL): see docs/linux-tests.md
 C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py     # EVERY gate in one run (types, web tests, backend, browser, Linux git): one table, exit 0 only if all ran and passed; --quick, --live: docs/run-every-gate.md

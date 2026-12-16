@@ -214,7 +214,7 @@ def understand_round(
         again, again_notes, again_used = read()
         used += again_used
         if again.kind == "skill":
-            overruled = f"round {round_no}: the first reading took this for a {spec.kind}; a second reading took it for a skill, so it is built as one. Check the requirement below."
+            overruled = f"round {round_no}: the first reading took this for a {spec.kind}; a second reading took it for a skill, so it is built as a skill."
             spec, notes = again, [overruled, *again_notes]
         # else: two readings of another kind: refused below, naming the first reading's kind
     comp = check_completeness(spec, skill_only=skill_only)

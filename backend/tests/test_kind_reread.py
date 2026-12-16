@@ -81,7 +81,8 @@ def test_a_first_reading_of_another_kind_overruled_by_a_second_reading_of_skill_
     assert r.state == "complete" and r.spec.kind == "skill"
     assert r.calls == 2 and len(mock.calls) == 2
     overruled = [n for n in r.notes if "the first reading took this for a prompt" in n]
-    assert len(overruled) == 1 and overruled[0].startswith("round 1: ") and "a second reading took it for a skill" in overruled[0]
+    # the whole sentence: it must stand alone (the notes are shown after the build on the command line and in a fold on the web page, never "below" the requirement)
+    assert overruled == ["round 1: the first reading took this for a prompt; a second reading took it for a skill, so it is built as a skill."]
 
 
 def test_two_readings_that_both_say_another_kind_refuse():

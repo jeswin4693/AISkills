@@ -16,7 +16,7 @@ from ..ai.answered import answering_label
 from ..graph import query
 from ..graph.build import build_graph
 from ..providers.base import LLMProvider
-from . import intake, process, rules, sizing, tokens
+from . import intake, process, rules, settle, sizing, tokens
 from .mentions import find_mentions
 from .models import EarlierAnswer, Mention, Reach, Reading, TaskPlan
 
@@ -92,7 +92,7 @@ def make_plan(
     if provider is not None:
         facts = None
         if g is not None:
-            facts = intake.facts_for_model(mentions, dict(Counter(f.lang for f in g.files.values())), len(g.files))
+            facts = intake.facts_for_model(mentions, dict(Counter(f.lang for f in g.files.values())), len(g.files), settle.files_holding_tests(g))
         raw, used = intake.read_task(provider, words, facts, pairs)
         calls += used
         reading, vnotes, targets = intake.verify_reading(raw, words, answers)

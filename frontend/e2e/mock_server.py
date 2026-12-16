@@ -200,8 +200,8 @@ def task_reading() -> TaskReading:
         out_of_scope=[Quoted(text="leave the pricing folder alone", quote="Do not change anything in pricing.")], declared_risks=[],
         named_targets=["route", "api/routes.py"],
         gaps=[
-            GapAsked(question="What should route return when the tax is zero?", why="Without it the zero case cannot be tested.", blocking=True),
-            GapAsked(question="Should the tax be shown on its own line?", why="It changes the output format.", blocking=False),
+            GapAsked(question="What should route return when the tax is zero?", why="Without it the zero case cannot be tested.", blocking=True, kind="other", about=""),
+            GapAsked(question="Should the tax be shown on its own line?", why="It changes the output format.", blocking=False, kind="other", about=""),
         ],
         assumptions=[AssumptionMade(text="Prices are whole cents.", why="The request does not say.")], files_to_create=[],
     )

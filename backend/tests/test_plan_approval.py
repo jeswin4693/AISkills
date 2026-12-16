@@ -19,9 +19,9 @@ from skillforge.providers import MockProvider
 TASK = "Add a --json option to the library list command. Do not change any other command."
 
 GAPS = [
-    GapAsked(question="What should the JSON look like?", why="It cannot be tested without it.", blocking=True),
-    GapAsked(question="Which file holds the command?", why="The size cannot be measured.", blocking=True),
-    GapAsked(question="Should the old output stay the default?", why="Scripts may read it.", blocking=False),
+    GapAsked(question="What should the JSON look like?", why="It cannot be tested without it.", blocking=True, kind="other", about=""),
+    GapAsked(question="Which file holds the command?", why="The size cannot be measured.", blocking=True, kind="other", about=""),
+    GapAsked(question="Should the old output stay the default?", why="Scripts may read it.", blocking=False, kind="other", about=""),
 ]
 ASSUMPTIONS = [
     AssumptionMade(text="The option is off by default.", why="Nothing said otherwise."),

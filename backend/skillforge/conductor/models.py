@@ -27,6 +27,11 @@ class GapAsked(BaseModel):
     question: str = Field(description="A question the person has to answer for the work to be done well.")
     why: str = Field(description="One sentence: what goes wrong if it stays unanswered.")
     blocking: bool = Field(description="True only if the work cannot start safely without the answer.")
+    kind: Literal["where_is_code", "where_does_the_test_go", "other"] = Field(
+        description="where_is_code: the question only asks which file or function holds something the person named. "
+        "where_does_the_test_go: the question only asks which file a new test belongs in. other: everything else, and any question that asks two things."
+    )
+    about: str = Field(description="For where_is_code: the file or function name exactly as the person wrote it. Otherwise an empty string.")
 
 
 class AssumptionMade(BaseModel):
@@ -75,6 +80,17 @@ class Gap(BaseModel):
     why: str
     blocking: bool
     source: Literal["model", "code"]  # "code": found by the graph, not by the model
+    # The model's label of the question (slice CE). Stored with a default so a plan made before this slice still loads.
+    kind: str = "other"
+    about: str = ""
+
+
+class Settled(BaseModel):
+    """A question the model asked that the code answered from the graph (slice CE): shown, never asked. `answer` is a sentence code built from graph data."""
+
+    question: str  # the whole question as the model asked it
+    kind: str
+    answer: str
 
 
 class Assumption(BaseModel):
@@ -91,6 +107,7 @@ class Reading(BaseModel):
     declared_risks: list[StatedItem]
     gaps: list[Gap]
     assumptions: list[Assumption]
+    settled: list[Settled] = Field(default_factory=list)  # slice CE; a plan stored before it has none
 
 
 class Mention(BaseModel):

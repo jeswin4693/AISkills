@@ -119,15 +119,15 @@ def two_plans():
     """An earlier plan (two questions, two assumptions) and a new one that asks one of the questions again, worded a little differently, and one new one."""
     earlier = make_plan(REQUEST, provider=MockProvider([reading(
         gaps=[
-            GapAsked(question="What should the JSON look like?", why="w", blocking=True),
-            GapAsked(question="Should the old output stay the default?", why="w", blocking=False),
+            GapAsked(question="What should the JSON look like?", why="w", blocking=True, kind="other", about=""),
+            GapAsked(question="Should the old output stay the default?", why="w", blocking=False, kind="other", about=""),
         ],
         assumptions=[AssumptionMade(text="The option is off by default.", why="w"), AssumptionMade(text="The output goes to the terminal.", why="w")],
     )]))
     new = make_plan(REQUEST, provider=MockProvider([reading(
         gaps=[
-            GapAsked(question="  should the OLD output   stay the default? ", why="w2", blocking=False),
-            GapAsked(question="Which file holds the command?", why="w", blocking=True),
+            GapAsked(question="  should the OLD output   stay the default? ", why="w2", blocking=False, kind="other", about=""),
+            GapAsked(question="Which file holds the command?", why="w", blocking=True, kind="other", about=""),
         ],
         assumptions=[AssumptionMade(text="The output goes to the terminal.", why="w2"), AssumptionMade(text="Keys are sorted.", why="w")],
     )]))
@@ -145,7 +145,7 @@ def test_a_question_asked_again_word_for_word_gets_the_earlier_answer_and_a_new_
 
 def test_a_question_that_only_looks_the_same_is_not_carried():
     earlier, _ = two_plans()
-    other = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="What should the JSON look like for a nested list?", why="w", blocking=True)])]))
+    other = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="What should the JSON look like for a nested list?", why="w", blocking=True, kind="other", about="")])]))
     kept, questions, assumptions = carry(earlier, Answers({0: "A list of names."}, {0: "approve"}), other)
     assert kept.questions == {} and kept.assumptions == {} and (questions, assumptions) == (0, 0)
 
@@ -216,17 +216,17 @@ def test_a_target_the_model_names_must_sit_inside_one_piece_of_the_persons_words
 
 
 def test_a_plan_made_from_a_plan_made_again_still_has_the_first_plans_answers():
-    a = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="Which file holds it?", why="w", blocking=True)])]))
+    a = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="Which file holds it?", why="w", blocking=True, kind="other", about="")])]))
     from_a = earlier_pairs(a, Answers({0: "src/util.py"}, {}))
-    b = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="What is the exit code?", why="w", blocking=True)])]), earlier=from_a)
+    b = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="What is the exit code?", why="w", blocking=True, kind="other", about="")])]), earlier=from_a)
     assert [e.answer for e in b.earlier] == ["src/util.py"]
     # the plan made again asks something new: its answers are the new one AND the one it was made from, in that order, though it did not ask the first question again
     assert earlier_pairs(b, Answers({0: "Zero."}, {})) == [("Which file holds it?", "src/util.py"), ("What is the exit code?", "Zero.")]
 
 
 def test_an_answer_asked_again_is_listed_once_and_the_newer_wording_wins():
-    a = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="Which file holds it?", why="w", blocking=True)])]))
+    a = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="Which file holds it?", why="w", blocking=True, kind="other", about="")])]))
     from_a = earlier_pairs(a, Answers({0: "src/util.py"}, {}))
-    b = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="  which FILE holds it? ", why="w", blocking=True)])]), earlier=from_a)
+    b = make_plan(REQUEST, provider=MockProvider([reading(gaps=[GapAsked(question="  which FILE holds it? ", why="w", blocking=True, kind="other", about="")])]), earlier=from_a)
     assert earlier_pairs(b, Answers({0: "src/util.py, the parse_config function."}, {})) == [("which FILE holds it?", "src/util.py, the parse_config function.")]
     assert earlier_pairs(b, Answers({}, {})) == [("Which file holds it?", "src/util.py")]  # no answer of its own yet: what it was made from is kept

@@ -27,7 +27,7 @@ def model_answers():
         reading(
             summary="Add a JSON option.", stated=[q("Add a --json option", "Add a --json option to parse_config")],
             out_of_scope=[q("no other commands", "Do not change any other command.")], named_targets=["parse_config"],
-            gaps=[GapAsked(question="What should the JSON look like?", why="Without it the output cannot be tested.", blocking=True)],
+            gaps=[GapAsked(question="What should the JSON look like?", why="Without it the output cannot be tested.", blocking=True, kind="other", about="")],
         ),
         RuleSelection(applicable=[RuleRef(id="R1", why="The option must not print a secret.")]),
     ]

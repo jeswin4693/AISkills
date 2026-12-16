@@ -121,7 +121,7 @@ def test_a_question_and_an_assumption_the_new_plan_asks_again_word_for_word_carr
 
 def test_nothing_is_carried_to_a_question_that_only_looks_the_same(make):
     different = reading(
-        gaps=[GapAsked(question="What should the JSON look like for a nested list?", why="w", blocking=True)], assumptions=[],
+        gaps=[GapAsked(question="What should the JSON look like for a nested list?", why="w", blocking=True, kind="other", about="")], assumptions=[],
     )
     env = make([answers_for(1)[0], different])
     _, new = made_again(env)
@@ -315,7 +315,7 @@ def ready_with(env, **body) -> dict:
 
 def different_question(text="What is the exit code?"):
     """A reading whose only question is a new one: a plan made again from a plan that asked something else."""
-    return reading(gaps=[GapAsked(question=text, why="w", blocking=True)], assumptions=[])
+    return reading(gaps=[GapAsked(question=text, why="w", blocking=True, kind="other", about="")], assumptions=[])
 
 
 def test_a_carried_answer_and_decision_are_marked_as_carried_until_the_person_changes_them(make):

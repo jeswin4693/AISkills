@@ -123,7 +123,7 @@ def test_without_a_model_nothing_is_sent_and_a_name_in_an_answer_is_still_measur
 def test_a_plan_made_again_can_be_made_again_and_keeps_every_answer_in_order(root, tmp_path, monkeypatch, capsys):
     first = first_plan(root, tmp_path, monkeypatch, capsys)
     second_q = "Should comments be kept?"
-    use_model(monkeypatch, model_for(root, gaps=[GapAsked(question=second_q, why="It changes the output.", blocking=True)]))
+    use_model(monkeypatch, model_for(root, gaps=[GapAsked(question=second_q, why="It changes the output.", blocking=True, kind="other", about="")]))
     second = tmp_path / "second.json"
     code, _out, _err = run(capsys, "--again", str(first), "--answers", str(answers_file(tmp_path, {Q: ANSWER})), "--repo", str(root), "--json", "--save", str(second))
     assert code == 0

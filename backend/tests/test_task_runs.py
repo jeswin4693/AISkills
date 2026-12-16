@@ -29,7 +29,7 @@ from skillforge.providers import ProviderError
 
 PLAN_READING = reading(
     summary="Add a JSON option.", stated=[q("Add a --json option", "Add a --json option to parse_config")], named_targets=["parse_config"],
-    gaps=[GapAsked(question="What should the JSON look like?", why="Without it the output cannot be tested.", blocking=True)],
+    gaps=[GapAsked(question="What should the JSON look like?", why="Without it the output cannot be tested.", blocking=True, kind="other", about="")],
 )
 NEW_UTIL = "def parse_config(path, as_json=False):\n    return open(path).read()\n\n\ndef helper():\n    return 1\n"
 PAIRS = [(a, b) for a in range(1, 7) for b in range(a, 7)]  # 21 different ranges of the 6 lines of src/util.py: a model that keeps reading something new

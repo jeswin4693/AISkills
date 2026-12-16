@@ -379,7 +379,7 @@ def test_only_what_the_persons_own_words_support_is_kept():
 
 
 def test_questions_are_deduplicated_capped_and_marked_as_the_models():
-    many = [GapAsked(question=f"Question {i}?", why="because", blocking=i == 0) for i in range(12)] + [GapAsked(question="question 0?", why="again", blocking=False)]
+    many = [GapAsked(question=f"Question {i}?", why="because", blocking=i == 0, kind="other", about="") for i in range(12)] + [GapAsked(question="question 0?", why="again", blocking=False, kind="other", about="")]
     got, notes, _ = intake.verify_reading(reading(gaps=many, assumptions=[AssumptionMade(text=f"a{i}", why="w") for i in range(9)]), WORDS)
     assert len(got.gaps) == intake.MAX_GAPS and got.gaps[0].blocking and all(g.source == "model" for g in got.gaps)
     assert len(got.assumptions) == intake.MAX_ASSUMPTIONS and any("only the first 8" in n for n in notes)
@@ -416,7 +416,7 @@ def model_for(repo_root, **kw):
     r = reading(
         task_type="bugfix", summary="Fix how parse_config reads a path.",
         stated=[q("fix parse_config", "Fix parse_config")], constraints=[q("do not change the API", "Do not change the public API")],
-        named_targets=["parse_config"], gaps=[GapAsked(question="Which file formats must it read?", why="The fix depends on it.", blocking=True)],
+        named_targets=["parse_config"], gaps=[GapAsked(question="Which file formats must it read?", why="The fix depends on it.", blocking=True, kind="other", about="")],
         assumptions=[AssumptionMade(text="UTF-8 files", why="Nothing says otherwise.")],
         files_to_create=[NewFile(path="docs/notes.md", purpose="what changed", size="small"), NewFile(path="../escape.md", purpose="bad", size="small")],
     )

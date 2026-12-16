@@ -177,7 +177,7 @@ def test_not_approved_means_nothing_is_built(tmp_path):
 def test_requests_that_are_not_skills_are_refused_with_an_explanation(tmp_path):
     as_agent = round_two().model_copy(update=dict(kind="agent"))
     with pytest.raises(BuildError, match="not a skill"):
-        run(tmp_path, [as_agent])
+        run(tmp_path, [as_agent, as_agent])  # a refusal needs two readings that agree (slice CF)
 
 
 def test_a_too_short_description_and_endless_questions_both_stop(tmp_path):

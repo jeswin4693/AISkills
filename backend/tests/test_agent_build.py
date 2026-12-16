@@ -53,8 +53,8 @@ def test_an_agent_request_is_complete_when_the_builder_is_not_skill_only():
 
 
 def test_the_skill_builder_still_refuses_an_agent_request():
-    r = understand_round(MockProvider([agent_extraction()]), WORDS, 1, 3)
-    assert r.state == "blocked" and "not a skill" in r.message
+    r = understand_round(MockProvider([agent_extraction(), agent_extraction()]), WORDS, 1, 3)  # a refusal needs two readings that agree (slice CF)
+    assert r.state == "blocked" and "not a skill" in r.message and r.calls == 2
 
 
 def test_the_questions_and_the_extraction_prompt_use_the_wording_that_is_passed_in():

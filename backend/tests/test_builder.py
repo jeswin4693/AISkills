@@ -238,9 +238,10 @@ def test_a_sentence_that_is_too_short_is_refused_before_anything_is_stored(make)
 
 def test_a_request_that_is_not_a_skill_is_explained_and_cannot_be_retried(make):
     agent = round_two().model_copy(update={"kind": "agent"})
-    env = make([agent])
+    env = make([agent, agent])  # a refusal needs two readings that agree (slice CF)
     s = env.start(FULL)
     assert s["status"] == "failed" and "not a skill" in s["error"] and s["retryable"] is False
+    assert len(env.mock.calls) == 2
     assert env.post(s["id"], "retry").status_code == 409
 
 

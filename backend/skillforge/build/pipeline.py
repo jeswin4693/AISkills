@@ -195,11 +195,28 @@ def understand_round(
     off the skill-only refusal. With none of them this is exactly the skill builder.
 
     `previous` is the partial requirement of the round before (None in round one): an item it had answered that this round's reading
-    did not repeat is kept when its quote is still in the person's words (`keep_verified`), and the notes say so."""
-    spec, extract_notes, used = extract_spec(provider, words, round_no, extract_system or EXTRACT_SYSTEM)
-    spec, kept_notes = keep_verified(spec, previous, words)
-    settled_notes = settle_none_answers(spec, words)  # a plain "none" to the question about an item is recorded by code, so no reading can lose it
-    notes = [f"round {round_no}: {n}" for n in [*extract_notes, *kept_notes, *settled_notes]]
+    did not repeat is kept when its quote is still in the person's words (`keep_verified`), and the notes say so.
+
+    **A refusal needs two readings that agree** (slice CF, W3). The skill builder refuses a request the model takes for a prompt, a tool or an agent, but that
+    guess is a model's opinion and a weaker model (the backup one, which answers when the first is overloaded) took a clear skill for a prompt in 5 of 18 real
+    runs. So when the first reading says "not a skill", the words are read ONCE MORE: a second reading of "skill" overrules the first (a note says so, and
+    the person still approves the requirement), and only two readings of another kind refuse. Only a refusal costs the second call. The second reading
+    replaces the first as a whole (nothing is merged) and is verified like every reading."""
+
+    def read() -> tuple[RequirementSpec, list[str], int]:
+        spec, extract_notes, used = extract_spec(provider, words, round_no, extract_system or EXTRACT_SYSTEM)
+        spec, kept_notes = keep_verified(spec, previous, words)
+        settled_notes = settle_none_answers(spec, words)  # a plain "none" to the question about an item is recorded by code, so no reading can lose it
+        return spec, [f"round {round_no}: {n}" for n in [*extract_notes, *kept_notes, *settled_notes]], used
+
+    spec, notes, used = read()
+    if skill_only and spec.kind != "skill":
+        again, again_notes, again_used = read()
+        used += again_used
+        if again.kind == "skill":
+            overruled = f"round {round_no}: the first reading took this for a {spec.kind}; a second reading took it for a skill, so it is built as one. Check the requirement below."
+            spec, notes = again, [overruled, *again_notes]
+        # else: two readings of another kind: refused below, naming the first reading's kind
     comp = check_completeness(spec, skill_only=skill_only)
     if comp.blockers:
         return Round("blocked", spec, notes, used, message=" ".join(comp.blockers))

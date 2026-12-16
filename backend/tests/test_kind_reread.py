@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from skillforge.build.models import Extraction, Slot
+from skillforge.build.models import Extraction, RequirementSpec, Slot
 from skillforge.build.pipeline import understand_round
 from skillforge.build.requirements import EXTRACT_SYSTEM, label_answer
 from skillforge.providers import MockProvider
@@ -63,3 +63,76 @@ def test_the_kind_rule_does_not_ask_for_reuse_to_be_stated():
     rule = kind_rule()
     assert "no reuse" not in rule  # the old wording: a skill description rarely says anything about reuse, and a weaker model read that as "a prompt"
     assert "even when it never says the work will be repeated" in rule
+
+
+# ---- a refusal needs two readings that agree -------------------------------------------------------------------------------------------------------
+
+
+def test_a_first_reading_of_skill_makes_one_call():
+    mock = MockProvider([reading("skill"), reading("tool")])
+    r = understand_round(mock, WORDS, 1, 3)
+    assert r.state == "complete" and r.spec.kind == "skill"
+    assert r.calls == 1 and len(mock.calls) == 1  # a second reading costs a call only when the first one would have refused
+
+
+def test_a_first_reading_of_another_kind_overruled_by_a_second_reading_of_skill_builds_on():
+    mock = MockProvider([reading("prompt"), reading("skill")])
+    r = understand_round(mock, WORDS, 1, 3)
+    assert r.state == "complete" and r.spec.kind == "skill"
+    assert r.calls == 2 and len(mock.calls) == 2
+    overruled = [n for n in r.notes if "the first reading took this for a prompt" in n]
+    assert len(overruled) == 1 and overruled[0].startswith("round 1: ") and "a second reading took it for a skill" in overruled[0]
+
+
+def test_two_readings_that_both_say_another_kind_refuse():
+    mock = MockProvider([reading("prompt"), reading("prompt")])
+    r = understand_round(mock, WORDS, 1, 3)
+    assert r.state == "blocked" and "This looks like a prompt, not a skill." in r.message
+    assert r.calls == 2 and len(mock.calls) == 2
+
+
+def test_two_readings_that_name_different_other_kinds_refuse_and_name_the_first():
+    r = understand_round(MockProvider([reading("prompt"), reading("tool")]), WORDS, 1, 3)
+    assert r.state == "blocked" and "This looks like a prompt, not a skill." in r.message and "tool" not in r.message
+
+
+def test_the_agent_builder_never_reads_twice():
+    mock = MockProvider([reading("agent"), reading("agent")])
+    r = understand_round(mock, WORDS, 1, 3, skill_only=False)
+    assert r.state == "complete" and r.calls == 1 and len(mock.calls) == 1
+
+
+def test_the_second_reading_replaces_the_first_as_a_whole():
+    only_inputs = reading("skill", goal=slot(), outputs=slot(), constraints=slot(), acceptance_criteria=slot(), failure_behavior=slot())
+    r = understand_round(MockProvider([reading("prompt"), only_inputs]), WORDS, 1, 3)
+    assert r.state == "questions" and r.spec.goal == "" and r.spec.inputs == ["the diff", "the rules text"]  # nothing of the first reading is merged in
+    assert [q.slot for q in r.questions] == ["goal", "outputs", "constraints", "acceptance_criteria", "failure_behavior"]
+
+
+def test_the_second_reading_is_verified_like_every_reading():
+    invented = reading("skill", goal=slot(["Check a diff"], "a sentence the person never wrote"))
+    r = understand_round(MockProvider([reading("prompt"), invented]), WORDS, 1, 3)
+    assert r.state == "questions" and r.spec.goal == ""
+    assert any("goal: the supporting quote is not in your words" in n for n in r.notes)
+
+
+def test_items_from_an_earlier_round_are_still_kept_after_the_second_reading():
+    earlier = RequirementSpec(goal="Check a diff", quotes={"goal": "Check a code diff against a project's rules text"})
+    no_goal = reading("skill", goal=slot())
+    r = understand_round(MockProvider([reading("prompt"), no_goal]), WORDS, 2, 3, previous=earlier)
+    assert r.spec.goal == "Check a diff" and any("goal: kept from the previous round" in n for n in r.notes)
+
+
+def test_a_failing_second_call_is_raised_and_not_turned_into_a_skill():
+    mock = MockProvider([reading("prompt"), ProviderError("key was rejected")])
+    with pytest.raises(ProviderError):
+        understand_round(mock, WORDS, 1, 3)
+    assert len(mock.calls) == 2
+
+
+def test_a_refusal_in_a_later_round_reads_again():
+    words = WORDS + chr(10) + label_answer("constraints", "none")
+    mock = MockProvider([reading("tool"), reading("skill")])
+    r = understand_round(mock, words, 2, 3)
+    assert r.state == "complete" and r.calls == 2
+    assert any(n.startswith("round 2: ") and "the first reading took this for a tool" in n for n in r.notes)

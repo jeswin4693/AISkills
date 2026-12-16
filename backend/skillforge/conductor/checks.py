@@ -87,6 +87,9 @@ class SuiteCommand:
     # What goes between the command and the names of test files when the check runs only some of them (slice CB): `()` for a command that takes the names as they are, `("--runTestsByPath",)` for
     # jest, whose words are patterns unless told otherwise. `None` for a command that takes no names, so a selection cannot be made for it (unittest discovers, `node --test` takes its own).
     file_args: tuple[str, ...] | None = None
+    # True for vitest, which reads every name it is given as a FILTER on a path (a file is kept when its path CONTAINS a name), not as a path. A name then also picks the files beside it whose paths
+    # contain it, so a run must be given the same names before and after the change (the final review of slice CB): see `run_checks`.
+    names_are_filters: bool = False
 
 
 # vitest's report goes to a file on the box's own scratch disk and is then printed (slice CB). Measured in the real box (docs/check-this-repo.md): vitest 5 given no file creates `.vitest/json` inside
@@ -123,7 +126,7 @@ SUITES: dict[str, SuiteCommand] = {
     ),
     "node-vitest": SuiteCommand(
         "node-vitest", "vitest (vitest run --reporter=json)", NODE_IMAGE, ("sh", "-c", VITEST_SCRIPT, "sh"),
-        parse_jest_json, "vitest found no tests.", "node", json_report=True, file_args=(),
+        parse_jest_json, "vitest found no tests.", "node", json_report=True, file_args=(), names_are_filters=True,
     ),
 }
 TEST_CHOICES = ("none", *SUITES)
@@ -786,7 +789,12 @@ def run_checks(
             selection = select_tests(tests, copy_root, clean, [p.path for p in ordered])  # on the copy as it is: a test file the change makes is not in it yet, so it is `new`
             extra["selection"] = selection_info(selection)
             before_files, after_files = selection.files, (*selection.files, *selection.new)
-            if not before_files:
+            if suite.names_are_filters:
+                # A name is a filter on a path: the name of a test file the change makes (`Panel.test.ts`) also picks an existing one beside it (`Panel.test.tsx`). Given to the run after the change only,
+                # that file would run after and not before, and a test in it that already failed would count against the change. The same names go to both runs; a name that matches no file yet
+                # runs nothing.
+                before_files = after_files
+            if not selection.files:  # nothing that exists is named: a new file's name alone is no run before the change
                 nothing_named = _nothing_named(selection, installer is not None)
                 install = None  # nothing will run, so nothing is installed
         results = [_same_files(())]

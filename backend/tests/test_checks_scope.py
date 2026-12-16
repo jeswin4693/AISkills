@@ -249,6 +249,37 @@ def test_a_selection_that_pulls_nothing_in_keeps_the_report_it_had(tmp_path):
     assert "pulled" not in got.tests["selection"]
 
 
+FILTER_FILES = {**JS_FILES, "frontend/src/Panel.test.tsx": "test('old, and already failing in the box', () => {});\n"}
+FILTER_EDIT = {**JS_EDIT, "frontend/src/Panel.test.ts": "test('new', () => {});\n"}
+
+
+def test_vitest_is_given_the_same_names_before_and_after_because_a_name_is_a_filter_on_a_path(tmp_path):
+    """The final review of slice CB (verified with a probe): vitest keeps every file whose path CONTAINS a name, so the name of a test file the change makes (`Panel.test.ts`) also picks the one
+    beside it that already exists (`Panel.test.tsx`). Given only to the run after the change, that file ran after and not before, and a test in it that already failed counted AGAINST the change
+    (`tests_regressed`, for a file the change never touched). Both runs get the same names; a name that matches no file yet runs nothing."""
+    got, box = vitest_check(tmp_path, js_report(), js_report(), files=FILTER_FILES, edits=FILTER_EDIT)
+    expected = (*SUITES["node-vitest"].argv, "src/sum.test.js", "src/Panel.test.ts")
+    assert [argv for argv, _ in box.runs()] == [expected, expected]
+    assert got.tests["selection"]["new"] == 1 and got.tests["selection"]["pulled"] == 1  # the new file and the one it pulls in are both said
+
+
+def test_vitest_with_only_new_test_files_named_still_runs_nothing_before_the_change(tmp_path):
+    """The names of new files go to the run before the change for vitest, but they are no test file that exists: with nothing else named there is still nothing to run and to compare."""
+    got, box = vitest_check(tmp_path, files=JS_FILES, edits={"frontend/src/fresh.test.ts": "test('new', () => {});\n"})
+    tests = by_id(got)["tests"]
+    assert box.runs() == [] and tests.status == COULD_NOT_RUN and "new ones" in tests.detail
+
+
+def test_jest_and_pytest_are_given_whole_paths_so_a_new_file_stays_out_of_the_run_before_the_change(tmp_path):
+    root = project(tmp_path, FILTER_FILES)
+    box = Box(js_report(), js_report())
+    run_checks(
+        root, propose(root, FILTER_EDIT), "node-jest", box, tmp_path / "work", folder="frontend", scope="changed", installer=FakeInstaller(installed(kind="node", files=("package.json",))),
+    )
+    base = (*SUITES["node-jest"].argv, "--runTestsByPath")
+    assert [argv for argv, _ in box.runs()] == [(*base, "src/sum.test.js"), (*base, "src/sum.test.js", "src/Panel.test.ts")]  # a path pulls nothing in, so the new one is for the run after only
+
+
 def failed_to_load() -> RunResult:
     """What vitest prints when a test file cannot even start (measured for a jsdom component test in the box): a report with one failed file and no test at all."""
     return RunResult(1, report(suite("/skill/frontend/src/sum.test.js", status="failed", message="Failed to start forks worker")), "", False, False)

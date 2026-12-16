@@ -11,7 +11,7 @@ from .base import LLMProvider, T
 
 
 def generate_with_retry(
-    provider: LLMProvider, schema: type[T], prompt: str, system: str | None, attempts: int | None = None, *, task=None
+    provider: LLMProvider, schema: type[T], prompt: str, system: str | None, attempts: int | None = None, *, task=None, fresh: bool = False
 ) -> tuple[T, int]:
     """Returns (answer, model calls used). Non-retryable errors (bad key, no quota) are raised at once.
 
@@ -21,4 +21,4 @@ def generate_with_retry(
     from ..ai.tasks import Task
 
     service = provider if isinstance(provider, AIService) else AIService.single(provider)
-    return service.generate(task or Task.DESIGN, schema, prompt, system, attempts=attempts)
+    return service.generate(task or Task.DESIGN, schema, prompt, system, attempts=attempts, fresh=fresh)

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import pytest
 
+from skillforge.ai.cache import FileCache
+from skillforge.ai.service import AIService
 from skillforge.build.models import Extraction, RequirementSpec, Slot
 from skillforge.build.pipeline import understand_round
 from skillforge.build.requirements import EXTRACT_SYSTEM, label_answer
@@ -137,3 +139,38 @@ def test_a_refusal_in_a_later_round_reads_again():
     r = understand_round(mock, words, 2, 3)
     assert r.state == "complete" and r.calls == 2
     assert any(n.startswith("round 2: ") and "the first reading took this for a tool" in n for n in r.notes)
+
+
+# ---- the second reading is a real second reading, also with the response cache on -------------------------------------------------------------------
+
+
+def cached(mock: MockProvider, tmp_path):
+    """The model service with the opt-in response cache (SKILLFORGE_LLM_CACHE=1): an identical request is answered from a file, with no call."""
+    svc = AIService.single(mock)
+    svc.cache = FileCache(tmp_path)
+    return svc
+
+
+def test_the_second_reading_is_not_answered_from_the_cache(tmp_path):
+    mock = MockProvider([reading("prompt"), reading("skill")])
+    r = understand_round(cached(mock, tmp_path), WORDS, 1, 3)  # both readings send the very same request: without `fresh` the second would be a copy of the first
+    assert r.state == "complete" and r.calls == 2 and len(mock.calls) == 2
+
+
+def test_the_first_reading_still_uses_the_cache(tmp_path):
+    svc = cached(MockProvider([reading("skill")]), tmp_path)
+    assert understand_round(svc, WORDS, 1, 3).calls == 1
+    again = understand_round(svc, WORDS, 1, 3)  # the model has no reply left: only the cache can answer
+    assert again.state == "complete" and again.calls == 0
+
+
+def test_an_overruling_reading_replaces_the_stale_refusal_in_the_cache(tmp_path):
+    svc = cached(MockProvider([reading("prompt"), reading("skill")]), tmp_path)
+    understand_round(svc, WORDS, 1, 3)
+    retry = understand_round(svc, WORDS, 1, 3)  # the same words again: a cached "prompt" would be refused again for a week
+    assert retry.state == "complete" and retry.calls == 0
+
+
+def test_a_refusal_says_that_two_readings_agreed():
+    r = understand_round(MockProvider([reading("prompt"), reading("prompt")]), WORDS, 1, 3)
+    assert r.state == "blocked" and r.message.endswith(" Two readings of your words agreed.")

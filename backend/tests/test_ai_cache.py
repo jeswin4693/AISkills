@@ -105,3 +105,13 @@ def test_service_from_env_turns_the_cache_on_only_when_asked():
     assert service_from_env({**GEMINI, "SKILLFORGE_LLM_CACHE": "0"}).cache is None
     on = service_from_env({**GEMINI, "SKILLFORGE_LLM_CACHE": "1"})
     assert isinstance(on.cache, FileCache) and on.cache.root == data_dir() / "llm-cache"
+
+
+def test_a_fresh_call_is_never_answered_from_the_cache_and_replaces_the_stored_answer(tmp_path):
+    other = Answer(word="other", count=2)
+    p = Fake([gen(), gen(other)])
+    svc = service(p, cache=FileCache(tmp_path))
+    assert svc.generate(Task.DESIGN, Answer, "same prompt", "s") == (OK, 1)
+    assert svc.generate(Task.DESIGN, Answer, "same prompt", "s", fresh=True) == (other, 1)  # asked again on purpose, not read back
+    assert len(p.calls) == 2
+    assert svc.generate(Task.DESIGN, Answer, "same prompt", "s") == (other, 0)  # a later plain call is answered with the fresh answer

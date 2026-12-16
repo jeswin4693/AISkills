@@ -188,12 +188,13 @@ def settle_none_answers(spec: RequirementSpec, user_words: str) -> list[str]:
 
 
 def extract_spec(
-    provider: LLMProvider, user_words: str, rounds: int = 1, system: str = EXTRACT_SYSTEM,
+    provider: LLMProvider, user_words: str, rounds: int = 1, system: str = EXTRACT_SYSTEM, *, fresh: bool = False,
 ) -> tuple[RequirementSpec, list[str], int]:
-    """Returns (spec, notes about rejected quotes, model calls used). `system` is the kind's own extraction prompt."""
+    """Returns (spec, notes about rejected quotes, model calls used). `system` is the kind's own extraction prompt. `fresh` is a second reading of the
+    same words: the model is asked again even when the opt-in response cache holds the answer to the identical request (`AIService.generate`)."""
     safe = user_words.replace("</user_words>", "").replace("<user_words>", "")
     prompt = f"<user_words>\n{safe}\n</user_words>"
-    ext, calls = generate_with_retry(provider, Extraction, prompt, system, task=Task.EXTRACT)
+    ext, calls = generate_with_retry(provider, Extraction, prompt, system, task=Task.EXTRACT, fresh=fresh)
     spec, notes = verify_extraction(ext, user_words, rounds)
     return spec, notes, calls
 

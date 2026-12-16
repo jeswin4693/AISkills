@@ -175,9 +175,12 @@ class AIService:
 
     def generate(
         self, task: Task, schema: type[T], prompt: str, system: str | None = None, *, attempts: int | None = None,
-        escalate: bool = False,
+        escalate: bool = False, fresh: bool = False,
     ) -> tuple[T, int]:
         """(the validated answer, HTTP attempts made, across every model asked). Raises ProviderError with keys removed.
+
+        `fresh` asks the model again on purpose: with the opt-in cache on, the stored answer is not read back (a second reading of the same words
+        would otherwise be a copy of the first), but the new answer IS stored, so it replaces the old one.
 
         The first model is asked first. When it cannot answer for a reason that is not the request's fault (a rate limit, no
         quota, overloaded, a timeout, no connection, answers that keep failing the format) the next fallback model
@@ -190,7 +193,7 @@ class AIService:
         key = None
         if self.cache is not None and task is not Task.ACT:  # eval replies must be asked for again, so they are never cached
             key = cache_key(profile.provider.name, profile.provider.model, schema, system, prompt)
-            hit = self._cached(key, schema)
+            hit = None if fresh else self._cached(key, schema)
             if hit is not None:
                 self._record(task, self._tier_name(profile, tier), profile, 0, "cache", "", Usage(), 0.0)  # it never reached a model
                 return hit, 0

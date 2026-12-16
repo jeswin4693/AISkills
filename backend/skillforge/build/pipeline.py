@@ -203,15 +203,15 @@ def understand_round(
     the person still approves the requirement), and only two readings of another kind refuse. Only a refusal costs the second call. The second reading
     replaces the first as a whole (nothing is merged) and is verified like every reading."""
 
-    def read() -> tuple[RequirementSpec, list[str], int]:
-        spec, extract_notes, used = extract_spec(provider, words, round_no, extract_system or EXTRACT_SYSTEM)
+    def read(fresh: bool = False) -> tuple[RequirementSpec, list[str], int]:
+        spec, extract_notes, used = extract_spec(provider, words, round_no, extract_system or EXTRACT_SYSTEM, fresh=fresh)
         spec, kept_notes = keep_verified(spec, previous, words)
         settled_notes = settle_none_answers(spec, words)  # a plain "none" to the question about an item is recorded by code, so no reading can lose it
         return spec, [f"round {round_no}: {n}" for n in [*extract_notes, *kept_notes, *settled_notes]], used
 
     spec, notes, used = read()
     if skill_only and spec.kind != "skill":
-        again, again_notes, again_used = read()
+        again, again_notes, again_used = read(fresh=True)  # never answered from the opt-in response cache: the very same request would give the very same answer back
         used += again_used
         if again.kind == "skill":
             overruled = f"round {round_no}: the first reading took this for a {spec.kind}; a second reading took it for a skill, so it is built as a skill."
@@ -219,7 +219,7 @@ def understand_round(
         # else: two readings of another kind: refused below, naming the first reading's kind
     comp = check_completeness(spec, skill_only=skill_only)
     if comp.blockers:
-        return Round("blocked", spec, notes, used, message=" ".join(comp.blockers))
+        return Round("blocked", spec, notes, used, message=" ".join(comp.blockers) + " Two readings of your words agreed.")  # the only blocker is the kind, and it needs two readings
     if comp.complete:
         return Round("complete", spec, notes, used)
     if round_no >= max_rounds:

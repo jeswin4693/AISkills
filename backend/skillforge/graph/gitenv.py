@@ -32,6 +32,8 @@ UNKNOWN = "it is not known whether the repository defines a filter"
 GIT_FAILURES = (OSError, subprocess.SubprocessError)  # what `run_git` raises when git is missing, cannot start or does not answer in time: a caller catches this and answers "no git"
 _SCOPES = frozenset({"system", "global", "local", "worktree", "command"})  # the words `git config --show-scope` uses
 _REPOSITORY_SCOPES = frozenset({"local", "worktree"})  # the repository's own files: the only settings somebody else can have written
+_NAMES = ("filter.", "lfs.extension.")  # the setting names that can make git, or the person's trusted Git LFS filter, start a command of the repository's choosing
+_ASKED_FOR = r"^(filter\.|lfs\.extension\.)"  # the same two, as the pattern `git config --get-regexp` takes
 
 
 def git_env(root: Path | str) -> dict[str, str] | None:
@@ -68,16 +70,26 @@ def _empty_hooks_folder() -> Path:
 def guarded_args() -> list[str]:
     """The settings every read-only call is given on its command line, which a repository's own settings cannot undo (a `-c` also reaches the git processes git itself starts, a submodule's
     included). Hooks: none are looked up. `core.fsmonitor=false`: the command a repository names there is not started. `log.showSignature=false`: no signature program is started by `git log`.
-    `core.quotepath=false`: names come back as they are written."""
-    return ["-c", f"core.hooksPath={_empty_hooks_folder()}", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "core.quotepath=false"]
+    `core.quotepath=false`: names come back as they are written. `safe.bareRepository=explicit`: a folder that only looks like a bare repository (an embedded one, which comes with an ordinary clone)
+    is not taken for one, as in `conductor/gitrun.py` (git older than 2.38 ignores the setting)."""
+    return [
+        "-c", f"core.hooksPath={_empty_hooks_folder()}",
+        "-c", "core.fsmonitor=false",
+        "-c", "log.showSignature=false",
+        "-c", "core.quotepath=false",
+        "-c", "safe.bareRepository=explicit",
+    ]
 
 
 def guarded_env(root: Path | str) -> dict[str, str]:
     """The environment of `git_env` (the ceiling inside the data folder), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
-    `post-index-change` hook, which that write fires, never has a reason to run). It reaches git's child processes too. This process's own environment is not changed."""
+    `post-index-change` hook, which that write fires, never has a reason to run). `GIT_NO_LAZY_FETCH=1`: a repository that names a "promisor" remote (a partial clone) cannot make `git log` fetch a
+    missing object from it, which would start that remote's program (its `uploadpack`, or the `core.sshCommand` of an ssh address; git older than 2.44 ignores it). Both reach git's child
+    processes too. This process's own environment is not changed."""
     env = git_env(root)
     env = dict(os.environ) if env is None else env
     env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
     return env
 
 
@@ -90,9 +102,11 @@ def run_git(root: Path | str, *args: str, timeout: float) -> subprocess.Complete
 def filter_state(root: Path | str) -> str:
     """Whether the repository's OWN settings (its `.git/config`, a `config.worktree`, anything they include) define a filter: `NO_FILTERS`, `HAS_FILTERS`, `UNREADABLE` (git could not read the
     settings at all, so it could not start anything either) or `UNKNOWN` (any other answer: an old git, a line this code cannot read, a timeout). Only NAMES are asked for, never a value, and
-    reading settings starts no program. The person's own global and system settings are trusted: Git LFS installed for them is a filter, and must not make every repository look changed."""
+    reading settings starts no program. The person's own global and system settings are trusted: Git LFS installed for them is a filter, and must not make every repository look changed.
+    One exception, found by the fresh review: that trusted LFS filter runs the command a repository names in `lfs.extension.<name>.clean`, so those keys, in the repository's own settings, count as
+    a filter too (the other `lfs.*` keys git-lfs writes into every LFS repository do not)."""
     try:
-        done = run_git(root, "config", "--show-scope", "--name-only", "--get-regexp", r"^filter\.", timeout=30)
+        done = run_git(root, "config", "--show-scope", "--name-only", "--get-regexp", _ASKED_FOR, timeout=30)
     except GIT_FAILURES:
         return UNKNOWN
     if done.returncode == 1:  # git's own "nothing matched"
@@ -106,7 +120,7 @@ def filter_state(root: Path | str) -> str:
         if not line.strip():
             continue
         scope, tab, name = line.partition("\t")
-        if not tab or scope not in _SCOPES or not name.startswith("filter."):
+        if not tab or scope not in _SCOPES or not name.startswith(_NAMES):
             return UNKNOWN  # a line this code cannot read is never taken as "no filter"
         if scope in _REPOSITORY_SCOPES:
             state = HAS_FILTERS

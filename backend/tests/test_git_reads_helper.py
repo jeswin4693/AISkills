@@ -38,6 +38,7 @@ def test_the_switches_are_on_every_command_line():
     assert settings["core.fsmonitor"] == "false"  # a repository's own `core.fsmonitor` names a program that git starts
     assert settings["log.showSignature"] == "false"  # with it on, `git log` starts the program named by `gpg.program`
     assert settings["core.quotepath"] == "false"  # the graph reads real names, not escaped ones
+    assert settings["safe.bareRepository"] == "explicit"  # a folder that merely LOOKS like a bare repository (an embedded one) is not taken for one
     hooks = Path(settings["core.hooksPath"])
     assert hooks.is_dir() and list(hooks.iterdir()) == []  # git looks for hooks there and finds none
 
@@ -58,6 +59,7 @@ def test_the_environment_never_takes_an_optional_lock_and_keeps_the_ceiling(tmp_
     monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(data))
     outside, inside = guarded_env(tmp_path / "other"), guarded_env(data / "github" / "x")
     assert outside["GIT_OPTIONAL_LOCKS"] == "0" and inside["GIT_OPTIONAL_LOCKS"] == "0"  # git never refreshes (writes) the person's index
+    assert outside["GIT_NO_LAZY_FETCH"] == "1" and inside["GIT_NO_LAZY_FETCH"] == "1"  # a missing object is never fetched from a remote the repository names (that starts its programs)
     assert os.path.realpath(data) in inside["GIT_CEILING_DIRECTORIES"]  # what `git_env` already did, kept
     assert "GIT_OPTIONAL_LOCKS" not in os.environ  # this process's own environment is not touched
 
@@ -91,6 +93,9 @@ def test_run_git_puts_the_switches_before_the_command(tmp_path, monkeypatch):
         (0, b"global\tfilter.lfs.clean\nsystem\tfilter.lfs.smudge\n", NO_FILTERS),  # the person's and the machine's own filters are trusted
         (0, b"global\tfilter.lfs.clean\nlocal\tfilter.evil.clean\n", HAS_FILTERS),
         (0, b"worktree\tfilter.evil.process\n", HAS_FILTERS),  # `config.worktree` is the repository's too
+        (0, b"local\tlfs.extension.probe.clean\n", HAS_FILTERS),  # a trusted Git LFS filter starts the command a repository names here
+        (0, b"worktree\tlfs.extension.probe.smudge\n", HAS_FILTERS),
+        (0, b"global\tlfs.extension.probe.clean\nsystem\tlfs.extension.x.priority\n", NO_FILTERS),  # the person's own extension is theirs
         (128, b"", UNREADABLE),  # git could not read the repository's settings: nothing it cannot read can start anything
         (129, b"", UNKNOWN),  # an old git that does not know `--show-scope`
         (2, b"", UNKNOWN),
@@ -117,7 +122,7 @@ def test_filter_state_asks_git_for_names_only_with_the_scope(monkeypatch, tmp_pa
     asked: list = []
     monkeypatch.setattr(gitenv, "run_git", lambda root, *args, timeout: asked.append((args, timeout)) or _answer(1))
     filter_state(tmp_path)
-    assert asked == [(("config", "--show-scope", "--name-only", "--get-regexp", r"^filter\."), 30)]  # names only: a value (a command) is never read
+    assert asked == [(("config", "--show-scope", "--name-only", "--get-regexp", r"^(filter\.|lfs\.extension\.)"), 30)]  # names only: a value (a command) is never read
 
 
 # ---- the same question to a real git ----------------------------------------------------------------------------------------------------------------
@@ -145,6 +150,21 @@ def test_a_filter_in_the_person_s_own_global_settings_is_trusted(tmp_path, monke
         handle.write('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n')
     make_repo(tmp_path / "r", {"a.py": b"x = 1\n"})
     assert filter_state(tmp_path / "r") == NO_FILTERS  # Git LFS installed for the person must not make every repository "changed"
+
+
+@needs_git
+def test_a_git_lfs_extension_in_the_repository_is_found_but_the_other_lfs_settings_are_not(tmp_path, monkeypatch):
+    """Found by the fresh review: the person's trusted LFS filter starts the command a repository names in `lfs.extension.<name>.clean`. The other keys git-lfs itself writes into `.git/config`
+    (`lfs.repositoryformatversion`, `lfs.url`) must NOT make every LFS repository look changed."""
+    home = isolate_git(monkeypatch, tmp_path)
+    with (home / ".gitconfig").open("a", encoding="utf-8") as handle:
+        handle.write('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n')
+    make_repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    git(tmp_path / "r", "config", "lfs.repositoryformatversion", "0")
+    git(tmp_path / "r", "config", "lfs.url", "https://example.invalid/lfs")
+    assert filter_state(tmp_path / "r") == NO_FILTERS
+    git(tmp_path / "r", "config", "lfs.extension.probe.clean", "cat %f")
+    assert filter_state(tmp_path / "r") == HAS_FILTERS
 
 
 @needs_git

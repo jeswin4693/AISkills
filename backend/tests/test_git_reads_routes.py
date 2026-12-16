@@ -2,7 +2,8 @@
 
 A folder somebody else made can hold a `.git` whose settings or hooks name a program, and git starts it when it is asked a plain question. Seven routes were measured on 2026-12-16
 (a `core.fsmonitor` command, a clean filter, a `post-index-change` hook, a signature program, a submodule's own `core.fsmonitor` and clean filter, and the first again behind a `.git`
-FILE). Each test plants a harmless program that only appends its name to a marker file, then:
+FILE); the fresh review of the slice found three more the same day (a lazy fetch from a promisor remote, started through that remote's `uploadpack` or through `core.sshCommand`, and a
+Git LFS extension command run by the person's own trusted LFS filter). Each test plants a harmless program that only appends its name to a marker file, then:
 
 1. the CONTROL: runs PLAIN git (the test's own, with none of the product's switches). If the marker does not appear, this git does not start it on that route and the test SKIPS with the
    reason: a pass would prove nothing (a check is "passed" only if it ran);
@@ -56,7 +57,7 @@ def _touch(path: Path, seconds_ahead: int) -> None:
     os.utime(path, ns=(when, when))
 
 
-# ---- the seven routes: each plants a program and returns how to see that plain git starts it ----------------------------------------------------------
+# ---- the ten routes: each plants a program and returns how to see that plain git starts it ----------------------------------------------------------
 
 
 def _fsmonitor(repo: Path, marker: Path, scratch: Path) -> Route:
@@ -125,7 +126,71 @@ def _submodule(repo: Path, marker: Path, scratch: Path, *, filter_instead: bool)
     return Route(("status", "--porcelain"), lambda: _touch(target, 120))  # the OUTER status goes into the submodule and asks its own settings
 
 
+def _promisor_clone(repo: Path, scratch: Path) -> Path:
+    """A clone that has lost an old tree object and names a remote as its "promisor", the place to get a missing object from: any command that needs that object tries to fetch it, and a fetch
+    starts the remote's program. Returns the folder the clone was made from (the "remote")."""
+    origin = scratch / "origin"
+    make_repo(origin, {"a.py": b"x = 1\n"})
+    (origin / "a.py").write_bytes(b"x = 2\n")
+    (origin / "b.py").write_bytes(b"y = 1\n")
+    git(origin, "add", "-A")
+    git(origin, *IDENTITY, "commit", "-q", "-m", "second")
+    subprocess.run(["git", "clone", "-q", "--no-local", str(origin), str(repo)], check=True, capture_output=True)
+    gitdir = repo / ".git"
+    away = scratch / "packs-away"
+    away.mkdir(parents=True, exist_ok=True)
+    for pack in (gitdir / "objects" / "pack").glob("*.pack"):  # loose objects, so one can be removed on its own
+        data, index = pack.read_bytes(), pack.with_suffix(".idx")
+        shutil.move(str(pack), str(away / pack.name))
+        os.chmod(index, stat.S_IWRITE)
+        index.unlink()
+        subprocess.run(["git", "-C", str(repo), "unpack-objects", "-q"], input=data, check=True)
+    tree = git(repo, "rev-parse", "HEAD~1^{tree}")
+    lost = gitdir / "objects" / tree[:2] / tree[2:]
+    os.chmod(lost, stat.S_IWRITE)
+    lost.unlink()
+    git(repo, "config", "core.repositoryformatversion", "1")
+    git(repo, "config", "extensions.partialClone", "origin")
+    git(repo, "config", "remote.origin.promisor", "true")
+    return origin
+
+
+def _lazy_fetch_through_uploadpack(repo: Path, marker: Path, scratch: Path) -> Route:
+    origin = _promisor_clone(repo, scratch)
+    program = _script(scratch / "marker-uploadpack.sh", marker, "uploadpack", "exit 1\n")
+    git(repo, "config", "remote.origin.url", str(origin))
+    git(repo, "config", "remote.origin.uploadpack", f"sh '{program.as_posix()}'")  # the program git starts on the remote's side of a fetch
+    return Route(("log", "--no-merges", "--name-only", "-n", "5"), lambda: None)
+
+
+def _lazy_fetch_through_ssh(repo: Path, marker: Path, scratch: Path) -> Route:
+    _promisor_clone(repo, scratch)
+    program = _script(scratch / "marker-ssh.sh", marker, "ssh", "exit 1\n")
+    git(repo, "config", "remote.origin.url", "ssh://example.invalid/x.git")  # no network is needed: git starts the "ssh" program first
+    git(repo, "config", "core.sshCommand", f"sh '{program.as_posix()}'")
+    return Route(("log", "--no-merges", "--name-only", "-n", "5"), lambda: None)
+
+
+def _git_lfs_extension(repo: Path, marker: Path, scratch: Path) -> Route:
+    if shutil.which("git-lfs") is None:
+        pytest.skip("git-lfs is not installed on this machine, so there is no trusted LFS filter to test")
+    home = Path(os.environ["HOME"])  # `isolate_git` pointed it at the temporary home: the person's own global settings
+    with (home / ".gitconfig").open("a", encoding="utf-8") as handle:
+        handle.write('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\tprocess = git-lfs filter-process\n\trequired = true\n')
+    make_repo(repo, {".gitattributes": b"*.py filter=lfs diff=lfs merge=lfs -text\n", "a.py": b"x = 1\n"})
+    program = _script(scratch / "marker-lfs.sh", marker, "lfs_extension", "cat\n")
+    git(repo, "config", "lfs.extension.probe.clean", f"sh '{program.as_posix()}' %f")  # the repository's own setting, run by the person's trusted filter
+    git(repo, "config", "lfs.extension.probe.smudge", "cat")
+    git(repo, "config", "lfs.extension.probe.priority", "0")
+    target = repo / "a.py"
+    _touch(target, 60)
+    return Route(("status", "--porcelain"), lambda: _touch(target, 120))
+
+
 ROUTES = {
+    "lazy_fetch_through_uploadpack": _lazy_fetch_through_uploadpack,
+    "lazy_fetch_through_ssh": _lazy_fetch_through_ssh,
+    "git_lfs_extension": _git_lfs_extension,
     "fsmonitor": _fsmonitor,
     "fsmonitor_behind_a_git_file": _fsmonitor_behind_a_git_file,
     "clean_filter": _clean_filter,
@@ -249,6 +314,46 @@ def test_settings_git_cannot_read_do_not_make_git_dirty_true_by_themselves(tmp_p
     assert [args[0] for args in calls] == ["status"]
     (repo / "a.py").write_bytes(b"x = 2\n")
     assert git_dirty(repo) is True  # and status is still the judge of a change
+
+
+def test_a_folder_that_only_looks_like_a_bare_repository_is_not_read(tmp_path, monkeypatch):
+    """Found by the fresh review: an "embedded bare repository" (a folder with `HEAD`, `objects` and `refs` and no `.git`) comes with an ordinary clone, and git finds it from `-C` unless told
+    that a bare repository must be named. `conductor/gitrun.py` already says so; the graph and the evidence code now do too."""
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    origin, bare = tmp_path / "origin", tmp_path / "embedded.git"
+    make_repo(origin, {"a.py": b"x = 1\n"})
+    git(tmp_path, "clone", "-q", "--bare", str(origin), str(bare))
+    assert git(bare, "rev-parse", "--short=12", "HEAD")  # the control: plain git reads it
+    assert git_head(bare) is None
+    assert graph_files._git_files(bare) is None
+    assert history.collect_with_notes(bare, {"a.py"})[0] is None
+
+
+def test_a_partial_clone_keeps_its_history_when_a_missing_file_may_not_be_fetched(tmp_path, monkeypatch):
+    """Measured while fixing the lazy fetch: with fetching switched off, `git log --name-only` FAILED on a person's own `--filter=blob:none` clone as soon as one commit renamed a file and edited
+    it (rename detection wants the old and the new content), so the whole history read as "none". Reading names needs no content: `--no-renames`."""
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    origin, partial = tmp_path / "origin", tmp_path / "partial"
+    body = "".join(f"line {i}\n" for i in range(40))
+    make_repo(origin, {"a.py": body.encode(), "b.py": b"y = 1\n"})
+    (origin / "a.py").write_bytes((body + "more\n").encode())
+    git(origin, "add", "-A")
+    git(origin, *IDENTITY, "commit", "-q", "-m", "second")
+    git(origin, "mv", "a.py", "renamed.py")
+    (origin / "renamed.py").write_bytes((body + "more\nand more\n").encode())  # renamed AND edited: git has to look inside to see that it is the same file
+    git(origin, "add", "-A")
+    git(origin, *IDENTITY, "commit", "-q", "-m", "third")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    cloned = subprocess.run(["git", "clone", "-q", "--filter=blob:none", "--no-checkout", "--no-local", origin.as_uri(), str(partial)], capture_output=True, check=False)
+    if cloned.returncode != 0:
+        pytest.skip("this git cannot make a partial clone, so a pass would prove nothing")
+    git(partial, "checkout", "-q", "main")  # fetches the files of the newest commit only
+    if not [line for line in git(partial, "rev-list", "--objects", "--all", "--missing=print").splitlines() if line.startswith("?")]:
+        pytest.skip("this git fetched every file, so a pass would prove nothing")
+    commits, churn, _, _ = history.collect_with_notes(partial, {"b.py", "renamed.py"})  # the files that exist now: `a.py` is gone, so the graph never asks about it
+    assert commits == 3 and churn == {"b.py": 1, "renamed.py": 1}
 
 
 def test_a_filter_in_the_person_s_own_global_settings_does_not_make_every_repository_dirty(tmp_path, monkeypatch):

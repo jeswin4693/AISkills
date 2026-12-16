@@ -31,8 +31,9 @@ def collect_with_notes(root: Path, indexed: set[str]) -> tuple[int | None, dict[
     try:
         out = run_git(
             root,
-            # one commit more than will be used: seeing it is the proof that older history exists
-            "log", "--no-merges", "--relative", "--name-only", "--pretty=format:%x00", "-n", str(MAX_COMMITS + 1),
+            # one commit more than will be used: seeing it is the proof that older history exists. `--no-renames`: names only, so git never needs a file's content (a person's own partial clone
+            # does not hold it and may not fetch it, docs/guarded-git-reads.md), and a repository's own `diff.renames` setting cannot change the answer
+            "log", "--no-merges", "--no-renames", "--relative", "--name-only", "--pretty=format:%x00", "-n", str(MAX_COMMITS + 1),
             timeout=120,
         )
     except GIT_FAILURES:

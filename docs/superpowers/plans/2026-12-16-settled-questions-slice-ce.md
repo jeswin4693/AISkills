@@ -118,4 +118,12 @@
 
 ## Result
 
-(Written when the slice is done.)
+Built as planned in three tasks, then a fix pass. Task 1: 472 tests passed in its run; Task 2: 519; Task 3: 184 (and web 1,081, browser 216 of 216).
+
+- **Rulings:** the helper is `files_holding_tests` (pytest collects any function named `test_*`); the browser check is four assertions inside the existing Task Plan step (the fake model got a third question, settled by the graph), not a new step; the "what is sent" notice was extended in the same slice because the model now also gets test-file names; an equivalent mutant of the breaks (a dead `not per_target`) was removed rather than tested.
+- **Deliberate breaks:** 56, 55 caught, 1 equivalent (removed). Two first survived (no plan-level test used the proven test links; the plan fixture's empty `__init__.py` and `conftest.py` never reached the graph, since the graph leaves an empty file out) and got tests.
+- **Real model** (gemini-3.5-flash-lite, 3 runs of 3 requests): see [settled-questions.md](../../settled-questions.md). The judge had no work in the product runs because the prompt stopped the questions first; the probe (two prompt lines cut in memory only) labelled 12 of 12 questions right.
+- **Fresh review:** no Critical, three Important (all fixed test-first): a fact about a different function; a false doc claim about wrong labels (guards added, "was a blocking question" shown, docs corrected); a plan made again settling a question the person had answered.
+- **Deferred minors:** the page shows the fact's backticks as written; the test-file paths in the facts block are not cleaned of prompt tags (same exposure as the existing named-file paths, Linux checkouts only, the model's output is verified by code); the notice says "the names of up to 10 files" and not also "and how many".
+- **Gates:** GATES_RESULT
+

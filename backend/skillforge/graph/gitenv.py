@@ -6,14 +6,31 @@ files and history as if they were the copy's. `GIT_CEILING_DIRECTORIES` tells gi
 the data folder is only ever its own repository, or none.
 
 A folder the person points at themselves (not inside the data folder) is left exactly as it was: a subfolder of a repository must keep working.
+
+The second job of this file (slice CD, docs/guarded-git-reads.md): `run_git` is the ONE way the graph and the evidence checks start git. A repository's own files can name a program that git
+starts (a `core.fsmonitor` command, a hook, a signature program, a clean filter, the same in a submodule), so a folder somebody else made could run a program as the person just by being
+read. Every call therefore carries switches that a repository's own settings cannot undo, and never refreshes (writes) the person's index. A clean filter has a name the repository chooses, so no
+fixed switch can turn it off: `filter_state` asks whether the repository's OWN settings define one, and the caller then does not run the one command (`status`) that would start it.
 """
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 from .store import data_dir
+
+# What `filter_state` answers. Only NO_FILTERS and UNREADABLE let `git status` run (or, for UNREADABLE, fail by itself as it always did).
+NO_FILTERS = "the repository's own settings define no filter"
+HAS_FILTERS = "the repository's own settings define a filter"
+UNREADABLE = "git could not read the repository's settings"
+UNKNOWN = "it is not known whether the repository defines a filter"
+_SCOPES = frozenset({"system", "global", "local", "worktree", "command"})  # the words `git config --show-scope` uses
+_REPOSITORY_SCOPES = frozenset({"local", "worktree"})  # the repository's own files: the only settings somebody else can have written
 
 
 def git_env(root: Path | str) -> dict[str, str] | None:
@@ -32,3 +49,64 @@ def git_env(root: Path | str) -> dict[str, str] | None:
     existing = env.get("GIT_CEILING_DIRECTORIES", "")
     env["GIT_CEILING_DIRECTORIES"] = existing + os.pathsep + data if existing else data
     return env
+
+
+_no_hooks: Path | None = None
+
+
+def _empty_hooks_folder() -> Path:
+    """One empty folder for the whole process (removed when it ends): git looks for hooks there and finds none."""
+    global _no_hooks
+    if _no_hooks is None or not _no_hooks.is_dir():
+        folder = Path(tempfile.mkdtemp(prefix="skillforge-nohooks-"))
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        _no_hooks = folder
+    return _no_hooks
+
+
+def guarded_args() -> list[str]:
+    """The settings every read-only call is given on its command line, which a repository's own settings cannot undo (a `-c` also reaches the git processes git itself starts, a submodule's
+    included). Hooks: none are looked up. `core.fsmonitor=false`: the command a repository names there is not started. `log.showSignature=false`: no signature program is started by `git log`.
+    `core.quotepath=false`: names come back as they are written."""
+    return ["-c", f"core.hooksPath={_empty_hooks_folder()}", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "core.quotepath=false"]
+
+
+def guarded_env(root: Path | str) -> dict[str, str]:
+    """The environment of `git_env` (the ceiling inside the data folder), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
+    `post-index-change` hook, which that write fires, never has a reason to run). It reaches git's child processes too. This process's own environment is not changed."""
+    env = git_env(root)
+    env = dict(os.environ) if env is None else env
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    return env
+
+
+def run_git(root: Path | str, *args: str, timeout: float) -> subprocess.CompletedProcess[bytes]:
+    """`git <the guarded switches> -C <root> <args>`: output and errors captured as bytes, no input, the guarded environment. Raises what `subprocess.run` raises (`OSError`, `TimeoutExpired`);
+    each caller already handles those."""
+    return subprocess.run(["git", *guarded_args(), "-C", str(root), *args], capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout, env=guarded_env(root))
+
+
+def filter_state(root: Path | str) -> str:
+    """Whether the repository's OWN settings (its `.git/config`, a `config.worktree`, anything they include) define a filter: `NO_FILTERS`, `HAS_FILTERS`, `UNREADABLE` (git could not read the
+    settings at all, so it could not start anything either) or `UNKNOWN` (any other answer: an old git, a line this code cannot read, a timeout). Only NAMES are asked for, never a value, and
+    reading settings starts no program. The person's own global and system settings are trusted: Git LFS installed for them is a filter, and must not make every repository look changed."""
+    try:
+        done = run_git(root, "config", "--show-scope", "--name-only", "--get-regexp", r"^filter\.", timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return UNKNOWN
+    if done.returncode == 1:  # git's own "nothing matched"
+        return NO_FILTERS
+    if done.returncode == 128:
+        return UNREADABLE
+    if done.returncode != 0:
+        return UNKNOWN
+    state = NO_FILTERS
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        if not line.strip():
+            continue
+        scope, tab, name = line.partition("\t")
+        if not tab or scope not in _SCOPES or not name.startswith("filter."):
+            return UNKNOWN  # a line this code cannot read is never taken as "no filter"
+        if scope in _REPOSITORY_SCOPES:
+            state = HAS_FILTERS
+    return state

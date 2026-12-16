@@ -22,7 +22,7 @@
 
 1. A repository whose `.git` is a FILE (`gitdir: ...`) must get the same switches (one route test uses it).
 2. A normal repository must give the same answers as before: file list, history count, `git_dirty` False when clean and True when changed (tests in Task 2).
-3. `git config` exits: 1 (no filter) is "none", 128 is "not a repository", anything else fails closed with `True` (unit tests with a fake runner).
+3. `git config` exits: 1 (no filter) is "none", 128 is "unreadable" (the answer stays `False`, as a failed `status` gave), anything else fails closed with `True` (unit tests with a fake runner).
 4. The hooks folder is made once per process, is empty, and is a real folder when git is given it (argv test).
 5. A global filter (the person's own, such as Git LFS) must NOT make every repository "dirty" (test with a filter in the isolated global file).
 
@@ -36,7 +36,7 @@
 
 **Interfaces:**
 - Consumes: `git_env(root) -> dict[str, str] | None` (unchanged).
-- Produces (used by Task 2): `guarded_args() -> list[str]`; `guarded_env(root) -> dict[str, str]`; `run_git(root, *args: str, timeout: float) -> subprocess.CompletedProcess[bytes]`; `filter_state(root) -> str` returning one of the constants `NO_FILTERS`, `HAS_FILTERS`, `NOT_A_REPOSITORY`, `UNKNOWN`.
+- Produces (used by Task 2): `guarded_args() -> list[str]`; `guarded_env(root) -> dict[str, str]`; `run_git(root, *args: str, timeout: float) -> subprocess.CompletedProcess[bytes]`; `filter_state(root) -> str` returning one of the constants `NO_FILTERS`, `HAS_FILTERS`, `UNREADABLE`, `UNKNOWN` (named `NOT_A_REPOSITORY` when this plan was written; `git config --get-regexp` works outside a repository, so exit 128 means "git could not read the settings", see the ledger).
 
 - [ ] **Step 1: Write the failing tests** in `test_git_reads_helper.py`:
   - `test_the_switches_are_on_every_command_line`: `guarded_args()` holds, as `-c` pairs, `core.hooksPath=<folder>` (the folder exists, is a directory and is empty), `core.fsmonitor=false`, `log.showSignature=false`, `core.quotepath=false`.
@@ -58,7 +58,7 @@
 
 **Interfaces:**
 - Consumes: Task 1's `run_git`, `filter_state` and the four constants.
-- Produces: `git_dirty(root) -> bool` (unchanged type): `True` for `HAS_FILTERS` and `UNKNOWN` without running `status`, `False` for `NOT_A_REPOSITORY`, else the result of `status --porcelain --ignore-submodules=dirty -- .`.
+- Produces: `git_dirty(root) -> bool` (unchanged type): `True` for `HAS_FILTERS` and `UNKNOWN` without running `status`, `False` for `UNREADABLE`, else the result of `status --porcelain --ignore-submodules=dirty -- .`.
 
 - [ ] **Step 1: Write the failing route tests** in `test_git_reads_routes.py`. One parametrized test `test_a_repository_cannot_start_a_program_through_the_products_git_calls[route]` for the routes `fsmonitor`, `clean_filter`, `post_index_hook`, `signature_program`, `submodule_fsmonitor`, plus the same for `fsmonitor` with `.git` as a file (`gitdir:` pointer). Each route plants a marker script (harmless: appends its name to a marker file) and makes the route armed; the test first runs PLAIN git (`gitkit.git`) and `pytest.skip`s with the reason `this git does not start the marker by itself on this route` if the control does not start it, then deletes the marker and calls `git_dirty`, `git_head`, `_git_files` and `history.collect_with_notes` and asserts the marker file does not exist. The signature route builds its commit object from bytes (a text pipe breaks it on Windows).
   Also: `test_git_dirty_never_rewrites_the_index` (same content written again so the index needs a refresh; the bytes of `.git/index` are equal before and after); `test_a_normal_repository_gives_the_same_answers` (`_git_files` lists the files, `history.collect` counts the commit, `git_dirty` False when clean and True after a change and after an untracked file); `test_a_filter_in_the_repository_makes_git_dirty_true_without_running_status` (marker absent, answer `True`); `test_a_filter_in_the_persons_own_global_settings_does_not_make_every_repository_dirty` (clean repository gives `False`).
@@ -75,7 +75,7 @@
 
 - [ ] **Step 1: Write the doc**: the five measured routes, what each switch does, the filter rule and its limit (a repository with its own filter always reads as having uncommitted changes), the routes reasoned away, what is not covered (`conductor/checks.py`, `gitrun.py`), minimum git, the test names.
 - [ ] **Step 2: Fix the rule** in `CLAUDE.md` so it says: `gitrun.py` is the only program for git that runs in a person's repository for a change; the read-only calls of the graph and the evidence code go through `graph/gitenv.py::run_git`, one place, four switches and no optional lock (`docs/guarded-git-reads.md`).
-- [ ] **Step 3: Deliberate breaks**, one at a time, each run against `test_git_reads_helper.py` and `test_git_reads_routes.py` and restored by `git checkout`: remove each of the four `-c` pairs; drop `GIT_OPTIONAL_LOCKS`; drop `--ignore-submodules=dirty`; make `git_dirty` run `status` for `HAS_FILTERS`; map `NOT_A_REPOSITORY` to `True`; map `UNKNOWN` to `False`; count a `global` scope as local; make `filter_state` read only `local`; use a new hooks folder per call; switch one launch back to plain `subprocess.run`. A break that survives is a missing test: add it, then re-run.
+- [ ] **Step 3: Deliberate breaks**, one at a time, each run against `test_git_reads_helper.py` and `test_git_reads_routes.py` and restored by `git checkout`: remove each of the four `-c` pairs; drop `GIT_OPTIONAL_LOCKS`; drop `--ignore-submodules=dirty`; make `git_dirty` run `status` for `HAS_FILTERS`; map `UNREADABLE` to `True`; map `UNKNOWN` to `False`; count a `global` scope as local; make `filter_state` read only `local`; use a new hooks folder per call; switch one launch back to plain `subprocess.run`. A break that survives is a missing test: add it, then re-run.
 - [ ] **Step 4: The checks.** `python -m pytest -n 6` (the whole backend), web typecheck and tests untouched, then `python scripts\gates.py --live` on the clean committed tree: expect `ALL GATES passed`.
 - [ ] **Step 5: Result** appended to this plan, the roadmap and audit rows updated with the real numbers, memory entry, commit. **Ask the owner before any push.**
 

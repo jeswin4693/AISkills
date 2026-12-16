@@ -126,3 +126,174 @@ def test_read_tail_returns_only_the_last_bytes(tmp_path):
     log.write_text("a" * 100 + "END", encoding="utf-8")
     assert core.read_tail(log, 10) == "a" * 7 + "END"
     assert core.read_tail(tmp_path / "missing.log") == ""
+
+
+# ---- Task 2: judging a gate, the table, the last line, the exit code ---------------------------------------------------------------------------------
+
+C = core.Counts
+
+
+def test_a_timeout_is_failed():
+    verdict = core.judge(None, C(100, 0, 0), timed_out=True)  # even a report that looks fine cannot rescue a run that was stopped
+    assert verdict.state == core.FAILED and "timed out" in verdict.detail
+
+
+def test_exit_zero_with_no_report_is_unclear():
+    assert core.judge(0, None).state == core.UNCLEAR
+
+
+def test_exit_one_with_no_report_is_failed():
+    verdict = core.judge(1, None)
+    assert verdict.state == core.FAILED and "exit code 1" in verdict.detail
+
+
+def test_failures_with_exit_zero_are_unclear_not_green():
+    verdict = core.judge(0, C(10, 2, 0))
+    assert verdict.state == core.UNCLEAR and "disagree" in verdict.detail
+
+
+def test_failures_in_the_report_and_a_failing_exit_are_failed():
+    verdict = core.judge(1, C(9051, 2, 49))
+    assert verdict.state == core.FAILED and verdict.detail == "2 failed, 9,000 passed, 49 skipped"
+
+
+def test_a_collection_error_is_failed_not_zero_tests():
+    # Review focus 1: pytest could not import a file (exit 2, 0 tests, 1 error). The failure rule comes before the zero-test rule.
+    verdict = core.judge(2, core.read_junit(gateskit.JUNIT_COLLECTION_ERROR))
+    assert verdict.state == core.FAILED
+
+
+def test_zero_tests_is_never_a_pass():
+    verdict = core.judge(0, core.read_junit(gateskit.JUNIT_NO_TESTS))
+    assert verdict.state == core.UNCLEAR and "0 tests" in verdict.detail
+
+
+def test_all_skipped_is_never_a_pass():
+    verdict = core.judge(0, C(5, 0, 5))
+    assert verdict.state == core.UNCLEAR and "skipped" in verdict.detail
+
+
+def test_failing_exit_with_no_failures_in_the_report_is_unclear():
+    assert core.judge(1, C(10, 0, 0)).state == core.UNCLEAR  # the tool failed and the report shows nothing wrong: they disagree, so no color is claimed
+
+
+def test_vitest_success_false_with_no_failures_is_unclear():
+    assert core.judge(0, C(10, 0, 0, claims_success=False)).state == core.UNCLEAR
+    assert core.judge(0, C(10, 0, 0, claims_success=True)).state == core.PASSED
+
+
+def test_a_gate_without_counts_passes_on_exit_zero_only():
+    assert core.judge(0, None, expects_counts=False).state == core.PASSED
+    verdict = core.judge(1, None, expects_counts=False)
+    assert verdict.state == core.FAILED and "exit code 1" in verdict.detail
+
+
+@pytest.mark.parametrize("reason", ["needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", "no Linux sandbox on this machine", "Docker is not running"])
+def test_a_live_skip_that_names_the_switch_or_the_sandbox_is_unclear(reason):
+    verdict = core.judge(0, C(10, 0, 1, skip_reasons=((reason, 1),)), live=True)
+    assert verdict.state == core.UNCLEAR and reason in verdict.detail
+
+
+def test_a_live_skip_for_another_reason_is_only_shown():
+    assert core.judge(0, C(10, 0, 1, skip_reasons=(("Windows only", 1),)), live=True).state == core.PASSED
+
+
+def test_the_same_skip_in_the_backend_gate_is_only_shown():
+    counts = C(10, 0, 1, skip_reasons=(("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 1),))
+    assert core.judge(0, counts).state == core.PASSED
+
+
+def test_passed_detail_has_thousands_separators_and_skipped_only_when_above_zero():
+    assert core.judge(0, C(9439, 0, 48)).detail == "9,391 passed, 48 skipped"
+    assert core.judge(0, C(1077, 0, 0)).detail == "1,077 passed"
+
+
+def result(state=core.PASSED, *, selected=True, partial="", detail="ok", title="web typecheck", gate="typecheck", seconds=35.0, skip_notes=()):
+    return core.GateResult(id=gate, title=title, state=state, detail=detail, seconds=seconds, selected=selected, partial=partial, skip_notes=skip_notes)
+
+
+def test_exit_code_is_0_only_when_every_selected_gate_passed():
+    assert core.exit_code_for([result(), result(gate="web", title="web unit tests")]) == 0
+
+
+def test_exit_code_1_when_any_selected_gate_failed_even_if_another_is_unclear():
+    assert core.exit_code_for([result(core.UNCLEAR), result(core.FAILED, gate="web")]) == 1
+
+
+@pytest.mark.parametrize("state", [core.UNCLEAR, core.NOT_RUN])
+def test_exit_code_2_for_unclear_or_not_run_selected_gates(state):
+    assert core.exit_code_for([result(), result(state, gate="web")]) == 2
+
+
+def test_a_gate_outside_the_set_does_not_change_the_exit_code():
+    assert core.exit_code_for([result(), result(core.NOT_RUN, selected=False, gate="live")]) == 0
+
+
+def test_an_empty_set_is_never_a_success():
+    assert core.exit_code_for([]) == 2
+    assert core.exit_code_for([result(core.NOT_RUN, selected=False)]) == 2
+
+
+def all_six(**overrides):
+    ids = [("typecheck", "web typecheck"), ("web", "web unit tests"), ("backend", "backend tests"), ("browser", "browser (Edge)"), ("linux", "Linux git"), ("live", "live tests")]
+    return [result(gate=g, title=t, **overrides) for g, t in ids]
+
+
+def test_ALL_GATES_appears_only_when_every_gate_ran_and_passed_with_nothing_partial():
+    assert core.final_line(all_six(), "65a9a39").startswith("ALL GATES passed on commit 65a9a39.")
+    quick = all_six()
+    quick[2] = result(partial="real-git tests left out", gate="backend", title="backend tests")
+    assert "ALL GATES" not in core.final_line(quick, "65a9a39").replace("NOT ALL GATES", "")  # a partial backend run is not the full check
+    no_live = all_six()
+    no_live[5] = result(core.NOT_RUN, selected=False, detail="you did not ask for --live", gate="live", title="live tests")
+    line = core.final_line(no_live, "65a9a39")
+    assert "ALL GATES" not in line.replace("NOT ALL GATES", "") and "NOT ALL GATES" in line and "live tests" in line and "you did not ask for --live" in line
+
+
+def test_the_last_line_names_what_failed_and_what_did_not_run():
+    rows = all_six()
+    rows[2] = result(core.FAILED, detail="2 failed", gate="backend", title="backend tests")
+    rows[4] = result(core.NOT_RUN, detail="uncommitted changes", gate="linux", title="Linux git")
+    line = core.final_line(rows, "65a9a39")
+    assert line.startswith("FAILED: backend tests") and "Linux git (not run)" in line
+    only_unclear = all_six()
+    only_unclear[3] = result(core.UNCLEAR, detail="no readable report", gate="browser", title="browser (Edge)")
+    assert core.final_line(only_unclear, "65a9a39").startswith("NOT GREEN: browser (Edge) (unclear")
+
+
+def test_the_last_line_always_says_what_is_not_part_of_any_mode():
+    for rows in (all_six(), [result(core.FAILED)], [result(core.UNCLEAR)]):
+        assert "Not part of any mode: npm run e2e:phone" in core.final_line(rows, "abc1234")
+
+
+def test_the_table_uses_only_ascii_and_capitalises_every_state_but_passed():
+    rows = [result(), result(core.FAILED, detail="3 failed: café", gate="web", title="web unit tests"), result(core.UNCLEAR, gate="backend", title="backend tests"),
+            result(core.NOT_RUN, gate="linux", title="Linux git", detail="uncommitted changes", seconds=0.0)]
+    table = core.render_table(rows)
+    table.encode("ascii")
+    assert "passed" in table and "FAILED" in table and "UNCLEAR" in table and "NOT RUN" in table
+    assert "caf?" in table
+
+
+def test_the_table_shows_time_partial_and_at_most_three_skip_notes():
+    rows = [result(gate="backend", title="backend tests", seconds=401.0, partial="real-git tests left out", skip_notes=("note A", "note B", "note C", "note D"))]
+    table = core.render_table(rows)
+    assert "6:41" in table and "real-git tests left out" in table
+    assert all(f"note {letter}" in table for letter in "ABC") and "note D" not in table
+
+
+def test_header_line_says_the_linux_gate_reads_only_the_commit_when_the_tree_is_dirty():
+    assert core.header_line("65a9a39", 0) == "Gates on commit 65a9a39 (tree clean)"
+    dirty = core.header_line("65a9a39", 3)
+    assert "3 changed files not committed" in dirty and "Linux git reads only the commit" in dirty
+    assert "1 changed file not committed" in core.header_line("65a9a39", 1)
+
+
+def test_summary_dict_round_trips_through_json():
+    import json
+
+    rows = [result(skip_notes=("2 x no docker",)), result(core.NOT_RUN, selected=False, gate="live", title="live tests", detail="you did not ask for --live")]
+    summary = core.summary_dict(rows, "65a9a39", 2, 0, "the last line")
+    again = json.loads(json.dumps(summary))
+    assert again["commit"] == "65a9a39" and again["changed"] == 2 and again["exit_code"] == 0 and again["final_line"] == "the last line"
+    assert [g["id"] for g in again["gates"]] == ["typecheck", "live"] and again["gates"][0]["skip_notes"] == ["2 x no docker"] and again["gates"][1]["selected"] is False

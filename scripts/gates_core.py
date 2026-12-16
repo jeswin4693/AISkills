@@ -10,7 +10,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 MAX_REPORT_BYTES = 50_000_000  # a report bigger than this is not read (it is "unclear"), so a runaway tool cannot fill the memory
@@ -163,3 +163,139 @@ def read_linux_commit(log_text: str) -> str | None:
     """The commit `scripts/linux-tests.ps1` says it tested. It is not always the first line: a first run prints a message about building its image before it."""
     match = _LINUX_COMMIT.search(log_text)
     return match[1] if match else None
+
+
+# ---- judging a gate -----------------------------------------------------------------------------------------------------------------------------------
+
+PASSED, FAILED, NOT_RUN, UNCLEAR = "passed", "failed", "not run", "unclear"
+_LIVE_SKIP = re.compile(r"SKILLFORGE_LIVE_NETWORK|sandbox|docker", re.IGNORECASE)  # a live test that skipped for one of these did not run what it is for
+
+
+@dataclass(frozen=True)
+class Verdict:
+    state: str
+    detail: str
+
+
+def _numbers(counts: Counts) -> str:
+    text = f"{counts.passed:,} passed"
+    if counts.skipped:
+        text += f", {counts.skipped:,} skipped"
+    return text
+
+
+def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = False, expects_counts: bool = True, live: bool = False) -> Verdict:
+    """The state of one gate from how its tool ended (`exit_code`, None after a timeout) and what its report said. The first rule that fits wins, in this order, and only the last gives `passed`.
+    `expects_counts=False` is for a tool that reports nothing but its exit code (the type check); `live=True` makes a skip that names the live switch or the sandbox a reason to doubt the run."""
+    if timed_out:
+        return Verdict(FAILED, "timed out")
+    if not expects_counts:
+        return Verdict(PASSED if exit_code == 0 else FAILED, f"exit code {exit_code}")
+    if counts is None:
+        if exit_code == 0:
+            return Verdict(UNCLEAR, "exit code 0 but no readable report")
+        return Verdict(FAILED, f"exit code {exit_code} and no readable report")
+    if counts.failed > 0:  # before the zero-test rule: a file that could not be imported is 0 tests and 1 error, and that is a failure
+        if exit_code == 0:
+            return Verdict(UNCLEAR, f"the report says {counts.failed:,} failed but the exit code was 0: they disagree")
+        return Verdict(FAILED, f"{counts.failed:,} failed, {_numbers(counts)}")
+    if exit_code != 0:
+        return Verdict(UNCLEAR, f"exit code {exit_code} but the report shows no failure: they disagree")
+    if counts.claims_success is False:
+        return Verdict(UNCLEAR, "the report says the run did not succeed, though it lists no failed test")
+    if counts.total == 0:
+        return Verdict(UNCLEAR, "0 tests ran")
+    if counts.passed == 0:
+        return Verdict(UNCLEAR, f"every test was skipped ({counts.skipped:,})")
+    if live:
+        for reason, number in counts.skip_reasons:
+            if _LIVE_SKIP.search(reason):
+                return Verdict(UNCLEAR, f"{number:,} live test(s) skipped, so they did not run live: {reason}")
+    return Verdict(PASSED, _numbers(counts))
+
+
+# ---- the result of a gate, the table, the last line, the exit code -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class GateResult:
+    id: str
+    title: str
+    state: str
+    detail: str
+    seconds: float
+    selected: bool  # False: the gate is outside the chosen set (it never ran, and it does not change the exit code)
+    partial: str = ""  # what a quick run left out of this gate, in words
+    skip_notes: tuple[str, ...] = ()  # why tests were skipped, one line each
+    log: str = ""  # the path of this gate's log
+
+
+NOT_IN_ANY_MODE = "Not part of any mode: npm run e2e:phone (the hosted sign-in at phone size; the hosted version is out of scope)."
+MAX_SKIP_NOTES_SHOWN = 3
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode("ascii")  # the Windows console is cp1252: a name from a test must not crash a print
+
+
+def _clock(seconds: float) -> str:
+    whole = int(round(seconds))
+    return f"{whole // 60}:{whole % 60:02d}"
+
+
+def header_line(commit: str, changed: int) -> str:
+    if changed == 0:
+        return f"Gates on commit {commit} (tree clean)"
+    noun = "file" if changed == 1 else "files"
+    return f"Gates on commit {commit} ({changed} changed {noun} not committed: the other gates read the files on disk, Linux git reads only the commit)"
+
+
+def render_table(results: list[GateResult] | tuple[GateResult, ...]) -> str:
+    """One row per gate: title, state (capitals for everything that is not `passed`), time, detail; the skip notes (at most three) under their row."""
+    rows = []
+    for item in results:
+        state = item.state if item.state == PASSED else item.state.upper()
+        took = _clock(item.seconds) if item.state != NOT_RUN else "-"
+        detail = item.detail + (f" ({item.partial})" if item.partial else "")
+        rows.append(f" {item.title:<18} {state:<8} {took:>6}  {detail}")
+        rows.extend(f"      skipped: {note}" for note in item.skip_notes[:MAX_SKIP_NOTES_SHOWN])
+    return _ascii("\n".join(rows))
+
+
+def exit_code_for(results: list[GateResult] | tuple[GateResult, ...]) -> int:
+    """0 only when every gate of the chosen set passed; 1 when one failed; 2 for anything else (not run, unclear, or nothing chosen at all)."""
+    chosen = [item for item in results if item.selected]
+    if not chosen:
+        return 2
+    if any(item.state == FAILED for item in chosen):
+        return 1
+    return 0 if all(item.state == PASSED for item in chosen) else 2
+
+
+def final_line(results: list[GateResult] | tuple[GateResult, ...], commit: str) -> str:
+    """The one sentence a person reads last. "ALL GATES" is said only when every gate, the opt-in one too, ran and passed and none was partial."""
+    chosen = [item for item in results if item.selected]
+    not_green = [item for item in chosen if item.state != PASSED]
+    failed = [item for item in not_green if item.state == FAILED]
+    if failed:
+        line = "FAILED: " + ", ".join(item.title for item in failed) + "."
+        others = [item for item in not_green if item.state != FAILED]
+        if others:
+            line += " Also not green: " + "; ".join(f"{item.title} ({item.state})" for item in others) + "."
+    elif not_green:
+        line = "NOT GREEN: " + "; ".join(f"{item.title} ({item.state}: {item.detail})" for item in not_green) + "."
+    else:
+        left_out = [item for item in results if not item.selected]
+        partial = [item for item in chosen if item.partial]
+        if not left_out and not partial:
+            line = f"ALL GATES passed on commit {commit}."
+        else:
+            reasons = [f"{item.title} not run ({item.detail})" for item in left_out] + [f"{item.title} is partial ({item.partial})" for item in partial]
+            line = f"Passed what was asked ({len(chosen)} of {len(results)} gates). This is NOT ALL GATES: " + "; ".join(reasons) + "."
+    return _ascii(f"{line} {NOT_IN_ANY_MODE}")
+
+
+def summary_dict(results: list[GateResult] | tuple[GateResult, ...], commit: str, changed: int, exit_code: int, final: str) -> dict:
+    """What `summary.json` holds: everything the table shows, in a shape a script can read."""
+    gates = [{**asdict(item), "skip_notes": list(item.skip_notes)} for item in results]
+    return {"commit": commit, "changed": changed, "exit_code": exit_code, "final_line": final, "gates": gates}

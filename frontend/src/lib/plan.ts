@@ -91,7 +91,7 @@ export function sentSummary(form: PlanForm): string {
   if (form.noAi) return "Nothing is sent to a model. Only what the code can measure is planned.";
   const repo = form.repo.trim();
   if (!repo) return "Sent to the model: your task text.";
-  const seen = "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts";
+  const seen = "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, the names of up to 10 files that hold tests";
   // slice CA: a GitHub copy keeps the CLAUDE.md and AGENTS.md at the top of the repository, so their lines ARE sent (this used to say no rule lines are sent)
   return isLinkLike(repo)
     ? `${seen}, and the lines of a CLAUDE.md / AGENTS.md at the top of the repository, if it has one (a GitHub copy leaves out .claude/CLAUDE.md and any symbolic link).`

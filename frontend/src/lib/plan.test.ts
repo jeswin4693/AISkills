@@ -123,7 +123,7 @@ describe("sentSummary", () => {
 
   it("says what a model sees with a folder: names and places, never contents", () => {
     expect(sentSummary(form({ repo: "C:\\code\\shop" }))).toBe(
-      "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, and the lines of the repository's CLAUDE.md / AGENTS.md.",
+      "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, the names of up to 10 files that hold tests, and the lines of the repository's CLAUDE.md / AGENTS.md.",
     );
   });
 
@@ -131,7 +131,7 @@ describe("sentSummary", () => {
     // slice CA: a copy keeps those two files (a probe read 3 rules from one), so the old "no rule lines are sent" was a wrong statement about what leaves this computer
     const s = sentSummary(form({ repo: "https://github.com/owner/repo" }));
     expect(s).toBe(
-      "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, "
+      "Sent to the model: your task text, the names and places (not the contents) of the files and functions it mentions, file and language counts, the names of up to 10 files that hold tests, "
         + "and the lines of a CLAUDE.md / AGENTS.md at the top of the repository, if it has one (a GitHub copy leaves out .claude/CLAUDE.md and any symbolic link).",
     );
     expect(s).not.toContain("no rule lines");

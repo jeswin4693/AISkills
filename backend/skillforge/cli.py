@@ -757,7 +757,7 @@ def _run_plan(args: argparse.Namespace) -> int:
         print(
             "Sent to the model: your task text" + (" and your answers to its earlier questions" if again is not None else "")
             + (", the names and places (not the contents) of the files and functions it mentions, "
-               "file and language counts, and the lines of the repository's CLAUDE.md / AGENTS.md." if args.repo else ".")
+               "file and language counts, the names of up to 10 files that hold tests, and the lines of the repository's CLAUDE.md / AGENTS.md." if args.repo else ".")
             + " Use --no-ai to send nothing.", file=sys.stderr,
         )
     plan = make_plan(

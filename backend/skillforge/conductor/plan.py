@@ -154,7 +154,7 @@ def make_plan(
         not_checked.append("The size reflects only the code your request names. If the work turns out to touch other code, that was not measured.")
     if provider is not None:
         not_checked.append(
-            "The model saw your words, the names and places of what you mentioned, file and language counts, and the lines of your rule files. It saw no file contents."
+            "The model saw your words, the names and places of what you mentioned, file and language counts, the names of up to 10 files that hold tests, and the lines of your rule files. It saw no file contents."
         )
     else:
         not_checked.append("No model was used, so what the request contains and does not say was not read. Only the repository facts were planned.")

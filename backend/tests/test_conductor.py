@@ -622,6 +622,15 @@ def test_with_a_model_the_command_first_says_exactly_what_is_sent(small, monkeyp
     assert "**[BLOCKING]**" in captured.out
 
 
+def test_the_notice_and_the_plan_both_say_the_model_is_also_told_which_files_hold_tests(small, monkeypatch, capsys):
+    # Slice CE: the model is shown the number of files that hold tests and up to ten of their names. What leaves the computer is said before it is sent, and again in the plan.
+    monkeypatch.setattr(cli, "provider_from_env", lambda: model_for(small))
+    assert cli.main(["plan", PROMPT, "--repo", str(small)]) == 0
+    captured = capsys.readouterr()
+    assert "the names of up to 10 files that hold tests" in captured.err
+    assert "the names of up to 10 files that hold tests" in captured.out
+
+
 def test_no_ai_never_asks_for_a_provider(small, monkeypatch, capsys):
     def boom():
         raise AssertionError("a provider was requested")

@@ -8,13 +8,15 @@ from test_conductor import reading
 from skillforge.conductor import make_plan, render_markdown
 from skillforge.conductor.approval import Answers, carry, missing
 from skillforge.conductor.models import Gap, GapAsked, Mention, Reach, Settled, TaskPlan
-from skillforge.conductor.settle import settle_gaps
+from skillforge.conductor.settle import settle_gaps, tidy
 from skillforge.providers import MockProvider
 
 # ---- the judge, on made-up facts ----------------------------------------------------------------------------
 
 
-def gap(question="Which file has it?", kind="where_is_code", about="remove_stock", source="model", blocking=True) -> Gap:
+def gap(question=None, kind="where_is_code", about="remove_stock", source="model", blocking=True) -> Gap:
+    if question is None:  # a question that asks what its label says, and names what `about` names
+        question = f"Which file has {about}?" if kind == "where_is_code" else "Which test file should the new test go in?"
     return Gap(question=question, why="w", blocking=blocking, source=source, kind=kind, about=about)
 
 
@@ -82,6 +84,7 @@ def test_among_several_test_files_the_ones_that_call_the_named_code_by_a_proven_
     g = gap(kind="where_does_the_test_go", about="")
     kept, settled = settle_gaps([g], [], [tied("remove_stock", "tests/test_a.py"), tied("add_stock", "tests/test_a.py")], both)
     assert kept == [] and "proven link" in settled[0].answer and "`tests/test_a.py`" in settled[0].answer
+    assert "reaches" in settled[0].answer and "calls" not in settled[0].answer  # a test that only imports the file counts: the sentence must not say it calls the function
     assert "`remove_stock`" in settled[0].answer and "`add_stock`" in settled[0].answer
     assert settle_gaps([g], [], [tied("remove_stock", *both)], both) == ([g], [])  # two tied test files
     assert settle_gaps([g], [], [tied("remove_stock", "tests/test_a.py"), tied("add_stock", "tests/test_b.py")], both) == ([g], [])  # two, over two names
@@ -95,6 +98,55 @@ def test_the_questions_that_stay_keep_their_order_and_a_settled_one_keeps_the_wh
     c = gap("Third?", kind="other", about="", blocking=False)
     kept, settled = settle_gaps([a, b, c], [sym()], [], [])
     assert kept == [a, c] and [s.question for s in settled] == ["Which file has `remove_stock` and who calls it?"]
+
+
+def test_a_named_target_with_no_proven_test_keeps_the_question_even_when_another_target_has_one():
+    # found by the fresh review: `add_order` has no tied test, so a fact about where the tests of `remove_stock` are says nothing about where ITS new test goes
+    both = ["tests/test_a.py", "tests/test_b.py"]
+    g = gap("Which test file should the new test for add_order go in?", kind="where_does_the_test_go", about="")
+    assert settle_gaps([g], [], [tied("remove_stock", "tests/test_a.py"), tied("add_order")], both) == ([g], [])
+    kept, settled = settle_gaps([g], [], [tied("remove_stock", "tests/test_a.py"), tied("add_order", "tests/test_a.py")], both)
+    assert kept == [] and len(settled) == 1  # every named target is tied, all to the one file: settled
+
+
+def test_a_question_that_does_not_ask_where_stays_even_with_a_label_that_fits_its_subject():
+    # found by the fresh review: a wrong label must not turn a blocking question into a fact about something else
+    shaped = gap("Should remove_stock raise ValueError or return False when there is not enough stock?", kind="where_is_code", about="remove_stock")
+    framework = gap("Which test framework should the new test use, pytest or unittest?", kind="where_does_the_test_go", about="")
+    assert settle_gaps([shaped], [sym()], [], []) == ([shaped], [])
+    assert settle_gaps([framework], [], [], ["tests/test_inventory.py"]) == ([framework], [])
+
+
+def test_the_name_must_be_in_the_question_itself():
+    g = gap("Which file holds the stock ledger?", kind="where_is_code", about="remove_stock")  # a label and a name that the question does not ask about
+    assert settle_gaps([g], [sym()], [], []) == ([g], [])
+    ok = gap("Which file contains the `remove_stock()` function?", kind="where_is_code", about="remove_stock")
+    assert settle_gaps([ok], [sym()], [], [])[0] == []
+
+
+def test_a_settled_question_remembers_whether_it_was_blocking():
+    blocking, other = gap(blocking=True), gap(blocking=False)
+    _, settled = settle_gaps([blocking, other], [sym()], [], [])
+    assert [s.blocking for s in settled] == [True, False]
+
+
+def test_a_mention_the_person_wrote_with_brackets_matches_the_name_the_model_gave():
+    kept, settled = settle_gaps([gap()], [sym(text="remove_stock()")], [], [])
+    assert kept == [] and len(settled) == 1
+
+
+def test_a_question_the_person_already_answered_is_never_settled():
+    where = gap("Which test file should contain the new test case?", kind="where_does_the_test_go", about="")
+    answered = frozenset({tidy("  which TEST file should contain the new test case? ")})
+    assert settle_gaps([where], [], [], ["tests/test_inventory.py"], answered) == ([where], [])
+    assert settle_gaps([where], [], [], ["tests/test_inventory.py"], frozenset())[0] == []
+
+
+def test_the_question_text_is_tidied_the_way_a_plan_made_again_carries_answers():
+    from skillforge.conductor.approval import _tidy
+
+    for text in ("Which file?", "  which   FILE?\n", "ÄÖ  Straße"):
+        assert tidy(text) == _tidy(text)
 
 
 # ---- the plan: a mock model, a throwaway repository ---------------------------------------------------------
@@ -199,4 +251,31 @@ def test_an_answer_still_lines_up_when_a_plan_made_again_settles_a_question(repo
 
 def test_a_settled_question_is_stored_with_the_plan(repo):
     plan = plan_of(repo, ONE_TEST, [WHERE_TEST])
-    assert TaskPlan.model_validate(plan.model_dump()).reading.settled == [Settled(question=WHERE_TEST.question, kind="where_does_the_test_go", answer=plan.reading.settled[0].answer)]
+    assert TaskPlan.model_validate(plan.model_dump()).reading.settled == [Settled(question=WHERE_TEST.question, kind="where_does_the_test_go", answer=plan.reading.settled[0].answer, blocking=True)]
+
+
+def test_with_two_named_functions_and_a_test_for_only_one_the_question_stays(repo):
+    # found by the fresh review: the tests of remove_stock say nothing about where the new test for add_order goes
+    orders = {"orders.py": "def add_order(item):\n    return item\n"}  # no test imports this file
+    other = {"other.py": "def thing():\n    return 1\n", "tests/test_other.py": "from other import thing\n\n\ndef test_thing():\n    assert thing() == 1\n"}
+    request = "Add a test for remove_stock in inventory.py and for add_order in orders.py so that both of them are covered by a test."
+    plan = plan_of(repo, {**ONE_TEST, **other, **orders}, [WHERE_TEST], request)
+    assert [g.question for g in plan.reading.gaps] == [WHERE_TEST.question] and plan.reading.settled == []
+
+
+def test_a_question_the_person_answered_on_an_earlier_plan_is_asked_again_not_settled_over_their_answer(repo):
+    # found by the fresh review: the answer "a new file" must not sit beside the code's "there is one file that holds tests"
+    answer = "Put it in a new file, tests/test_negative.py."
+    first = plan_of(repo, {**ONE_TEST, "tests/test_more.py": TEST_TWO}, [WHERE_TEST, BELOW_ZERO])
+    again = make_plan(REQUEST, provider=MockProvider([reading(gaps=[WHERE_TEST, BELOW_ZERO])]), repo=repo(ONE_TEST), earlier=[(WHERE_TEST.question, answer)])
+    assert [g.question for g in again.reading.gaps] == [WHERE_TEST.question, BELOW_ZERO.question] and again.reading.settled == []
+    carried, questions, _ = carry(first, Answers({0: answer}, {}), again)
+    assert questions == 1 and carried.questions == {0: answer}
+
+
+def test_the_markdown_says_when_a_settled_question_was_blocking(repo):
+    plan = plan_of(repo, ONE_TEST, [WHERE_TEST])
+    assert plan.reading.settled[0].blocking is True
+    assert f"- {WHERE_TEST.question} — The repository has one file that holds tests: `tests/test_inventory.py` (was a blocking question)" in render_markdown(plan)
+    quiet = GapAsked(question="Which test file should hold it?", why="w", blocking=False, kind="where_does_the_test_go", about="")
+    assert "was a blocking question" not in render_markdown(plan_of(repo, ONE_TEST, [quiet]))

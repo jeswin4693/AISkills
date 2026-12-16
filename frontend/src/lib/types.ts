@@ -776,6 +776,8 @@ export interface PlanSettled {
   question: string;
   kind: string;
   answer: string;
+  /** It was a blocking question before the code answered it. Absent from a plan stored before this was kept. */
+  blocking?: boolean;
 }
 
 export interface PlanReading {

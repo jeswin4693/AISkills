@@ -110,7 +110,7 @@ def make_plan(
     resolved = [m for m in mentions if not m.ambiguous and m.target]
     measured = bool(reach)
     code_gaps = intake.code_gaps(mentions, reading.task_type, g is not None, measured)
-    kept, settled = settle.settle_gaps(reading.gaps, mentions, reach, test_files)  # a question the graph answers is shown with its fact, not asked (slice CE)
+    kept, settled = settle.settle_gaps(reading.gaps, mentions, reach, test_files, {settle.tidy(q) for q, _ in pairs})  # a question the graph answers is shown with its fact, not asked (slice CE)
     gaps = sorted([*code_gaps, *kept], key=lambda x: not x.blocking)
     reading = reading.model_copy(update={"gaps": gaps, "settled": settled})
 
@@ -206,7 +206,7 @@ def render_markdown(p: TaskPlan, *, cover: bool = True) -> str:
         out += [f"**Questions** ({len(blocking)} blocking, {len(r.gaps) - len(blocking)} other). Answer these before work starts:", "", *question_lines]
         if r.settled:
             out += ["", "**Answered by the code, not asked** (nothing to approve; if you meant something else, say so in the request and plan again):",
-                    *[f"- {s.question} — {s.answer}" for s in r.settled]]
+                    *[f"- {s.question} — {s.answer}" + (" (was a blocking question)" if s.blocking else "") for s in r.settled]]
         out += ["", "**Assumptions** (not facts: none is used until you approve it):", *_bullets(r.assumptions, lambda a: f"- {a.text} _{a.why}_"), ""]
     else:
         out += ["## 1. What your request contains, and what it does not say", "",

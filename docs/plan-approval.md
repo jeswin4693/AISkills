@@ -77,7 +77,7 @@ After answering, the person can press **Plan again with my answers**: the same r
 - **A chain keeps every answer.** A plan made again from a plan made again is read with the answers the second plan was made from (it does not ask what was already answered, so they are not among its own questions), then with the answers to its own questions; a question asked again under the same words is listed once, with the newer answer. At most 20 are used, and the first 20 in that order are kept.
 - **Refused before a model is asked:** no such plan, no answer to **this plan's own questions** ("Answer at least one question first": the answers it was made from do not count),  the most plans kept, a repository that is not the one the plan was made for. A bad folder or link is refused before the model too.
 - **Unsaved typing is saved first**, as Approve does, so the new plan is made from what is saved, never from what is only on the screen. That save **does change the earlier plan's answers** (its revision and history), as any save does; the route that makes the new plan never writes the earlier plan.
-- **What leaves the computer** is said under the button before anything is sent: with a model, the request, **the answers and the earlier questions they answer**, and the names and places (never the contents); with no model, nothing.
+- **What leaves the computer** is said under the button before anything is sent: with a model, the request, **the answers and the earlier questions they answer**, and the names and places (never the contents), file and language counts and the names of up to 10 files that hold tests; with no model, nothing.
 
 ### The route
 

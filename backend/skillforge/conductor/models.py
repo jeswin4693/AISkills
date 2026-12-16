@@ -91,6 +91,7 @@ class Settled(BaseModel):
     question: str  # the whole question as the model asked it
     kind: str
     answer: str
+    blocking: bool = False  # it WAS blocking: the page and the Markdown say so, so a demoted question stands out
 
 
 class Assumption(BaseModel):

@@ -91,3 +91,12 @@ A settled question leaves `reading.gaps`, so the blocking count, the answer boxe
 ## Left to the builder
 
 Names inside the files, the exact wording of the prompt lines and the settled sentences (tested by what they must contain), and the web layout of the list (follow the existing question list).
+
+## Amendments after the fresh review (2026-12-16)
+
+The design above is kept as it was approved. A reviewer who had not seen the work found three Important problems; the first two change what the design said, so they are written here, not hidden:
+
+1. **"A wrong label can only keep a question" (Limits, first bullet) is false.** A label that does not fit can settle an unrelated question (measured with made-up examples). Added: a question is judged only if it also uses a word that asks where (file, where, folder, directory, path, module, suite, located, defined, placed) and, for `where_is_code`, names the thing. These guards only keep more questions, never settle more. Added: a settled question remembers that it was blocking, and the Markdown and the page say so.
+2. **The test rule looked at all named targets together.** One tested function could settle a question about an untested one. Now every named target must have proven tests, and all in one file. Also: "proven link" for a function includes a test that only imports its file, so the sentence says "reaches", not "calls".
+3. **A plan made again could settle a question the person had already answered.** Such a question is now never settled, so the answer is carried over.
+

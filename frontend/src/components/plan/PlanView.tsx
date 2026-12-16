@@ -231,7 +231,7 @@ export function PlanView({
               <ul className="mt-1 list-disc space-y-1 pl-5">
                 {settled.map((s) => (
                   <li key={s.question}>
-                    {s.question} <span className="text-muted">{s.answer}</span>
+                    {s.question} <span className="text-muted">{s.answer}{s.blocking ? " (was a blocking question)" : ""}</span>
                   </li>
                 ))}
               </ul>

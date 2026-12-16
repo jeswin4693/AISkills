@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { samplePlan } from "@/test/fixtures";
+import type { PlanSettled } from "@/lib/types";
 import { PlanView } from "./PlanView";
 
 // Slice BB task 5. `namedHeading` (lib/plan.ts) is tested as a function; what was never tested is that the PAGE prints what it returns.
@@ -62,12 +63,12 @@ describe("what code does about each stop trigger", () => {
 
 // Slice CE: a question the code already answered is shown as a fact, with nothing to answer or approve. It comes from the server (`reading.settled`), never worked out here.
 
-const SETTLED = [
+const SETTLED: PlanSettled[] = [
   { question: "Which test file should contain the new test case?", kind: "where_does_the_test_go", answer: "The repository has one file that holds tests: `tests/test_inventory.py`" },
   { question: "Which file contains the remove_stock function?", kind: "where_is_code", answer: "`remove_stock` is in `inventory.py` (line 1)" },
 ];
 
-function withSettled(settled: typeof SETTLED | undefined, over = {}) {
+function withSettled(settled: PlanSettled[] | undefined, over = {}) {
   const base = samplePlan();
   return samplePlan({ reading: { ...base.reading, ...(settled ? { settled } : {}) }, ...over });
 }
@@ -88,6 +89,16 @@ describe("the questions the code already answered", () => {
     const at = (start: string) => order.findIndex((t) => t.startsWith(start));
     expect(at("Questions (")).toBeLessThan(at("Answered by the code"));
     expect(at("Answered by the code")).toBeLessThan(at("Assumptions"));
+  });
+
+  it("says a settled question was blocking, so a question that stopped blocking stands out", () => {
+    const plan = withSettled([{ ...SETTLED[0], blocking: true }, SETTLED[1]]);
+    render(<PlanView plan={plan} />);
+    const items = screen.getAllByRole("listitem").filter((li) => li.textContent?.includes("Which"));
+    const first = items.find((li) => li.textContent?.includes(SETTLED[0].question));
+    const second = items.find((li) => li.textContent?.includes(SETTLED[1].question));
+    expect(first?.textContent).toContain("(was a blocking question)");
+    expect(second?.textContent).not.toContain("was a blocking question");
   });
 
   it("does not count them among the questions", () => {

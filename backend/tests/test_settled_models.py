@@ -87,7 +87,7 @@ def test_the_facts_name_the_mentions_and_the_test_files_and_nothing_from_inside_
 
 def test_the_prompt_asks_one_thing_per_question_names_the_kinds_and_says_not_to_ask_where_the_test_goes_when_there_is_one_test_file():
     system = intake.INTAKE_SYSTEM
-    for phrase in ("one thing", "where_is_code", "where_does_the_test_go", "one test file", "about"):
+    for phrase in ("one thing", "offers choices", "where_is_code", "where_does_the_test_go", "one test file", "about"):
         assert phrase in system, phrase
 
 

@@ -23,11 +23,13 @@ The prompt already said "do not ask what the text already answers". The model ig
 
 | Label | The question is settled only when | The fact shown |
 |---|---|---|
-| `where_is_code` | exactly **one** resolved, unambiguous mention of the plan matches `about` (after removing backticks and quotes, a trailing `()` and capital letters) | "`remove_stock` is in `inventory.py` (line 17)" |
-| `where_does_the_test_go` | the repository has exactly **one** file that holds tests; or else the tests tied to the named code by **proven** links are all in exactly one file | "The repository has one file that holds tests: `tests/test_inventory.py`", or "The tests that call `remove_stock` by a proven link are all in `X`" |
+| `where_is_code` | exactly **one** resolved, unambiguous mention of the plan matches `about` (after removing backticks and quotes, a trailing `()` and capital letters), **and** the question itself names that thing and asks where (a word such as file, where, folder, path, module) | "`remove_stock` is in `inventory.py` (line 17)" |
+| `where_does_the_test_go` | the question asks where (the same words), **and** the repository has exactly **one** file that holds tests; or else **every** named code target has proven tests, and all of them are in exactly one file | "The repository has one file that holds tests: `tests/test_inventory.py`", or "Every test that reaches `remove_stock` by a proven link (an import of its file, or a call) is in `X`" |
 | anything else | never | the question stays, as before |
 
-Zero candidates, several candidates, an ambiguous name, a wrong label, an empty `about` or a question the code itself raised: **the question stays**, exactly as it was before this slice.
+Zero candidates, several candidates, an ambiguous name, an empty `about`, a question that does not ask where, a question the code itself raised, or **a question the person already answered on an earlier plan this one is made again from** (so their answer is carried over and the code's fact never sits beside it): **the question stays**, exactly as it was before this slice.
+
+"Proven link" is the graph's own word and means less than it sounds: a test file counts as tied to a function when it **imports the file** that holds the function (up to three steps) or calls it. It need not call that function. So the sentence says "reaches", never "calls". And one named function with no such test (say in a file no test imports) keeps the question, even if another named function has one.
 
 ## What a file that holds tests is
 
@@ -35,7 +37,7 @@ The graph's own rule (`is_test_path`) counts everything inside a `tests/` folder
 
 ## Nothing disappears
 
-A settled question is **not dropped**. It is listed under **Answered by the code, not asked**, with the whole original question and the fact that answered it. There is nothing to approve or answer there. A person who meant something else says so in the request and plans again.
+A settled question is **not dropped**. It is listed under **Answered by the code, not asked**, with the whole original question and the fact that answered it, and **"(was a blocking question)"** when it had been blocking, so a question that stopped blocking stands out. There is nothing to approve or answer there. A person who meant something else says so in the request and plans again.
 
 ```
 ## 2. What it does NOT say
@@ -44,7 +46,7 @@ A settled question is **not dropped**. It is listed under **Answered by the code
 - **[BLOCKING]** What should happen when the stock goes below zero? ...
 
 **Answered by the code, not asked** (nothing to approve; if you meant something else, say so in the request and plan again):
-- Which test file should contain the new test case? — The repository has one file that holds tests: `tests/test_inventory.py`
+- Which test file should contain the new test case? — The repository has one file that holds tests: `tests/test_inventory.py` (was a blocking question)
 ```
 
 It appears in the Markdown plan (the command, the file a suite gets, what the in-app run shows its model) and on the Task Plan page, under the questions. The settled list lives in the stored plan as `reading.settled`. A plan stored before this slice has none, and still loads and shows as it did.
@@ -69,11 +71,16 @@ The walk's two requests, three runs each, with the model the project had set up 
 
 ## Limits (stated, not hidden)
 
-- **The label decides which check runs.** A wrong label can only keep a question, or settle one with a fact that answers a narrower question than the one asked. The settled list shows the whole question beside the fact, so that is visible. A question that joins two asks under one label is handled by the prompt ("one thing per question"), which code cannot verify.
+- **The label decides which check runs, and a wrong label can settle a question it does not fit.** The fresh review showed it: "should `remove_stock` raise ValueError or return False?" labelled `where_is_code` would have been settled with where `remove_stock` is, and "which test framework?" labelled `where_does_the_test_go` with "one file holds tests". Two guards now keep those (the question must name the thing and use a word that asks where), but they are guards on words, so they keep more questions, never fewer, and a question that asks where in an odd way is simply kept. What is left is visible: the whole question is shown beside the fact, with "(was a blocking question)". A question that joins two asks under one label is handled by the prompt ("one thing per question"), which code cannot verify.
 - **"One file that holds tests" is a default, not a promise** that the new test belongs there. A person who wants a new test file says so in the request.
 - **The cap of 8 questions** is applied before settling, so a redundant question can take a slot that a real one could have had.
 - **Only two kinds are judged.** Questions about the goal, the framework, what must not break, or how to verify stay with the person. The model's assumptions keep their approve or reject decision, and an ambiguous name (a question the code itself raises) stays blocking.
+- **The ten names are the first ten in alphabetical order**, so in a big repository they may all come from one folder. The model may take them as typical. The judge uses the full list, never the ten.
 - **The notice before anything is sent** (command, page, and the plan's own note) now says the model is also told the names of up to 10 files that hold tests. Before, it said only the names of what the request mentions, and file and language counts.
+
+## What the fresh review found (and what was done)
+
+A reviewer who had not seen the work found no Critical problem and three Important ones, all fixed test-first: (1) a settled test question could be answered with a fact about a *different* named function; (2) this document and the design claimed "a wrong label can only keep a question", which was false (see Limits); (3) a plan made again could settle a question the person had already answered, and show the code's fact beside their own opposite answer. The same pass made the prompt say that a question that offers choices is still one question ("or" was being read as two), and added a test for a name written with brackets.
 
 ## Where it is
 

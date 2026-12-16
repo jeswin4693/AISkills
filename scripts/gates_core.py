@@ -234,11 +234,11 @@ NOT_IN_ANY_MODE = "Not part of any mode: npm run e2e:phone (the hosted sign-in a
 MAX_SKIP_NOTES_SHOWN = 3
 
 
-def _ascii(text: str) -> str:
+def ascii_only(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii")  # the Windows console is cp1252: a name from a test must not crash a print
 
 
-def _clock(seconds: float) -> str:
+def clock(seconds: float) -> str:
     whole = int(round(seconds))
     return f"{whole // 60}:{whole % 60:02d}"
 
@@ -255,11 +255,11 @@ def render_table(results: list[GateResult] | tuple[GateResult, ...]) -> str:
     rows = []
     for item in results:
         state = item.state if item.state == PASSED else item.state.upper()
-        took = _clock(item.seconds) if item.state != NOT_RUN else "-"
+        took = clock(item.seconds) if item.state != NOT_RUN else "-"
         detail = item.detail + (f" ({item.partial})" if item.partial else "")
         rows.append(f" {item.title:<18} {state:<8} {took:>6}  {detail}")
         rows.extend(f"      skipped: {note}" for note in item.skip_notes[:MAX_SKIP_NOTES_SHOWN])
-    return _ascii("\n".join(rows))
+    return ascii_only("\n".join(rows))
 
 
 def exit_code_for(results: list[GateResult] | tuple[GateResult, ...]) -> int:
@@ -292,7 +292,7 @@ def final_line(results: list[GateResult] | tuple[GateResult, ...], commit: str) 
         else:
             reasons = [f"{item.title} not run ({item.detail})" for item in left_out] + [f"{item.title} is partial ({item.partial})" for item in partial]
             line = f"Passed what was asked ({len(chosen)} of {len(results)} gates). This is NOT ALL GATES: " + "; ".join(reasons) + "."
-    return _ascii(f"{line} {NOT_IN_ANY_MODE}")
+    return ascii_only(f"{line} {NOT_IN_ANY_MODE}")
 
 
 def summary_dict(results: list[GateResult] | tuple[GateResult, ...], commit: str, changed: int, exit_code: int, final: str) -> dict:

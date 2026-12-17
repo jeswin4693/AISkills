@@ -8,6 +8,7 @@ settings) and skip themselves with the reason `git is not on this machine`.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -190,14 +191,38 @@ def test_a_git_lfs_extension_in_the_repository_is_found_but_the_other_lfs_settin
     assert filter_state(tmp_path / "r") == HAS_FILTERS
 
 
+def parse_git_version(text: str) -> tuple[int, int]:
+    """The first two numbers of the first line of `git --version` (`git version 2.53.0.windows.1` is `(2, 53)`). A text with no version in its first line is an error, never a guess."""
+    found = re.search(r"(\d+)\.(\d+)", (text.splitlines() or [""])[0])
+    if found is None:
+        raise ValueError(f"no git version in {text!r}")
+    return int(found.group(1)), int(found.group(2))
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("git version 2.53.0.windows.1", (2, 53)), ("git version 2.47.3", (2, 47)), ("git version 2.9.5", (2, 9)), ("git version 2.50.1 (Apple Git-155)\nsecond line", (2, 50))],
+)
+def test_the_git_version_is_read_from_the_first_line(text, expected):
+    assert parse_git_version(text) == expected
+
+
+def test_a_git_version_with_no_numbers_is_an_error_not_a_guess():
+    with pytest.raises(ValueError):
+        parse_git_version("not git")
+
+
 @needs_git
 def test_a_filter_set_up_through_an_include_in_the_repository_is_found(tmp_path, monkeypatch):
     isolate_git(monkeypatch, tmp_path)
+    version = subprocess.run(["git", "--version"], capture_output=True, text=True, check=False).stdout
+    if parse_git_version(version) < (2, 28):  # the answer was measured on git 2.47 and 2.53; an older git is not claimed
+        pytest.skip(f"this git is {version.strip()}: the question (`config --show-scope --name-only`) was measured on 2.28 and newer only")
     make_repo(tmp_path / "r", {"a.py": b"x = 1\n"})
     extra = tmp_path / "r" / "extra.cfg"
     extra.write_text('[filter "x"]\n\tclean = cat\n', encoding="utf-8")
     git(tmp_path / "r", "config", "include.path", extra.as_posix())
-    assert filter_state(tmp_path / "r") in (HAS_FILTERS, UNKNOWN)  # never NO_FILTERS: found, or at least not trusted
+    assert filter_state(tmp_path / "r") == HAS_FILTERS  # found, not merely "not trusted": UNKNOWN would also have kept `git status` from running, but could not tell the two apart
 
 
 @needs_git

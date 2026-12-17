@@ -49,6 +49,20 @@ python -m skillforge graph dead       <repo>
 
 A function can be named `name`, `Class.method` or `file::name`. An ambiguous name lists the candidates.
 
+### "Unresolved relative imports" in `graph stats`
+
+An import that starts with `./` or `../` and matches no file in the repository counts as unresolved. A stylesheet, a JSON file or an image
+counts too, because the graph only knows code files: `import "./globals.css"` is unresolved even though the file exists.
+`graph stats` names the first three (slice CJ), sorted by file and then by import, and says how many more there are:
+
+```
+Unresolved relative imports: 4 (a.ts: ./nope-a; b.ts: ./nope-b; c.ts: ./nope-c; and 1 more).
+```
+
+With none it says `Unresolved relative imports: 0.`, with no brackets. `--json` has the same three in `unresolved_examples`
+(`"<file>: <import>"`); `unresolved_imports` is still the full total. The graph's rule for "unresolved" did not change: a whole-repository run on
+2026-12-17 had exactly one, `frontend/src/app/layout.tsx` importing `./globals.css`, which is a stylesheet and not a gap in the code.
+
 ## TypeScript path aliases
 
 `import { x } from "@/lib/api"` is neither a package nor a relative path. The project's own `tsconfig.json` (or `jsconfig.json`) says where

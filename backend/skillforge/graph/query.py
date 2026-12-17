@@ -331,6 +331,9 @@ def dead_candidates(g: RepoGraph) -> dict[str, Any]:
     }
 
 
+UNRESOLVED_EXAMPLES = 3  # how many unresolved relative imports `graph stats` names (the count is always the full total)
+
+
 def stats(g: RepoGraph) -> dict[str, Any]:
     kinds: dict[str, int] = {}
     for s in g.symbols.values():
@@ -342,6 +345,9 @@ def stats(g: RepoGraph) -> dict[str, Any]:
     for e in g.edges:
         key = e.kind if e.conf == "resolved" else f"{e.kind} ({e.conf})"
         edge_counts[key] = edge_counts.get(key, 0) + 1
+    # Name the first few, sorted by file and then by import (the parser's own order inside one file is an
+    # internal detail), so "Unresolved relative imports: 1" is never a number you cannot act on.
+    unresolved = [f"{path}: {imp}" for path in sorted(g.gaps) for imp in sorted(g.gaps[path])]
     return {
         "root": g.root,
         "files": len(g.files),
@@ -352,7 +358,8 @@ def stats(g: RepoGraph) -> dict[str, Any]:
         "symbols": kinds,
         "edges": edge_counts,
         "call_sites": g.call_stats,
-        "unresolved_imports": sum(len(v) for v in g.gaps.values()),
+        "unresolved_imports": len(unresolved),
+        "unresolved_examples": unresolved[:UNRESOLVED_EXAMPLES],
         "parse_problems": sum(1 for r in g.files.values() if r.error),
         "commits_read": g.commits,
         "co_change_pairs": len(g.co_change),

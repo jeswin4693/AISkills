@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from skillforge import cli
 from skillforge.graph import query
 
 APP = {
@@ -179,3 +180,50 @@ def test_one_line_helpers_are_not_reported_as_duplicates(graph):
     })
     assert query.duplicates(g)["groups"] == []
     assert len(query.duplicates(g, min_lines=1)["groups"]) == 1
+
+
+# ---- slice CJ: stats names the relative imports that match no file ------------------------------------
+
+TS_IMPORTS = {
+    "web/layout.tsx": 'import "./globals.css";\nimport { a } from "./missing";\nexport const x = 1;\n',
+    "web/globals.css": "body {}\n",
+}
+
+
+def four_files_with_one_missing_import_each() -> dict[str, str]:
+    return {f"{letter}.ts": f'import "./nope-{letter}";\nexport const {letter} = 1;\n' for letter in "dbca"}  # written out of order on purpose
+
+
+def test_stats_names_the_unresolved_relative_imports(graph):
+    s = query.stats(graph(TS_IMPORTS))
+    assert s["unresolved_imports"] == 2
+    assert s["unresolved_examples"] == ["web/layout.tsx: ./globals.css", "web/layout.tsx: ./missing"]
+
+
+def test_stats_shows_at_most_three_examples_in_sorted_file_order(graph):
+    s = query.stats(graph(four_files_with_one_missing_import_each()))
+    assert s["unresolved_imports"] == 4
+    assert s["unresolved_examples"] == ["a.ts: ./nope-a", "b.ts: ./nope-b", "c.ts: ./nope-c"]
+
+
+def test_stats_has_no_examples_when_every_import_resolves(graph):
+    s = query.stats(graph({"a.ts": 'import { b } from "./b";\nexport const a = b;\n', "b.ts": "export const b = 1;\n"}))
+    assert s["unresolved_imports"] == 0 and s["unresolved_examples"] == []
+
+
+def test_the_stats_text_names_the_unresolved_imports_and_counts_the_rest(capsys, repo):
+    code, out, _ = run_stats_cli(capsys, repo(four_files_with_one_missing_import_each()))
+    assert code == 0
+    assert "Unresolved relative imports: 4 (a.ts: ./nope-a; b.ts: ./nope-b; c.ts: ./nope-c; and 1 more)." in out
+
+
+def test_the_stats_text_has_no_empty_brackets_when_nothing_is_unresolved(capsys, repo):
+    code, out, _ = run_stats_cli(capsys, repo({"a.ts": "export const a = 1;\n"}))
+    assert code == 0
+    assert "Unresolved relative imports: 0." in out and "0 (" not in out
+
+
+def run_stats_cli(capsys, root):
+    code = cli.main(["graph", "stats", str(root), "--no-cache", "--no-history"])
+    out = capsys.readouterr()
+    return code, out.out, out.err

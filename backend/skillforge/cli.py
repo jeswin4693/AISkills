@@ -146,6 +146,17 @@ def _loc(item: dict[str, Any]) -> str:
     return f"{item['file']}:{item['line']}" if "line" in item else item["file"]
 
 
+def _unresolved_text(r: dict[str, Any]) -> str:
+    """'4 (a.ts: ./x; b.ts: ./y; c.ts: ./z; and 1 more).' or '0.' - the count always comes first."""
+    total = r["unresolved_imports"]
+    examples = r.get("unresolved_examples", [])
+    if not total or not examples:
+        return f"{total}."
+    more = total - len(examples)
+    named = "; ".join(examples) + (f"; and {more} more" if more > 0 else "")
+    return f"{total} ({named})."
+
+
 def _render_stats(r: dict[str, Any]) -> str:
     levels = r.get("language_levels", {})
     langs = ", ".join(f"{k} {v} ({levels.get(k, '?')})" for k, v in sorted(r["languages"].items())) or "none"
@@ -158,7 +169,7 @@ def _render_stats(r: dict[str, Any]) -> str:
         f"Symbols: {symbols}",
         f"Edges: {edges}",
         "Call sites: " + ", ".join(f"{k} {v}" for k, v in calls.items()),
-        f"Unresolved relative imports: {r['unresolved_imports']}. Files with parse problems: {r['parse_problems']}",
+        f"Unresolved relative imports: {_unresolved_text(r)} Files with parse problems: {r['parse_problems']}",
         "Git: " + (f"{r['commits_read']} commits read, {r['co_change_pairs']} co-change pairs"
                    if r["commits_read"] is not None else "not a git repository"),
     ]

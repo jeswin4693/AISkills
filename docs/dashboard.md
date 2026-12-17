@@ -66,3 +66,62 @@ nothing tested that a very long reason from the model or the sandbox is cut to 2
 * **"Checked" means today's static checks** (the same ones the skill page's rescan runs), not that a skill works: that is what the Testing Lab ([testing-lab.md](testing-lab.md)) is for. The Dashboard does not show a skill's test results; the **Quality Report** ([quality-report.md](quality-report.md)) does, for one version at a time.
 * Not a history: nothing is saved, charted or compared over time.
 * No sandbox is a *To do* with no link: it cannot be fixed from a page (see docs/sandbox-wsl.md).
+
+## The Task Conductor on the Dashboard (slice CI)
+
+Until slice CI the Dashboard knew nothing of the **Task Conductor** (kept plans and task runs): after a plan was kept and a run made it still said "Nothing needs you right now", which was true for what it looked at and silent about the rest
+(found by the third walk, 2026-12-17). Like slice AC it needs **no new server code**: it reads `GET /api/plans` and `GET /api/task-runs`, nothing is asked of a model and nothing is run.
+Design: [superpowers/specs/2026-12-17-dashboard-conductor-ci-design.md](superpowers/specs/2026-12-17-dashboard-conductor-ci-design.md), plan and result: [superpowers/plans/2026-12-17-dashboard-conductor-slice-ci.md](superpowers/plans/2026-12-17-dashboard-conductor-slice-ci.md).
+
+```
+ Needs attention
+   Problem   A run failed: Merge the duplicate customer records
+             The model's answer could not be read. You can try again.
+   To do     Waiting for your answers: Add the tax column to the invoice export
+             1 blocking question and 1 assumption still to settle before it can be approved.
+   To do     Ready for your approval: Round stock counts to whole units
+   To do     A run is waiting for your answer: Send the stock report by email
+             Should the tax also appear in the summary line?
+
+ Task Conductor
+   3 plans (2 open, 1 approved) · 4 runs (1 paused, 1 finished, 1 stopped, 1 failed)
+   RUN   Merge the duplicate customer records            (each row is two lines:
+         [failed]  1 min ago                              the title, then where it stands)
+   RUN   Show the tax on its own line
+         [finished]  2 min ago  2 files with a proposed change
+   ...   (the newest five, plans and runs together)
+```
+
+* **Needs attention** gets four more kinds of item, each linking to **Task Plan**: an open plan **waiting for answers** (a blocking question with no answer, or an assumption with no decision: both are counted in words), an open plan **ready for your approval**,
+  a run **waiting for your answer** or **for your decision** about a limit (the run's own question or sentence is shown), and a **failed run** (a *Problem*, with the reason, and "You can try again." when a retry is offered). A plan that cannot be read is a *Warning*.
+  They come after the scans and builds in the same list, so the ten-item cap and the worst-first order are unchanged.
+* **The Task Conductor card** says how many plans and runs there are, by state, and lists the **newest five** (plans and runs together, by when each last changed), each row linking to Task Plan. It is a card, not an item list: it is where a **finished run** is shown, with how many files it proposed a change to.
+* **A part that cannot be read is said**: if the run list fails, the card and the page's "Something could not be checked" say *The task runs could not be read: ...*, the plans that did arrive are still counted, the runs are **not counted as zero**, and "Nothing needs you right now." is not said.
+  When "nothing needs you" is said, its sentence names only what was really read ("... 3 builds, 2 kept plans, 4 task runs ...").
+* **Turned off is not broken**: the hosted version answers 403 for these routes (the Task Conductor is off there). A 403 on **either** list hides the whole card and says nothing about plans or runs anywhere (it is one switch on the server).
+
+### The rules (in `lib/dashboard.ts`, tested without a browser)
+
+| Rule | Why |
+|---|---|
+| A plan is **ready** only when every blocking question is answered **and** every assumption is decided (the server's own approval rule). A plan with no counts (stored before those fields existed) is neither waiting nor ready: nothing is said. | Never tell a person a plan can be approved when the server would refuse. |
+| A run paused at a **budget** reads differently from one paused with a **question**. | They ask for different things: a decision about a limit, an answer. |
+| An **approved** plan, a run that is **working**, one the person **stopped** and one that **finished** are not items. | Working is progress, stopped is the person's own act, approved waits for nothing. A finished run is not an item because the list cannot say whether its change was read: the item could never go away. |
+| A task's words are shown as **plain text**, cut at 60 characters; an empty task is "(untitled)". | Text from a request is never markup. |
+| One failed list does not hide the other. | Every part loads on its own. |
+
+### Checked
+
+**Tests (2026-12-17).** Web: **30 new unit tests** in `lib/dashboard.test.ts` (51 in the file; every item and row, the counts, the wording, the 403, one list failing, plans with no counts, very long words and markup in a task, an empty task) and **1,113 unit tests** in all with a clean typecheck. The first commit message says 23: that was the count of tests that failed at the red step, not of tests written.
+Browser: the real-Edge suite is **220 of 220** (216 before, four new steps): the card counts the plans and runs as the real API lists them and shows five rows; a faked list (`page.route`) of seven items shows the waiting, ready, paused and failed ones on the attention list with the right words and links and leaves the approved plan, the finished run and the stopped run off it, with the card counting seven and listing five;
+a 500 on the run list is said in the card and the page's note and never becomes "nothing needs you"; a 403 on both lists leaves no card and no complaint. On the old page the four steps fail (216 passed, 4 failed), and five deliberate breaks of the new page were each caught by the step meant for them.
+**Eight deliberate breaks of the logic, all caught** by the unit tests.
+The browser suite also found a **real layout fault**: with the card in place the phone-width page scrolled 43px sideways (a one-column grid grows to the widest line that cannot wrap, here a plan's title). It is fixed with `grid-cols-1`, and each row now has two lines because a three-column desktop gave one-line titles only three letters. The phone-width step used to measure the page while "Needs attention" still said *Loading*; it now waits for the page to settle.
+
+### Limits (said plainly)
+
+* **It sees plans and runs, not what was done to a folder.** A change applied to your folder and not kept or undone is not an item: the run list does not carry that state, and getting it would need one more call per run.
+* **There is no link to one plan**, only to the Task Plan page, which opens a plan from its own list; the Dashboard names the plan by its first words (60 characters), so two plans that start alike look alike.
+* **An item is as old as the run's last change**: a run left paused for a week still shows.
+* **The newest 50 runs only** (the server's list is capped, newest by when the run was made). Plans: every kept plan is on the list (a person at the limit is told to delete some).
+* **A finished run is only in the card**, never on the attention list (see the rules): a finished run whose change you have not read is not flagged.

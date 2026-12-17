@@ -1,6 +1,6 @@
 # The hooks in the VS Code extension's own Claude Code (audit item 2)
 
-**Status (2026-12-17): the automatic part is done and matched the docs. The chat-box check was done by the owner and it FOUND A DEFECT: in the VS Code extension the approval phrase is never recorded when a file is open in the editor** (see "Result of the chat-box check" below). **Fixed in slice CH** ([editor-approval.md](editor-approval.md)): the recorder takes off the extension's own leading `<ide_...>` lines. **Still to do: the owner repeats the 5-minute check on the fixed recorder** (a file open, a selection, no file open): that is the proof, because only a person can type in the extension.
+**Status (2026-12-17): the automatic part is done and matched the docs. The chat-box check was done by the owner and it FOUND A DEFECT: in the VS Code extension the approval phrase is never recorded when a file is open in the editor** (see "Result of the chat-box check" below). **Fixed in slice CH** ([editor-approval.md](editor-approval.md)): the recorder takes off the extension's own leading `<ide_...>` lines. **The owner's repeat in the real chat box then recorded the approval** (marker written, its fingerprint matches the file; see "Result of the repeat chat-box check" below). **Not seen in that repeat:** a selection block and the no-file-open case.
 
 Why this exists: [the limits audit](superpowers/plans/2026-12-14-limits-audit.md) item 2 said the hooks, the approval and the suite "were never tried in a real Claude Code session", and a guard that never fires fails silently. Every earlier proof ([enforcement.md](enforcement.md), [approval-marker.md](approval-marker.md)) used the terminal's Claude Code 2.1.325, one question per `claude -p` call. The VS Code extension carries **its own** Claude Code (2.1.351 is the installed one; VS Code marks 2.1.348 obsolete), so the question was whether that program loads the hooks and behaves the same.
 
@@ -90,6 +90,21 @@ The real recorder ran (its one line reached the model: `record-approval: not rec
 
 **What it means:** anyone using the extension with a file open can never record an approval. The guard keeps saying "type exactly: approve <task> design", the person does, and nothing happens: a silent dead end. In the terminal (`claude -p`) it works, which is why every earlier proof passed. This is the defect item 2 was written to find. The owner chose to fix it by taking off only the extension's own leading blocks and still requiring the rest to be exactly the phrase (slice CH, [design](superpowers/specs/2026-12-17-editor-approval-design.md)).
 
+## Result of the repeat chat-box check (owner, 2026-12-17 14:19 local, fixed recorder)
+
+**The defect is fixed in the real chat box, in exactly the case that failed.** The owner sent `approve task-5ed0a76b design` in the extension's chat, in the scratch project, with `notes.txt` open (and, as asked, its first line selected). The logging hook received **the same 186 characters as the first time** (the `<ide_opened_file>` note, a line break, the phrase), and this time the fixed recorder **wrote the marker**:
+
+- `approvals/design.json`: `format` 1, `task` task-5ed0a76b, `phase` design, `file` 02-design.md, `approved_at` 08:49:32Z (the log says 14:19:32 local, the same moment), `sha256` f52c370d... .
+- I read the marker and the file myself: the SHA-256 of `02-design.md` as it stood is the same value, so the approval would apply to that exact file. The chat's own model said the approval was recorded and recomputed the same fingerprint.
+
+**What the repeat did not show** (said plainly, not hidden):
+
+- **Only one prompt was logged.** The second send, with every editor tab closed (no file open), was not made or did not reach the hook, so that case is still unmeasured. The rule needs nothing from it: with no note in front there is nothing to take off, and a plain phrase was already proved to record (terminal, and the 8-of-8 proof with the extension's own program).
+- **No selection block reached the hook**, although the first line was meant to be selected. Whether the selection was still active when the message was sent is not known, and a selection as a hook receives it has still not been seen. The rule does not depend on its exact form (any `<ide_...>` block that closes with its own tag is taken off); if the extension sends a selection in another form, an approval with a selection would be refused with the fixed line, and [editor-approval.md](editor-approval.md) is where to look.
+
+Evidence kept in the scratchpad of the working session (not in the repository): the logged prompt and the marker.
+
 ## Cleanup
 
-Done by me when the result is in: `C:\dev\hook-run` (the toy, the suite, the walk's logs, the chat-box project and log), and the plugin data folder `task-5ed0a76b-inline` that the runs created under `%USERPROFILE%\.claude\plugins\data`. Nothing was written to your user settings, `installed_plugins.json` or `known_marketplaces.json` (checked: no mention of the task). Two other folders there (`probe-ups-inline`, `task-ab12cd34-inline`) come from earlier probes and are not touched by this run.
+
+Done by me on 2026-12-17 after the repeat result: `C:\dev\hook-run` (the toy, the suite, the walk's logs, the chat-box project and log) and `C:\dev\hook-run2` were emptied or removed, and the plugin data folder `task-5ed0a76b-inline` that the runs created under `%USERPROFILE%\.claude\plugins\data` was removed. **One empty folder is left: `C:\dev\hook-run\chatbox`, because the owner's VS Code window still has it open; it can be deleted (with `C:\dev\hook-run`) once that window is closed.** Nothing was written to your user settings, `installed_plugins.json` or `known_marketplaces.json` (checked: no mention of the task). Two other folders there (`probe-ups-inline`, `task-ab12cd34-inline`) come from earlier probes and are not touched by this run.

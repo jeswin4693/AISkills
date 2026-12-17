@@ -13,9 +13,12 @@ from __future__ import annotations
 
 import importlib.util
 import time
+from pathlib import Path
 
 import pytest
-from test_record_approval import PHRASE, RECORDER, TASK, no_marker, put, read_marker, record, recorder_world, silent, told
+from test_record_approval import PHRASE, RECORDER, TASK, no_marker, put, read_marker, record, recorder_world, script_of, silent, told
+
+from skillforge.hookcatalog.catalogue import accepts, get_entry, script_hash
 
 OPENED = (
     "<ide_opened_file>The user opened the file c:\\dev\\hook-run\\chatbox\\notes.txt in the IDE. "
@@ -49,6 +52,7 @@ RECORDS = {
     "opened file then a selection": OPENED + "\n" + selection("line one\nline two") + "\n" + PHRASE,
     "a long selection": selection("x = 1\n" * 8000) + "\n" + PHRASE,
     "another block name": "<ide_diagnostics>2 problems</ide_diagnostics>\n" + PHRASE,
+    "a tag name of exactly 30 letters": f"<ide_{'a' * 30}>x</ide_{'a' * 30}>\n" + PHRASE,
     "eight blocks": "".join(f"<ide_a{'b' * n}>x</ide_a{'b' * n}>\n" for n in range(8)) + PHRASE,
 }
 
@@ -83,6 +87,11 @@ SLIPS = {
     "more words after": OPENED + "\n" + PHRASE + " now",
     "a capital letter": OPENED + "\nApprove " + TASK + " design",
     "the phrase, then the block": PHRASE + "\n" + OPENED,
+    "a non-breaking space after the block (only spaces, tabs and line breaks go with it)": OPENED + "\u00a0" + PHRASE,
+    "a vertical tab after the block": OPENED + "\x0b" + PHRASE,
+    "a form feed after the block": OPENED + "\x0c" + PHRASE,
+    "a digit in the tag name": "<ide_a1>x</ide_a1>\n" + PHRASE,
+    "a typo after a long selection still gets the fixed line": selection("x" * 5000) + "\n" + PHRASE + ".",
     "a word, then the block, then the phrase": "hello\n" + OPENED + "\n" + PHRASE,
     "a space before the block": " " + OPENED + "\n" + PHRASE,
     "a block under another tag: system-reminder": "<system-reminder>x</system-reminder>\n" + PHRASE,
@@ -167,7 +176,8 @@ def load_recorder():
         ("<ide_a>x</ide_a><ide_b>y</ide_b>hello", "hello"),
         ("<ide_a>x</ide_a>hello<ide_b>y</ide_b>", "hello<ide_b>y</ide_b>"),  # only blocks at the start
         (" <ide_a>x</ide_a>hello", " <ide_a>x</ide_a>hello"),
-        ("<ide_a>x</ide_a</ide_a>hello", "hello"),  # the first closing tag ends the block
+        ("<ide_a>x</ide_a</ide_a>hello", "hello"),  # `</ide_a` followed by `<` is not a closing tag, so the only real one is the second
+        ("<ide_a>x</ide_a>y</ide_a>hello", "y</ide_a>hello"),  # two real closing tags: the FIRST ends the block
         ("<ide_a>x</ide_b>hello", "<ide_a>x</ide_b>hello"),
         ("<ide_a>never closed", "<ide_a>never closed"),
         ("<ide_>x</ide_>hello", "<ide_>x</ide_>hello"),  # a name needs at least one letter after ide_
@@ -175,3 +185,23 @@ def load_recorder():
 )
 def test_typed_text_takes_off_only_whole_blocks_at_the_start(prompt, left):
     assert load_recorder().typed_text(prompt) == left
+
+
+# ---- the first recorder (slice BN), kept as a fixture ---------------------------------------------------------------------------------------------
+
+FIRST = Path(__file__).parent / "fixtures" / "record_approval_rev1.py"
+
+
+def test_the_first_recorder_is_still_accepted_by_the_catalogue_but_is_not_the_current_one():
+    old = FIRST.read_bytes()
+    entry = get_entry("record-approval")
+    assert accepts(entry, old) and script_hash(old) in entry.earlier and script_hash(old) != entry.sha256
+
+
+def test_the_first_recorder_still_refuses_the_editors_note_which_is_why_an_older_suite_must_be_built_again(tmp_path):
+    world = recorder_world(tmp_path)
+    put(world, "02-design.md")
+    script_of(world).write_bytes(FIRST.read_bytes())
+    told(record(world, OPENED + "\n" + PHRASE), "not recorded", "exactly")
+    no_marker(world)
+    told(record(world, PHRASE), "was recorded")  # in a terminal it works, as it always did

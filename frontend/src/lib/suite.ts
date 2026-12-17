@@ -57,11 +57,11 @@ export const HOOK_CHOICE_TEXT =
   "It does not see shell commands or any other tool, so it is not a security boundary. This page installs nothing and changes none of your settings: the hook runs only if you load the suite. " +
   "If the plan has phases you approve (a feature or a complex task), the suite also carries a second hook that records your approval of a phase when you type exactly approve <task> <phase>. " +
   "The first hook then also holds back the later phase files and the plan's allowed files until you have typed that approval. " +
-  "The second hook reads every prompt you send while the suite is loaded, acts only on those exact words (the lines an editor puts in front of your message, such as the open file, are ignored), and keeps nothing but the marker file it writes. That marker is a record, not a signature.";
+  "The second hook reads every prompt you send while the suite is loaded, acts only on those exact words (a block an editor puts in front of your message, such as the open file, is ignored; any block with an <ide_...> tag at the very start is treated that way), and keeps nothing but the marker file it writes. That marker is a record, not a signature.";
 
 /** Said under the second hook of a built suite (slice BN): what it does with a prompt, what it writes, and what it is not. The server's own summary is shown above it. */
 export const RECORDER_NOTE =
-  "It runs on the computer where you load the suite, with your permissions, on every prompt you send: it does nothing unless what you type is exactly the words in the table below for a phase you approve (the lines an editor puts in front of your message, such as the open file, are ignored). " +
+  "It runs on the computer where you load the suite, with your permissions, on every prompt you send: it does nothing unless what you type is exactly the words in the table below for a phase you approve (a block an editor puts in front of your message, such as the open file, is ignored; any block with an <ide_...> tag at the very start is treated that way). " +
   "Then it writes one small file in the task folder (the phase, the fingerprint of the file you approved, the time). A command Claude runs in the shell can write the same file, so it is a record, not a signature. " +
   "It never blocks what you type.";
 

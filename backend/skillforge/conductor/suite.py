@@ -301,7 +301,7 @@ def _readme_approvals(name: str) -> list[str]:
         "## Approvals",
         "",
         "- **What it does:** a second hook, `record-approval`, looks at each prompt you send while the plugin is loaded and acts only when what you type is exactly "
-        "`approve <task> <phase>` (the lines an editor extension puts in front of your message, such as the open file, are ignored) for a phase the plan asks you to approve (the entry skill's table lists them, and each phase's skill gives the exact words). It then writes "
+        "`approve <task> <phase>` (a block an editor extension puts in front of your message, such as the open file, is ignored; the hook recognises such a block by its `<ide_...>` tag, so a pasted block with that tag counts as one too) for a phase the plan asks you to approve (the entry skill's table lists them, and each phase's skill gives the exact words). It then writes "
         f"`.skillforge/tasks/{name}/approvals/<phase>.json`: the phase, the SHA-256 of the file you approved, and the time. The guard refuses the next phase's file, and changes to the allowed files "
         "when the code comes next, until that record exists. If the approved file changes afterwards, the record no longer counts and you type the words again.",
         "- **What it keeps:** nothing else. It does not store, send or log your prompts, and it answers every other prompt with nothing. It never blocks a prompt.",

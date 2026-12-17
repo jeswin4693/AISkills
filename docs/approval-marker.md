@@ -76,7 +76,7 @@ Everything else is as it was: it fails closed, starts no program, uses no networ
 - **Each marker is tied to its own file only.** If an earlier file is changed and approved again, the later approvals still stand (they are not read again), although the later files may have been written against the old text. The person who approves an early file again should say so in the next prompt and look at the later ones.
 - **An approval typed after the code binds the text file, not the code** (the review phase approves `0N-review.md`, which says nothing is proved about the code itself).
 - **A marker counts whoever wrote it.** The guard checks the content of the marker and the hash of the file, not where the marker came from, so a task folder copied from another machine or committed to a repository brings its approvals with it.
-- **The editor extension was not tried.** Everything here was tried with Claude Code in a terminal (`claude -p`); that a prompt typed in the Visual Studio Code extension reaches the hook as it typed is expected and **not shown**.
+- **A prompt typed in the editor's chat box was not tried.** The extension's own Claude Code (2.1.351) was run with `claude -p` on 2026-12-17 and behaved the same (the phrase, the marker, the void after a change, the new approval: [hook-manual-run.md](hook-manual-run.md)); that the chat box hands the typed words to the hook **unchanged** (it may add editor context) is expected and **not shown yet**.
 - The recorder reads **every prompt the person sends while the suite is loaded**, with the person's permissions, and acts only on the exact words. That is the cost, and the page says it before the box is ticked.
 
 ## What is checked when the suite is built
@@ -103,6 +103,8 @@ A real tier 2 suite was made with the product's own builder (all its build check
 | What the model sees | the phrase, with hook events in the stream | the recorder's line reached the model (`... was recorded for 02-design.md (sha256 38f2fba41205). The next phase may start.`) and the model said it would start the next phase |
 
 **Not tried through Claude Code:** a tier 3 plan (the code covers it by tests), the recorder refusing an approval **out of order** (tried by the build's proof and by tests, which run the recorder as a real process), macOS and Linux, an interactive session, a scheduled or looped prompt, a nested `claude`, and **whether an agent that is allowed to use a shell writes a marker itself** (in these runs only the file tools were allowed; the limit above says it can).
+
+**Repeated with the editor extension's own Claude Code (2.1.351, 2026-12-17, `claude -p`):** a forged marker (with the task folder present; the case with no task folder yet was not repeated), the refusals before approval, the phrase (marker with the file's `sha256`), the writes after approval, the void after a change to the approved file and the new approval after typing the phrase again all matched the table above ([hook-manual-run.md](hook-manual-run.md)). A shell command writes an arbitrary file past the guard (shown); a forged marker with the right hash was still not tried.
 
 ## What it costs in tokens
 

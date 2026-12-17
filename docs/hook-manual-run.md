@@ -1,6 +1,6 @@
 # The hooks in the VS Code extension's own Claude Code (audit item 2)
 
-**Status (2026-12-17): the automatic part is done and matched the docs; one 5-minute part needs a person and has not been done yet** (see "The part only a person can do" below).
+**Status (2026-12-17): the automatic part is done and matched the docs. The chat-box check was done by the owner and it FOUND A DEFECT: in the VS Code extension the approval phrase is never recorded when a file is open in the editor** (see "Result of the chat-box check" below). A second short round (a selection, no file open) is wanted before the fix is designed.
 
 Why this exists: [the limits audit](superpowers/plans/2026-12-14-limits-audit.md) item 2 said the hooks, the approval and the suite "were never tried in a real Claude Code session", and a guard that never fires fails silently. Every earlier proof ([enforcement.md](enforcement.md), [approval-marker.md](approval-marker.md)) used the terminal's Claude Code 2.1.325, one question per `claude -p` call. The VS Code extension carries **its own** Claude Code (2.1.351 is the installed one; VS Code marks 2.1.348 obsolete), so the question was whether that program loads the hooks and behaves the same.
 
@@ -77,6 +77,18 @@ How I read it:
 | exactly the phrase, both times | the chat box adds nothing the hook sees: approval works as designed in the extension |
 | the phrase plus other text (a file name, the selection) | the recorder records **nothing** in the extension. That is a real defect for anyone using the extension. The fix needs a failing test first, and it is a design decision for you (loosening "the whole prompt is exactly the phrase" weakens the rule), so I would bring it to you before changing it |
 | no line at all | the extension did not run the project's hooks (for example the folder was not trusted): note that |
+
+## Result of the chat-box check (owner, 2026-12-17 12:05, extension 2.1.351)
+
+**The extension adds editor context to the prompt, and the recorder refuses it.** The owner had `notes.txt` open and typed `approve task-5ed0a76b design`. The logging hook received (186 characters, shown with `\n` for the line break):
+
+```
+<ide_opened_file>The user opened the file c:\dev\hook-run\chatbox\notes.txt in the IDE. This may or may not be related to the current task.</ide_opened_file>\napprove task-5ed0a76b design
+```
+
+The real recorder ran (its one line reached the model: `record-approval: not recorded: that is not exactly the approval words. The person must type exactly: approve task-5ed0a76b <phase>, and nothing else in th...`) and **wrote no marker**: there is no `approvals` folder. Both the log and the chat's own transcript show **one** prompt, so only the "file open" case was measured. **Not yet measured:** a selection (an `<ide_selection>` block is expected, but its exact form in what a hook receives was not seen) and no file open at all.
+
+**What it means:** anyone using the extension with a file open can never record an approval. The guard keeps saying "type exactly: approve <task> design", the person does, and nothing happens: a silent dead end. In the terminal (`claude -p`) it works, which is why every earlier proof passed. This is the defect item 2 was written to find. It is not fixed yet: a fix changes an approval rule, so it is the owner's decision (the options are in the slice's design, not here).
 
 ## Cleanup
 

@@ -13,6 +13,11 @@ Checked 2026-11-17 on the dev machine (Windows 11 Enterprise, PowerShell).
 - Dependencies are pinned in `backend/requirements.txt` (`anthropic`, `openai`, `pydantic`, `python-dotenv`).
 - Python 3.14 is the machine default but was not used, because some packages lack 3.14 builds.
 
+## Line endings (found by the third walk, 2026-12-17)
+
+- Git for Windows sets `core.autocrlf=true` for the whole machine, so a **fresh clone holds every text file with `\r\n`**, while this working tree is mixed (a file written by a tool here has `\n`). Check with `git ls-files --eol <file>` (`i/` is the repository's copy, `w/` the one on disk); `grep -c $'\r'` is not reliable in Git Bash.
+- So a test that compares **a file of this repository, as raw bytes, with what the product made from it** passes in this tree and fails on a fresh clone. The suite's script (`suite_assets/token_plan.py`) was the one such test (the walk's only failing backend test); the product makes its bytes with `\n` on every machine, on purpose. Compare as `\n` text, and pin the Windows form with a test that reads the file as a Windows checkout holds it (`test_a_checkout_that_holds_the_script_with_windows_line_endings_...`), never by changing the file on disk.
+
 ## LLM provider
 
 - First provider: **Google Gemini**, using the project owner's own API key, through Gemini's

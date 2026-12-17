@@ -313,9 +313,27 @@ def test_the_manifest_is_a_plugin_manifest_for_this_suite(root):
 def test_the_script_in_the_suite_is_the_fixed_file_of_this_repository_never_filled_in_from_the_plan(root):
     from pathlib import Path
 
-    fixed = Path(token_plan.__file__).read_bytes()
+    # The suite's bytes are the same on every machine (its newlines are always "\n"), so the file is compared as "\n" text: git on Windows may hold it here with "\r\n" (the third walk's fresh clone did).
+    fixed = Path(token_plan.__file__).read_bytes().replace(b"\r\n", b"\n")
     assert build_suite(plan_for(root, 2), "# x", approval_of(plan_for(root, 2))).files[f"skills/{NAME}/scripts/token_plan.py"] == fixed
     assert build_suite(planted_plan := plan_for(root, 3), "# x", approval_of(planted_plan)).files[f"skills/{NAME}/scripts/token_plan.py"] == fixed
+
+
+def test_a_checkout_that_holds_the_script_with_windows_line_endings_makes_the_same_script_in_the_suite(root, monkeypatch):
+    """The third walk: a fresh Windows clone holds every file with "\\r\\n", and one test compared the suite's script with the raw file. Here the file is READ as such a checkout holds it, on any machine."""
+    from pathlib import Path
+
+    real_read = Path.read_bytes
+    lf = real_read(Path(token_plan.__file__)).replace(b"\r\n", b"\n")
+
+    def read_as_a_windows_checkout_holds_it(self):
+        data = real_read(self)
+        return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n") if self.name == "token_plan.py" and self.parent.name == "suite_assets" else data
+
+    monkeypatch.setattr(Path, "read_bytes", read_as_a_windows_checkout_holds_it)
+    assert b"\r\n" in read_as_a_windows_checkout_holds_it(Path(token_plan.__file__))  # the double really gives the Windows form
+    script = build_suite(plan_for(root, 2), "# x", approval_of(plan_for(root, 2))).files[f"skills/{NAME}/scripts/token_plan.py"]
+    assert script == lf and b"\r" not in script
 
 
 def write_plan(tmp_path, budget=1000, reads=((" src/util.py", 300), ("src/app.py", 200))):

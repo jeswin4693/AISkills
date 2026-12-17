@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attentionItems, buildLabel, conductorOverview, libraryOverview, MAX_ATTENTION, moreItemsText, readConductor, taskLabel } from "./dashboard";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, lookedAt, MAX_ATTENTION, moreItemsText, readConductor, taskLabel } from "./dashboard";
 import type { BuildSummary, PlanSummary, RescanResult, ScanFinding, ScanStatus, SkillSummary, TaskRunStatus, TaskRunSummary, VersionInfo, VersionScan } from "./types";
 
 const finding = (name: string, status: ScanFinding["status"] = "failed"): ScanFinding => ({ status, name, detail: `${name} detail`, was: "passed" });
@@ -387,5 +387,89 @@ describe("moreItemsText", () => {
   it("says how many items the list left out and names every place they can be: the plans and runs are cut first, so Task Plan is one of them", () => {
     expect(moreItemsText(1)).toBe("…and 1 more item. Open the Library, the builds and Task Plan to see them.");
     expect(moreItemsText(3)).toBe("…and 3 more items. Open the Library, the builds and Task Plan to see them.");
+  });
+});
+
+// ---- slice CJ: the small clean-up after slice CI ------------------------------------------------------------------------------------
+
+const lonePair = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/; // half of an emoji, on its own
+const failedDetail = (over: Partial<TaskRunSummary>) => attentionItems({ ...quiet, runs: [run("r1", "failed", over)] }).items[0].detail;
+
+describe("lookedAt", () => {
+  it("says what 'nothing needs you' was worked out from, in a fixed order, and names only the lists that were read", () => {
+    expect(lookedAt({ checkedVersions: 22, builds: 3, plans: 2, runs: 4 }).join(", ")).toBe("today's checks on 22 stored versions, 3 builds, 2 kept plans, 4 task runs, the model and the sandbox");
+    expect(lookedAt({ checkedVersions: 1, builds: 1, runs: 1 }).join(", ")).toBe("today's checks on 1 stored version, 1 build, 1 task run, the model and the sandbox");
+    expect(lookedAt({ checkedVersions: 1, builds: 1, plans: 1 }).join(", ")).toBe("today's checks on 1 stored version, 1 build, 1 kept plan, the model and the sandbox");
+    expect(lookedAt({ checkedVersions: 0, builds: 0 }).join(", ")).not.toMatch(/kept plan|task run/);
+    expect(lookedAt({ checkedVersions: 0, builds: 0, plans: 0, runs: 0 })).toContain("0 kept plans"); // read and empty is not the same as not read
+  });
+});
+
+describe("conductorOverview: rows the server should never send", () => {
+  it("orders by the real time, not by the text of it, and puts a row with no usable time last without disturbing the others", () => {
+    const got = conductorOverview(
+      [plan("p-late", { updated_at: "2026-12-17T10:00:00.500+00:00" }), plan("p-blank", { updated_at: "" })],
+      [run("r-early", "working", { updated_at: "2026-12-17T11:00:00.000000+01:00" }), run("r-junk", "working", { updated_at: "not a date" })],
+    );
+    // the plan is half a second after the run (the same clock), though its text sorts before the run's
+    expect(got.recent.map((r) => r.key)).toEqual(["plan:p-late", "run:r-early", "plan:p-blank", "run:r-junk"]);
+    const same = "2026-12-17T10:00:00Z";
+    const ties = conductorOverview([plan("a", { updated_at: same }), plan("b", { updated_at: same }), plan("x", { updated_at: "" }), plan("y", { updated_at: "" })], [run("c", "working", { updated_at: same })]);
+    expect(ties.recent.map((r) => r.key)).toEqual(["plan:a", "plan:b", "run:c", "plan:x", "plan:y"]);
+  });
+
+  it("shows a run whose status it does not know by that word, neutral, with no attention item and no empty brackets in the counts", () => {
+    const odd = run("r1", "exploded" as unknown as TaskRunStatus);
+    const got = conductorOverview([], [odd]);
+    expect(got.recent[0]).toMatchObject({ key: "run:r1", state: "exploded", tone: "neutral", detail: "" });
+    expect(got.counts).toBe("1 run");
+    expect(attentionItems({ ...quiet, runs: [odd] })).toEqual({ items: [], more: 0 });
+  });
+
+  it("gives a paused run with no text, a failed run with no error and a request with no words a plain sentence instead of failing", () => {
+    const noQuestion = run("r1", "paused", { pause: { kind: "question", meter: "" } as unknown as TaskRunSummary["pause"] });
+    const noBudget = run("r2", "paused", { pause: { kind: "budget", meter: "model" } as unknown as TaskRunSummary["pause"] });
+    const details = attentionItems({ ...quiet, runs: [noQuestion, noBudget] }).items.map((i) => i.detail);
+    expect(details).toEqual(["Open Task Plan to answer it.", "It has used most of a limit. Open Task Plan to go on or to stop it."]);
+    for (const error of [undefined, "", "   \n "]) expect(failedDetail({ error: error as unknown as string })).toBe("Open Task Plan to see why.");
+    const untitled = attentionItems({ ...quiet, plans: [ready("p1", { task: undefined as unknown as string })], runs: [run("r3", "failed", { task: null as unknown as string })] });
+    expect(untitled.items.map((i) => i.title)).toEqual(["A run failed: (untitled)", "Ready for your approval: (untitled)"]);
+    expect(conductorOverview([plan("p1", { task: undefined as unknown as string })], []).recent[0].label).toBe("(untitled)");
+  });
+});
+
+describe("attentionItems: sentences", () => {
+  it("says a plan that is ready has every blocking question answered AND every assumption decided", () => {
+    const { items } = attentionItems({ ...quiet, plans: [ready("p1")] });
+    expect(items[0].detail).toBe("Every blocking question is answered and every assumption decided. Open Task Plan to read the plan and approve it.");
+  });
+
+  it("puts exactly one full stop before 'You can try again.', and none where the error already ends a sentence", () => {
+    expect(failedDetail({ error: "Timeout", retryable: true })).toBe("Timeout. You can try again.");
+    expect(failedDetail({ error: "Failed (code 2)", retryable: true })).toBe("Failed (code 2). You can try again.");
+    expect(failedDetail({ error: "Stopped at step 3  ", retryable: true })).toBe("Stopped at step 3. You can try again.");
+    expect(failedDetail({ error: "Timed out.", retryable: true })).toBe("Timed out. You can try again.");
+    expect(failedDetail({ error: "Could it be the key?", retryable: true })).toBe("Could it be the key? You can try again.");
+    expect(failedDetail({ error: "x".repeat(300), retryable: true })).toBe(`${"x".repeat(199)}… You can try again.`);
+    expect(failedDetail({ error: "Open the log", retryable: false })).toBe("Open the log"); // nothing follows it, so nothing is added
+  });
+});
+
+describe("cuts that count what a person sees", () => {
+  it("cuts a request of emoji at 60 characters, never between the two halves of one, and calls a blank or missing one untitled", () => {
+    const label = taskLabel("😀".repeat(70));
+    expect(Array.from(label)).toHaveLength(60);
+    expect(label.endsWith("😀…")).toBe(true);
+    expect(label).not.toMatch(lonePair);
+    expect(taskLabel("   ")).toBe("(untitled)");
+    expect(taskLabel(null)).toBe("(untitled)");
+    expect(taskLabel(undefined)).toBe("(untitled)");
+  });
+
+  it("cuts a long detail of emoji at 200 characters the same way", () => {
+    const detail = failedDetail({ error: "😀".repeat(250) });
+    expect(Array.from(detail)).toHaveLength(200);
+    expect(detail.endsWith("😀…")).toBe(true);
+    expect(detail).not.toMatch(lonePair);
   });
 });

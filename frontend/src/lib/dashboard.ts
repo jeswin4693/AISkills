@@ -37,11 +37,16 @@ const LABEL_LENGTH = 60;
 const DETAIL_LENGTH = 200;
 const RANK: Record<AttentionTone, number> = { bad: 0, warn: 1, info: 2 };
 
-/** One line to call a request by: its first words (one space between them), cut with an ellipsis, or "(untitled)" when there are none. */
-export function taskLabel(text: string): string {
-  const words = text.split(/\s+/).filter(Boolean).join(" ");
-  if (!words) return "(untitled)";
-  return words.length <= LABEL_LENGTH ? words : `${words.slice(0, LABEL_LENGTH - 1)}…`;
+/** The first `n` characters of `text` as a person counts them (an emoji is one, not two halves), with "…" as the last of the `n` when it was cut. */
+function clip(text: string, n: number): string {
+  const chars = Array.from(text);
+  return chars.length <= n ? text : `${chars.slice(0, n - 1).join("")}…`;
+}
+
+/** One line to call a request by: its first words (one space between them), cut with an ellipsis, or "(untitled)" when there are none (or no text at all). */
+export function taskLabel(text: string | null | undefined): string {
+  const words = (text ?? "").split(/\s+/).filter(Boolean).join(" ");
+  return words ? clip(words, LABEL_LENGTH) : "(untitled)";
 }
 
 /** One line to call a build by: the skill's name, or the first words of what the person asked for. */
@@ -55,7 +60,7 @@ function names(findings: ScanFinding[]): string {
   return all.length <= 2 ? all.join(", ") : `${all.slice(0, 2).join(", ")} and ${all.length - 2} more`;
 }
 
-const cut = (text: string): string => (text.length <= DETAIL_LENGTH ? text : `${text.slice(0, DETAIL_LENGTH - 1)}…`);
+const cut = (text: string | null | undefined): string => clip((text ?? "").trim(), DETAIL_LENGTH);
 
 function fromScan(kind: string, v: VersionScan): AttentionItem | null {
   const href = withKindParam(`/library/${encodeURIComponent(v.name)}`, kind);
@@ -117,7 +122,14 @@ function fromPlan(p: PlanSummary): AttentionItem | null {
   if (parts.length > 0) {
     return { key, tone: "info", title: `Waiting for your answers: ${label}`, detail: `${parts.join(" and ")} still to settle before it can be approved.`, href: PLAN_PAGE };
   }
-  return { key, tone: "info", title: `Ready for your approval: ${label}`, detail: "Every blocking question is answered. Open Task Plan to read the plan and approve it.", href: PLAN_PAGE };
+  return { key, tone: "info", title: `Ready for your approval: ${label}`, detail: "Every blocking question is answered and every assumption decided. Open Task Plan to read the plan and approve it.", href: PLAN_PAGE };
+}
+
+/** Why a run failed, in a sentence. "You can try again." follows after exactly one full stop (an error is cut, and may end in a digit, a bracket or "…"). */
+function failedDetail(r: TaskRunSummary): string {
+  const why = cut(r.error) || "Open Task Plan to see why.";
+  if (!r.retryable) return why;
+  return `${/[.!?…]$/.test(why) ? why : `${why}.`} You can try again.`;
 }
 
 /** Only what is waiting for the person or went wrong. A run that is working is progress, one the person stopped is their own act, and a finished one is not here at all: the list cannot say whether its change was read, so the item could never go away. */
@@ -134,7 +146,7 @@ function fromRun(r: TaskRunSummary): AttentionItem | null {
     return { key, tone: "info", title: `A run is paused: ${label}`, detail: "Open Task Plan to go on or to stop it.", href: PLAN_PAGE };
   }
   if (r.status === "failed") {
-    return { key, tone: "bad", title: `A run failed: ${label}`, detail: `${cut(r.error) || "Open Task Plan to see why."}${r.retryable ? " You can try again." : ""}`, href: PLAN_PAGE };
+    return { key, tone: "bad", title: `A run failed: ${label}`, detail: failedDetail(r), href: PLAN_PAGE };
   }
   return null;
 }
@@ -240,7 +252,7 @@ const RUN_STATE: Record<TaskRunSummary["status"], { state: string; tone: RowTone
 };
 
 function runRow(r: TaskRunSummary): ConductorRow {
-  const { state, tone } = RUN_STATE[r.status];
+  const { state, tone } = RUN_STATE[r.status] ?? { state: String(r.status), tone: "neutral" as const }; // a status from a newer server is shown as it is
   const detail = r.status === "done" ? (r.proposed > 0 ? `${plural(r.proposed, "file")} with a proposed change` : "no change proposed") : "";
   return { key: `run:${r.id}`, kind: "run", label: taskLabel(r.task), state, tone, updated_at: r.updated_at, detail };
 }
@@ -248,7 +260,20 @@ function runRow(r: TaskRunSummary): ConductorRow {
 /** "3 plans (1 open, 2 approved)": the groups that are not empty, in a fixed order. */
 function group(total: number, one: string, parts: [number, string][]): string {
   const named = parts.filter(([n]) => n > 0).map(([n, word]) => `${n} ${word}`);
-  return `${plural(total, one)} (${named.join(", ")})`;
+  return named.length > 0 ? `${plural(total, one)} (${named.join(", ")})` : plural(total, one);
+}
+
+/** A time as a number to compare, or -Infinity when it is missing or not a date (such a row goes last). Plan and run times are spelled differently (milliseconds and microseconds, +00:00 or another offset), so only the clock can order them, never the text. */
+const whenOf = (text: string | null | undefined): number => {
+  const ms = Date.parse(text ?? "");
+  return Number.isNaN(ms) ? -Infinity : ms;
+};
+
+/** Newest first. Equal times return 0, so the sort (which is stable) keeps the order the rows came in. */
+function newestFirst(a: ConductorRow, b: ConductorRow): number {
+  const x = whenOf(a.updated_at);
+  const y = whenOf(b.updated_at);
+  return x === y ? 0 : x < y ? 1 : -1;
 }
 
 /** The Task Conductor card: one sentence of counts, and the newest plans and runs together by their last change. Counts and rows are of what was read: nothing here is a guess about the rest. */
@@ -263,7 +288,7 @@ export function conductorOverview(plans: PlanSummary[], runs: TaskRunSummary[], 
       ? [group(runs.length, "run", [[runCount("working"), "working"], [runCount("paused"), "paused"], [runCount("done"), "finished"], [runCount("stopped"), "stopped"], [runCount("failed"), "failed"]])]
       : []),
   ];
-  const rows = [...plans.map(planRow), ...runs.map(runRow)].sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0));
+  const rows = [...plans.map(planRow), ...runs.map(runRow)].sort(newestFirst);
   return { counts: sentences.join(" · "), recent: rows.slice(0, limit) };
 }
 
@@ -287,4 +312,15 @@ export function readConductor(
 /** What the list says under the items when it had to leave some out. Plans and runs come last in the order, so they are the first to be cut: Task Plan is named with the Library and the builds. */
 export function moreItemsText(more: number): string {
   return `…and ${plural(more, "more item")}. Open the Library, the builds and Task Plan to see them.`;
+}
+
+/** What "nothing needs you" is about, in words: only what was really read (a list that could not be read, or is turned off here, is not named). */
+export function lookedAt(read: { checkedVersions: number; builds: number; plans?: number; runs?: number }): string[] {
+  return [
+    `today's checks on ${plural(read.checkedVersions, "stored version")}`,
+    plural(read.builds, "build"),
+    ...(read.plans !== undefined ? [plural(read.plans, "kept plan")] : []),
+    ...(read.runs !== undefined ? [plural(read.runs, "task run")] : []),
+    "the model and the sandbox",
+  ];
 }

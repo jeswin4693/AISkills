@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { statusInfo } from "@/lib/builder";
-import { attentionItems, buildLabel, conductorOverview, libraryOverview, readConductor, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, moreItemsText, readConductor, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
 import { formatWhen, plural, relativeTime } from "@/lib/format";
 import { withKindParam } from "@/lib/kind";
 import type { RescanResult, SkillSummary } from "@/lib/types";
@@ -48,7 +48,8 @@ function Item({ item }: { item: AttentionItem }) {
       <span className="w-16 shrink-0 pt-0.5">
         <Badge tone={item.tone}>{TONE_WORD[item.tone]}</Badge>
       </span>
-      <span className="min-w-0 text-sm">
+      {/* break-words: a plan's title can start with a file path, which has no space to break at */}
+      <span className="min-w-0 break-words text-sm">
         {item.href ? (
           <Link href={item.href} className="font-medium underline-offset-2 hover:underline">
             {item.title}
@@ -138,7 +139,7 @@ export function Dashboard() {
                   ))}
                 </ul>
               )}
-              {more > 0 && <p className="mt-2 text-sm text-muted">…and {plural(more, "more item")}. Open the Library and the builds to see them.</p>}
+              {more > 0 && <p className="mt-2 text-sm text-muted">{moreItemsText(more)}</p>}
               {items.length === 0 && problems.length === 0 && (
                 <>
                   <p className="mt-2 font-medium">Nothing needs you right now.</p>

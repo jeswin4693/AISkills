@@ -3299,6 +3299,35 @@ try {
     await page.goto(UI + "/"); // back to the real API for the steps after this one
     await conductorCard().getByText(/\d+ plans? \(/).waitFor();
   });
+  await step("a plan whose words start with a long file path does not make the Dashboard scroll sideways at phone width", async () => {
+    // a request often starts with a path, and a path has no space to break at: the title on the attention list and the row in the card must both give way
+    const path = "frontend/src/components/dashboard/TaskConductorCard.tsx"; // 55 characters, under the 60 a title is cut at, so all of it is shown
+    const at = new Date().toISOString();
+    const long = { id: "9".repeat(32), status: "open", created_at: at, updated_at: at, approved_at: null, task: `${path} needs the tax column`, repo: "", mode: "model", readable: true, tier: 1, tier_name: "A small fix", questions: { total: 1, blocking: 1, answered: 0, blocking_answered: 0 }, assumptions: { total: 0, decided: 0 }, origin: null };
+    const answerWith = (data) => (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    await page.route("**/api/builds", answerWith([]));
+    await page.route("**/api/plans", answerWith([long]));
+    await page.route("**/api/task-runs", answerWith([]));
+    try {
+      await page.setViewportSize({ width: 390, height: 800 });
+      await page.goto(UI + "/");
+      const title = attentionCard().locator("li").filter({ hasText: `Waiting for your answers: ${path}` });
+      await title.waitFor();
+      await conductorRows().first().waitFor();
+      await page.waitForFunction(() => !document.body.innerText.includes("Loading")); // measure the finished page: every card has answered
+      await page.waitForTimeout(300);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      await shot(page, "36q-dashboard-long-path-phone");
+      assert.equal(await title.count(), 1, "the item is still on the finished page");
+      assert.ok(overflow <= 1, `a path in a plan's title makes the page scroll sideways by ${overflow}px`);
+    } finally {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.unroute("**/api/builds");
+      await page.unroute("**/api/plans");
+      await page.unroute("**/api/task-runs");
+    }
+    await page.goto(UI + "/"); // the real API again for the step after this one
+  });
   await step("the dashboard never makes the page scroll sideways at phone width", async () => {
     // measure the page that is really there: the Needs attention card fills in last (it waits for the rescan of the library), and a card still saying "Loading" is a shorter page
     await page.getByText("Nothing needs you right now.").or(attentionCard().locator("li").first()).first().waitFor();

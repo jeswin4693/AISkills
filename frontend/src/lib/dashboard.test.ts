@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attentionItems, buildLabel, conductorOverview, libraryOverview, MAX_ATTENTION, readConductor, taskLabel } from "./dashboard";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, MAX_ATTENTION, moreItemsText, readConductor, taskLabel } from "./dashboard";
 import type { BuildSummary, PlanSummary, RescanResult, ScanFinding, ScanStatus, SkillSummary, TaskRunStatus, TaskRunSummary, VersionInfo, VersionScan } from "./types";
 
 const finding = (name: string, status: ScanFinding["status"] = "failed"): ScanFinding => ({ status, name, detail: `${name} detail`, was: "passed" });
@@ -380,5 +380,12 @@ describe("readConductor", () => {
 
   it("says nothing yet while neither list has answered", () => {
     expect(readConductor({}, {})).toEqual({ off: false, problems: [] });
+  });
+});
+
+describe("moreItemsText", () => {
+  it("says how many items the list left out and names every place they can be: the plans and runs are cut first, so Task Plan is one of them", () => {
+    expect(moreItemsText(1)).toBe("…and 1 more item. Open the Library, the builds and Task Plan to see them.");
+    expect(moreItemsText(3)).toBe("…and 3 more items. Open the Library, the builds and Task Plan to see them.");
   });
 });

@@ -283,3 +283,8 @@ export function readConductor(
   ];
   return { off: false, ...(plans.error || !plans.data ? {} : { plans: plans.data }), ...(runs.error || !runs.data ? {} : { runs: runs.data }), problems };
 }
+
+/** What the list says under the items when it had to leave some out. Plans and runs come last in the order, so they are the first to be cut: Task Plan is named with the Library and the builds. */
+export function moreItemsText(more: number): string {
+  return `…and ${plural(more, "more item")}. Open the Library, the builds and Task Plan to see them.`;
+}

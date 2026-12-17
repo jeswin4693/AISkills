@@ -19,6 +19,12 @@ from skillforge.graph.gitenv import HAS_FILTERS, NO_FILTERS, UNKNOWN, UNREADABLE
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
 
+# the variables that aim git at ANOTHER repository (slice CG): spelled out here on purpose, so this test pins the list and not the code's own constant
+AIMING = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_QUARANTINE_PATH",
+)
+
 
 def _settings(args: list[str]) -> dict[str, str]:
     """The `-c key=value` pairs of a command line, as a dict; fails when the list is anything else."""
@@ -62,6 +68,23 @@ def test_the_environment_never_takes_an_optional_lock_and_keeps_the_ceiling(tmp_
     assert outside["GIT_NO_LAZY_FETCH"] == "1" and inside["GIT_NO_LAZY_FETCH"] == "1"  # a missing object is never fetched from a remote the repository names (that starts its programs)
     assert os.path.realpath(data) in inside["GIT_CEILING_DIRECTORIES"]  # what `git_env` already did, kept
     assert "GIT_OPTIONAL_LOCKS" not in os.environ  # this process's own environment is not touched
+
+
+@pytest.mark.parametrize("where", ["outside the data folder", "inside the data folder"])
+def test_inherited_variables_that_aim_git_at_another_repository_are_removed(where, tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    (data / "github" / "x").mkdir(parents=True)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(data))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CEILING_DIRECTORIES", raising=False)
+    for name in AIMING:
+        monkeypatch.setenv(name, str(tmp_path / "elsewhere"))
+    env = guarded_env(data / "github" / "x" if where.startswith("inside") else tmp_path / "other")
+    assert [name for name in AIMING if name in env] == []  # none of the ten reaches git
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"  # control: only the aiming ones go, the isolation variable the tests rely on stays
+    assert env["GIT_OPTIONAL_LOCKS"] == "0" and env["GIT_NO_LAZY_FETCH"] == "1"  # the two switches are still set
+    assert ("GIT_CEILING_DIRECTORIES" in env) == where.startswith("inside")  # and the ceiling is still only set inside the data folder
+    assert all(os.environ[name] for name in AIMING)  # this process's own environment is not touched
 
 
 def test_run_git_puts_the_switches_before_the_command(tmp_path, monkeypatch):

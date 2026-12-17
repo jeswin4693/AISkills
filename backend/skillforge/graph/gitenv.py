@@ -35,6 +35,15 @@ _REPOSITORY_SCOPES = frozenset({"local", "worktree"})  # the repository's own fi
 _NAMES = ("filter.", "lfs.extension.")  # the setting names that can make git, or the person's trusted Git LFS filter, start a command of the repository's choosing
 _ASKED_FOR = r"^(filter\.|lfs\.extension\.)"  # the same two, as the pattern `git config --get-regexp` takes
 
+# The variables that aim git at ANOTHER repository (slice CG). Git reads them before it looks at any folder, so a `GIT_DIR` inherited from the shell or from a git hook that started the server would make
+# `git -C <the folder asked about> ...` answer for that other repository: its files, its head, its history. A FIXED list and not every `GIT_*` as `conductor/gitrun.py` does: the tests keep the
+# machine's real settings out with `GIT_CONFIG_NOSYSTEM` (the system file) and `git_env` sets `GIT_CEILING_DIRECTORIES` on purpose, and both must reach git. Names are compared as they are: Python on Windows
+# already gives every name in capitals (measured: `Git_Dir` reaches a child as `GIT_DIR`), and git on Linux does not read a lower-case one.
+AIMING_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_QUARANTINE_PATH",
+)
+
 
 def git_env(root: Path | str) -> dict[str, str] | None:
     """`None` (run git in the environment as it is) unless `root` is strictly inside the data folder; then a copy of the environment with
@@ -82,12 +91,15 @@ def guarded_args() -> list[str]:
 
 
 def guarded_env(root: Path | str) -> dict[str, str]:
-    """The environment of `git_env` (the ceiling inside the data folder), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
+    """The environment of `git_env` (the ceiling inside the data folder) without the variables that aim git at another repository (`AIMING_VARIABLES`: a `GIT_DIR` the server inherited must not
+    turn a read of one folder into an answer about another), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
     `post-index-change` hook, which that write fires, never has a reason to run). `GIT_NO_LAZY_FETCH=1`: a repository that names a "promisor" remote (a partial clone) cannot make `git log` fetch a
     missing object from it, which would start that remote's program (its `uploadpack`, or the `core.sshCommand` of an ssh address; git older than 2.44 ignores it). Both reach git's child
     processes too. This process's own environment is not changed."""
     env = git_env(root)
     env = dict(os.environ) if env is None else env
+    for name in AIMING_VARIABLES:
+        env.pop(name, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     return env

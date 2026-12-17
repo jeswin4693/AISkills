@@ -364,6 +364,27 @@ def test_a_filter_in_the_person_s_own_global_settings_does_not_make_every_reposi
     assert git_dirty(repo) is False  # Git LFS installed for the person is theirs: trusted
 
 
+def test_an_inherited_git_dir_does_not_aim_the_reads_at_another_repository(tmp_path, monkeypatch):
+    """Slice CG: a server started from a git hook (or from a shell that has `GIT_DIR` set) would otherwise read ANOTHER repository's files, head and history for every folder it is asked about."""
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    asked, other = tmp_path / "asked", tmp_path / "other"
+    make_repo(asked, {"a.py": b"x = 1\n"})
+    make_repo(other, {"b.py": b"y = 2\n"})
+    (other / "b.py").write_bytes(b"y = 3\n")  # the other repository is dirty, the asked one is clean
+    expected = git(asked, "rev-parse", "--short=12", "HEAD")  # read before the variables are set
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    control = subprocess.run(["git", "-C", str(asked), "ls-files"], capture_output=True, text=True, check=False)
+    if "b.py" not in control.stdout:
+        pytest.skip("this git does not take GIT_DIR from the environment here: a pass would prove nothing")
+    assert sorted(graph_files._git_files(asked) or []) == ["a.py"]
+    assert git_head(asked) == expected
+    assert git_dirty(asked) is False
+    commits, churn, _, _ = history.collect_with_notes(asked, {"a.py"})
+    assert commits == 1 and churn == {"a.py": 1}
+
+
 def test_the_graph_and_the_evidence_code_start_git_only_through_run_git():
     """A guard, like the project's other guard tests: a new `subprocess` call in either package fails here until it goes through `graph/gitenv.py::run_git` (or is argued for)."""
     root = Path(__file__).resolve().parents[1] / "skillforge"

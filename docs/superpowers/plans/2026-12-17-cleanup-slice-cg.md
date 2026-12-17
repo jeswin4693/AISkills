@@ -126,3 +126,35 @@ Expected: all pass (the full backend run in Task 4 covers the rest).
 ---
 
 **Self-review (done):** every goal of the spec has a task (1 → Task 1, 2 → Task 2, 3 → Task 3, 4 and the docs → Task 4); every name the tasks share is defined once (`AIMING_VARIABLES`, `AIMING` in the test, `starts_programs`, `parse_git_version`); the plan is about twice the length of the spec and holds signatures, test names, assertions and commands, not function bodies.
+
+## Result (2026-12-17)
+
+**Commits:** `f8a39c2` (task 1, the variables), `e6d5c88` (task 2, the guard), `3660636` (task 3, the include test), `e95f220` (design, plan, docs), `385cdf9` (the review's fixes).
+
+**Tests:** 10 new test functions, 30 test cases with the parametrized ones (the variables removed on both branches of `git_env`, a drift test against `git rev-parse --local-env-vars`, an inherited `GIT_DIR` and `GIT_WORK_TREE`, an inherited `GIT_CONFIG`, an inherited `GIT_SHALLOW_FILE` and `GIT_GRAFT_FILE`, 16 scanner samples plus the ordinary-code and does-not-parse cases, the git version reader). Each new behaviour test was shown failing on the old code first, and has a control that skips it if plain git does not follow the variable on that git.
+
+**Deliberate breaks: 23, all caught** (task 1: 5; task 2: 10; task 3: 1; review fixes: 7). Two planned breaks were dropped because no test can see them (skipping an unrelated file; deleting an assertion). Every file was restored and checked by digest after each break.
+
+**Independent review** (fresh reviewer, most capable model): no Critical. Two measured Important findings, both in the plan's own list of ten variables, which was made by hand: `GIT_CONFIG` (a repository's own filter went unseen, so the program it names ran) and `GIT_SHALLOW_FILE` / `GIT_GRAFT_FILE` (history cut to one commit). Fixed test-first (RED to GREEN); the list became git's own 15-name list of repository-local variables minus the two that inject settings, plus two. A test gap (no sample for the `posix_spawn` family) was fixed too. The wording of what the guard sees was widened to say "direct uses by name only".
+
+**Where the work differs from the plan (rulings):**
+- Variable names are compared exactly, not with `.upper()`: measured, Python on Windows already presents `Git_Dir` as `GIT_DIR`, and git on Linux ignores a lower-case name, so a case-insensitive compare protects nothing and no test could see it removed.
+- The plan said ten names; the review showed that was too few. The design's table was corrected.
+- The skip message of the include test claims only what was measured (2.28 and newer), not the plan's wording about `--name-only`.
+- Two scanner samples were added beyond the plan (`from x import Popen as P`, `from x import *` with a bare `Popen`), because without them two checks hid behind each other and a break of either survived.
+- `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_COUNT` stay: the design's non-goal (settings from the person's own environment are trusted like their global settings).
+
+**Deferred minors (not changed):** scanner false positives are loud and narrow (an import under `TYPE_CHECKING`, a bare `os.execvp`); the plan's Review Focus says the unit test sets each name alone, it sets them all at once (equivalent here); the end-to-end `GIT_DIR` test sets `GIT_DIR` and `GIT_WORK_TREE` together; the scanner does not see `from os import *` with `system(...)`, `getattr(os, "system")`, `multiprocessing`, `webbrowser` or a git library (written as limits).
+
+**All gates, `gates.py --live`, on commit `385cdf9` (tree clean, 2026-12-17, 14:49 to 15:33, exit 0):**
+
+| Gate | Result |
+|---|---|
+| web type check | passed, 0:08 |
+| web unit tests | passed, 1,083 |
+| backend tests | passed, 9,735 (48 skipped), 10:06 |
+| browser (Edge) | passed, 216 of 216, 4:14 |
+| Linux git | passed, 9,654 (129 skipped), 4:52 |
+| live tests | passed, 63, 24:44 |
+
+The live test `test_a_break_in_this_repositorys_backend_is_found_by_the_tests_named_for_the_file`, which failed once in slice CF's first full run, passed in this run (and in slice CH's): its one failure is still unexplained.

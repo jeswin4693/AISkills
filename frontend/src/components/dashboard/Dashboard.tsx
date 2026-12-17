@@ -160,7 +160,8 @@ export function Dashboard() {
           )}
         </Card>
 
-        <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
+        {/* grid-cols-1 is minmax(0, 1fr): without it the one column of a phone grows to the widest line that cannot wrap (a plan's title in the Task Conductor card) and the page scrolls sideways */}
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3">
           <Card className="p-5">
             <h2 className="text-lg font-semibold">Your library</h2>
             {!kindList || libraries.loading ? (
@@ -268,16 +269,21 @@ export function Dashboard() {
                       <p className="mt-2 text-sm text-muted">{tasks.counts}</p>
                       <ul className="mt-1 divide-y divide-border">
                         {tasks.recent.map((r) => (
-                          <li key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
-                            <span className="w-8 shrink-0 text-xs uppercase tracking-wide text-muted">{r.kind}</span>
-                            <Link href="/plan" className="min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline">
-                              {r.label}
-                            </Link>
-                            <Badge tone={r.tone}>{r.state}</Badge>
-                            <span className="text-muted" title={formatWhen(r.updated_at)}>
-                              {relativeTime(r.updated_at)}
-                            </span>
-                            {r.detail && <span className="basis-full pl-11 text-muted">{r.detail}</span>}
+                          <li key={r.key} className="py-2 text-sm">
+                            {/* two lines: the title gets the whole width (the card is a third of a wide screen), then where it stands */}
+                            <div className="flex items-baseline gap-3">
+                              <span className="w-8 shrink-0 text-xs uppercase tracking-wide text-muted">{r.kind}</span>
+                              <Link href="/plan" className="min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline">
+                                {r.label}
+                              </Link>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 pl-11">
+                              <Badge tone={r.tone}>{r.state}</Badge>
+                              <span className="text-muted" title={formatWhen(r.updated_at)}>
+                                {relativeTime(r.updated_at)}
+                              </span>
+                              {r.detail && <span className="text-muted">{r.detail}</span>}
+                            </div>
                           </li>
                         ))}
                       </ul>

@@ -1,10 +1,11 @@
 """SkillForge hook: record-approval.
 
 Runs when the person sends a prompt (the event `UserPromptSubmit`) while an approved task plan is being carried out. If the prompt is EXACTLY `approve <task> <phase id>` (the whole text typed,
-spaces and line breaks at its two ends aside) and that phase needs a person's approval, it writes a MARKER: `.skillforge/tasks/<task>/approvals/<phase id>.json`, which holds the task, the
+spaces and line breaks at its two ends aside; the blocks `<ide_...>` that the editor extension puts in front of what the person types, such as the open file or a selection, are taken off first,
+slice CH) and that phase needs a person's approval, it writes a MARKER: `.skillforge/tasks/<task>/approvals/<phase id>.json`, which holds the task, the
 phase, the file approved and that file's SHA-256 at this moment. The guard `enforce-task-files` (revision 2) refuses the next phase's file, and a change to a code file, until the marker is
 there, and treats a marker as void when the file changes. It prints ONE line of plain ASCII (Claude Code gives it to the model as context): what was recorded, or why not. A prompt that does not
-hold this task's approval words is none of its business: it says and writes nothing; one that holds them but is not exactly the phrase gets one fixed line.
+hold this task's approval words (once those blocks are off) is none of its business: it says and writes nothing; one that holds them but is not exactly the phrase gets one fixed line.
 
 WHAT IT DOES NOT DO: it never blocks a prompt (it always exits 0), it starts no program, uses no network and writes nothing but the marker (through a temporary file in the same folder,
 then a rename). It reads the plugin's policy, `skills/<task>/files/task-policy.json` (parsed strictly and never evaluated: a policy it cannot use records nothing and says so), the markers of the earlier phases
@@ -29,7 +30,9 @@ import time
 NAME = "record-approval"
 EVENT = "UserPromptSubmit"
 PHRASE = re.compile(r"approve (task-[0-9a-f]{8}) ([a-z]{1,20})")
-MAX_PROMPT = 400  # the longest prompt it looks at: the phrase is under 45 characters, so a longer one only carries spaces around it or is not the phrase
+MAX_PROMPT = 400  # the longest text it looks at (what is left once the editor's blocks are off): the phrase is under 45 characters, so a longer one only carries spaces around it or is not the phrase
+EDITOR_TAG = re.compile(r"ide_[a-z_]{1,30}")  # the name of a block the editor extension puts in front of the typed words (`ide_opened_file`, `ide_selection`); matched with fullmatch
+MAX_EDITOR_BLOCKS = 8  # how many such blocks are taken off the start of a prompt
 MAX_EVENT_BYTES = 1000000  # the most it reads from Claude Code: a bigger event is a pasted document, never the phrase
 
 SETUP_FILES = ("00-plan.md", "rules.md", "token-plan.json")  # the files the entry skill copies into the task folder
@@ -253,14 +256,37 @@ def say(text):
     return 0
 
 
+def typed_text(prompt):
+    """What is left of `prompt` once the blocks the editor extension puts in front of what the person types are taken off (the open file, a selection): `<ide_NAME>...</ide_NAME>`, from the very first
+    character, at most MAX_EDITOR_BLOCKS of them, each with the spaces and line breaks right after it (slice CH). Anything that is not such a block at the start is left as it is, so a space before the
+    block, a block in the middle or at the end, another tag, a block never closed, and a closing tag inside a selection (the first closing tag ends the block, and what follows it is then text that is not the
+    phrase) all leave text behind and the phrase no longer matches: it fails closed. The two ends are not stripped here, and the length limit is applied by the caller to what is left."""
+    text = prompt
+    for _ in range(MAX_EDITOR_BLOCKS):
+        if not text.startswith("<"):
+            break
+        close = text.find(">", 1)  # the end of the opening tag; EDITOR_TAG alone decides what its name may be (it must start with ide_)
+        if close == -1 or EDITOR_TAG.fullmatch(text[1:close]) is None:
+            break
+        closing = "</" + text[1:close] + ">"
+        end = text.find(closing, close + 1)
+        if end == -1:
+            break
+        text = text[end + len(closing):].lstrip(" \t\r\n")
+    return text
+
+
 def phase_of(event, task):
-    """The phase id the person asked to approve, or None when this prompt is not exactly `approve <this task> <phase id>`. No file is looked at."""
+    """The phase id the person asked to approve, or None when what the person typed is not exactly `approve <this task> <phase id>`. No file is looked at."""
     if not isinstance(event, dict) or event.get("hook_event_name") != EVENT:
         return None
     prompt = event.get("prompt")
-    if not isinstance(prompt, str) or len(prompt) > MAX_PROMPT:
+    if not isinstance(prompt, str):
         return None
-    found = PHRASE.fullmatch(prompt.strip(" \t\r\n"))
+    text = typed_text(prompt)
+    if len(text) > MAX_PROMPT:
+        return None
+    found = PHRASE.fullmatch(text.strip(" \t\r\n"))
     if found is None or found.group(1) != task:
         return None
     return found.group(2)
@@ -268,10 +294,14 @@ def phase_of(event, task):
 
 def near_miss(event, task):
     """Whether this prompt holds THIS task's approval words without being exactly the phrase (a full stop, quotes or backticks round it, a capital letter: slips that are easy to make when a model
-    relays the words). Such a prompt is not recorded, but the person gets one fixed line instead of silence. A pasted document (over MAX_PROMPT characters) never does."""
+    relays the words). Such a prompt is not recorded, but the person gets one fixed line instead of silence. A pasted document (over MAX_PROMPT characters) never does, and words that sit only
+    inside an editor block (a selection that happens to hold them) do not either: it looks at what `typed_text` leaves."""
     try:
         prompt = event.get("prompt") if isinstance(event, dict) and event.get("hook_event_name") == EVENT else None
-        return isinstance(prompt, str) and len(prompt) <= MAX_PROMPT and ("approve " + task) in prompt.lower()
+        if not isinstance(prompt, str):
+            return False
+        text = typed_text(prompt)
+        return len(text) <= MAX_PROMPT and ("approve " + task) in text.lower()
     except Exception:
         return False
 

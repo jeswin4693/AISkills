@@ -72,6 +72,7 @@ def test_the_plugin_composer_cannot_be_given_a_task_hook_because_without_its_pol
 
 RECORDER = get_entry("record-approval")
 FIRST_GUARD = "735b1779aa28dbe4f8b50adb1458fe190633fd12d198a333fc126d4a5d59ae3d"  # the guard of slice AQ: it reads a format 1 policy and knows no approvals
+FIRST_RECORDER = "795f76f9699d2c517f4cfe7e191c0291908c64cd8f5c5098fdff5bc8897d13c9"  # the recorder of slice BN: it needs the whole prompt to be the phrase, so it records nothing in the VS Code extension
 
 
 def test_the_guard_is_a_new_revision_and_the_first_one_is_still_described_because_it_is_safe_and_only_older():
@@ -82,10 +83,15 @@ def test_the_guard_is_a_new_revision_and_the_first_one_is_still_described_becaus
 def test_the_recorder_observes_the_prompt_the_person_sends_and_never_blocks():
     assert (RECORDER.event, RECORDER.matcher, RECORDER.effect, RECORDER.timeout) == ("UserPromptSubmit", "", "observes", 10)
     assert RECORDER.on_failure is None  # a hook that cannot run must not stop the person from typing: the guard is what fails closed
-    assert RECORDER.script == "record_approval.py" and RECORDER.revision == 1 and RECORDER.earlier == frozenset()
+    assert RECORDER.script == "record_approval.py" and RECORDER.revision == 2
     assert RECORDER.shipped_path == "hooks/record-approval.py" and RECORDER.command_path == "${CLAUDE_PLUGIN_ROOT}/hooks/record-approval.py"
     assert RECORDER.powers == frozenset({"write_files"})  # the one thing it does: write the marker file, and the test of the entries proves it writes nothing else
     assert RECORDER.task_only and RECORDER.needs == ENTRY.needs
+
+
+def test_the_recorder_is_a_new_revision_and_the_first_one_is_still_described_because_it_is_safe_and_only_older():
+    # slice CH: the extension puts `<ide_...>` blocks in front of what the person types and the first recorder refused every such prompt. It never wrote a wrong marker, so a suite that carries it is still described.
+    assert RECORDER.earlier == frozenset({FIRST_RECORDER}) and RECORDER.sha256 != FIRST_RECORDER
 
 
 def test_the_recorders_script_is_pinned_by_a_hash_that_is_a_constant_and_is_not_the_guards():

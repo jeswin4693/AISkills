@@ -26,13 +26,13 @@ The recorder accepts a prompt only if the whole of it is the phrase, so it refus
 
 ## The rule (A)
 
-`typed_text(prompt)` returns the prompt without the blocks `<ide_NAME>...</ide_NAME>` at its very start, then without the spaces and line breaks at its two ends. A block counts only when:
+`typed_text(prompt)` returns the prompt without the blocks `<ide_NAME>...</ide_NAME>` at its very start, each taken off together with the spaces and line breaks right after it. A block counts only when:
 
-- it starts the text (after spaces and line breaks), and its tag name is `ide_` followed by 1 to 30 lower-case letters or underscores (the opening tag is at most 40 characters);
+- it starts the text at its **first character** (spaces before it make it not count), and its tag name is `ide_` followed by 1 to 30 lower-case letters or underscores (the opening tag is at most 40 characters);
 - its closing tag `</ide_NAME>` is found (the first one), so a closing tag inside a selection ends the block early and what follows is no longer the phrase: **it fails closed**;
 - there are at most 8 of them.
 
-`phase_of` then needs `typed_text(prompt)` to be exactly `approve <this task> <phase>` (as before, a full match). `near_miss` looks at `typed_text(prompt)` as well, so a typo after a long selection still gets the one fixed line, and a selection that merely contains the words does not. Everything else stays as it was: the marker, the hash, the policy, the one printed line, never blocking a prompt, no new library, no program started.
+`phase_of` then applies the rules it always had to what is left: at most `MAX_PROMPT` (400) characters (so the phrase followed by 5,000 spaces stays refused: the length limit is the rule), spaces and line breaks at the two ends ignored, and a full match of `approve <this task> <phase>`. `near_miss` looks at what is left as well, so a typo after a long selection still gets the one fixed line, and a selection that merely contains the words does not. Everything else stays as it was: the marker, the hash, the policy, the one printed line, never blocking a prompt, no new library, no program started.
 
 Nothing is stripped from the end, from the middle, or under any other tag (a `<task-notification>`, a `<system-reminder>`, `<IDE_...>`).
 

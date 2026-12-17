@@ -33,7 +33,7 @@
 - Modify: `backend/tests/test_enforce_catalogue.py` (line 85: the recorder is revision 2 and the first one is still described)
 
 **Interfaces:**
-- Produces: `typed_text(prompt: str) -> str`, constants `MAX_EDITOR_BLOCKS = 8`, `EDITOR_TAG = re.compile(r"ide_[a-z_]{1,30}")`. `MAX_PROMPT` (400) now bounds what is left after the blocks are taken off.
+- Produces: `typed_text(prompt: str) -> str` (what is left of the prompt: blocks taken off from its first character, nothing stripped from the ends), constants `MAX_EDITOR_BLOCKS = 8`, `EDITOR_TAG = re.compile(r"ide_[a-z_]{1,30}")`. `MAX_PROMPT` (400) now bounds what is left after the blocks are taken off, as it bounded the whole prompt before (the existing test that the phrase plus 5,000 spaces stays refused must keep passing).
 
 - [ ] **Step 1: write the failing tests** in `test_record_approval_editor.py`, importing `recorder_world, record, told, silent, said, read_marker, no_marker, put, PHRASE, TASK` from `test_record_approval`:
   - `test_the_phrase_after_the_opened_file_note_of_the_extension_records_a_marker`: the exact 186-character string from the owner's log with the task of the test world (`<ide_opened_file>The user opened the file c:\dev\hook-run\chatbox\notes.txt in the IDE. This may or may not be related to the current task.</ide_opened_file>\n` + PHRASE) writes the marker for `02-design.md`.
@@ -43,7 +43,7 @@
   - a block that holds the words, then a typed `thanks`: silent (no near-miss line); a block then `Approve <task> design` (capital): the near-miss line.
   - a prompt of 400,000 `<ide_a>` repeated with no closing tag, and a 900,000-character selection then the phrase: each finishes in under 5 seconds with exit 0.
 - [ ] **Step 2: run** `python -m pytest tests/test_record_approval_editor.py -p no:cacheprovider -q`. Expected: the "records" tests FAIL (no marker), the refusal tests pass (they are already refused: say so in the ledger; they pin the rule against a too-loose fix).
-- [ ] **Step 3: implement** `typed_text` and use it in `phase_of` (drop the early `len(prompt) > MAX_PROMPT` check, keep `len(text) > MAX_PROMPT` on what is left) and in `near_miss`. Update the docstring (lines 3 to 7 and 14 to 16 say "the whole text typed"). Keep the printed refusal line as it is.
+- [ ] **Step 3: implement** `typed_text` and use it in `phase_of` (the length check and the strip then apply to what it returns) and in `near_miss`. Update the docstring (lines 3 to 7 and 14 to 16 say "the whole text typed"). Keep the printed refusal line as it is.
 - [ ] **Step 4: run** the new file again, then `tests/test_record_approval.py tests/test_enforce_catalogue.py tests/test_hook_catalogue.py`. Expected: the new file passes; the pinned-hash test fails (the script changed).
 - [ ] **Step 5: update the catalogue entry** (hash from `script_hash`, `revision=2`, `earlier=frozenset({"795f76f9699d2c517f4cfe7e191c0291908c64cd8f5c5098fdff5bc8897d13c9"})`, a clause in `summary`) and the assertion in `test_enforce_catalogue.py`. Expected: those files pass.
 - [ ] **Step 6: deliberate breaks**, one at a time, each must fail a test: take off blocks anywhere, not only at the start; accept any tag name; no cap on blocks; use the last closing tag; strip the end; make `near_miss` read the raw prompt; drop the `MAX_PROMPT` check on what is left.

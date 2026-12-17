@@ -190,7 +190,7 @@ CATALOGUE: dict[str, HookEntry] = {
             id="record-approval",
             title="Record the person's approval of a phase",
             summary=(
-                "While an approved task plan is being carried out in a project (its folder .skillforge/tasks/<task>/ exists), notices when the person types exactly `approve <task> <phase>` "
+                "While an approved task plan is being carried out in a project (its folder .skillforge/tasks/<task>/ exists), notices when the person types exactly `approve <task> <phase>` (the lines an editor extension puts in front of the typed words, such as the open file, are ignored) "
                 "and writes a small marker file saying which file they approved (its SHA-256) and when, so the guard can wait for it. It looks at every prompt the person sends and does nothing "
                 "unless the prompt holds this task's approval words (a slip in typing them gets one fixed line, and nothing is recorded); only then does it read the plan's policy, the earlier markers and "
                 "the file being approved, to fingerprint it. It never blocks anything. It is not a signature: a program Claude starts could write the same file."
@@ -201,7 +201,9 @@ CATALOGUE: dict[str, HookEntry] = {
             sees="the text of the prompt the person just sent",
             timeout=10,
             script="record_approval.py",
-            sha256="795f76f9699d2c517f4cfe7e191c0291908c64cd8f5c5098fdff5bc8897d13c9",
+            sha256="2ba78bd11c0940c6af73027e00f1a85146a051a8faac81c0fa7404056a70268d",
+            revision=2,  # revision 1 (slice BN) needed the whole prompt to be the phrase, so it recorded nothing in the VS Code extension (slice CH); it is safe and only older, so a suite made before slice CH is still described
+            earlier=frozenset({"795f76f9699d2c517f4cfe7e191c0291908c64cd8f5c5098fdff5bc8897d13c9"}),
             powers=frozenset({"write_files"}),
             options=(
                 Option(

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { statusInfo } from "@/lib/builder";
-import { attentionItems, buildLabel, libraryOverview, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, readConductor, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
 import { formatWhen, plural, relativeTime } from "@/lib/format";
 import { withKindParam } from "@/lib/kind";
 import type { RescanResult, SkillSummary } from "@/lib/types";
@@ -76,21 +76,37 @@ export function Dashboard() {
   const builds = useAsync(api.builds, "dashboard-builds");
   const provider = useAsync(api.provider, "dashboard-provider");
   const sandbox = useAsync(api.sandbox, "dashboard-sandbox");
+  // The Task Conductor's plans and runs (slice CI). A 403 means the server has turned it off (the hosted version): then nothing is said about it anywhere.
+  const plans = useAsync(api.keptPlans, "dashboard-plans");
+  const runs = useAsync(api.allTaskRuns, "dashboard-runs");
+  const conductor = readConductor(plans, runs);
 
-  const checking = !kindList || libraries.loading || scans.loading || builds.loading;
+  const checking = !kindList || libraries.loading || scans.loading || builds.loading || plans.loading || runs.loading;
   const problems = [
     ...(scans.data ?? []).filter((s) => s.error !== undefined).map((s) => `Today's checks on the ${s.label.toLowerCase()} library could not be run: ${s.error}`),
     ...(builds.error ? [`The builds could not be read: ${builds.error.message}`] : []),
+    ...conductor.problems,
   ];
   const readable = (scans.data ?? []).flatMap((s) => (s.result ? [{ kind: s.kind, label: s.label, result: s.result }] : []));
-  const { items, more } = attentionItems({ scans: readable, builds: builds.data ?? [], provider: provider.data, sandbox: sandbox.data });
+  const { items, more } = attentionItems({ scans: readable, builds: builds.data ?? [], plans: conductor.plans, runs: conductor.runs, provider: provider.data, sandbox: sandbox.data });
   const overview = libraryOverview(libraries.data ?? []);
+  const tasks = conductorOverview(conductor.plans ?? [], conductor.runs ?? []);
   const checkedVersions = readable.reduce((sum, s) => sum + s.result.versions.length, 0);
+  // what "nothing needs you" is about: only what was really read
+  const looked = [
+    `today's checks on ${plural(checkedVersions, "stored version")}`,
+    plural((builds.data ?? []).length, "build"),
+    ...(conductor.plans ? [plural(conductor.plans.length, "kept plan")] : []),
+    ...(conductor.runs ? [plural(conductor.runs.length, "task run")] : []),
+    "the model and the sandbox",
+  ];
   const again = () => {
     kinds.reload();
     libraries.reload();
     scans.reload();
     builds.reload();
+    plans.reload();
+    runs.reload();
     provider.reload();
     sandbox.reload();
   };
@@ -99,7 +115,7 @@ export function Dashboard() {
     <>
       <PageHeader
         title="Dashboard"
-        subtitle="What needs you, what you have, and where to start. It only reads: today's checks on what is stored, your builds, and whether the model and the sandbox are ready."
+        subtitle="What needs you, what you have, and where to start. It only reads: today's checks on what is stored, your builds, your task plans and runs, and whether the model and the sandbox are ready."
         actions={
           <Button onClick={again} busy={checking}>
             Check again
@@ -127,7 +143,7 @@ export function Dashboard() {
                 <>
                   <p className="mt-2 font-medium">Nothing needs you right now.</p>
                   <p className="mt-0.5 text-sm text-muted">
-                    That is about what was looked at: today&apos;s checks on {plural(checkedVersions, "stored version")}, {plural((builds.data ?? []).length, "build")}, the model and the sandbox.
+                    That is about what was looked at: {looked.join(", ")}.
                   </p>
                 </>
               )}
@@ -144,7 +160,7 @@ export function Dashboard() {
           )}
         </Card>
 
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-3">
           <Card className="p-5">
             <h2 className="text-lg font-semibold">Your library</h2>
             {!kindList || libraries.loading ? (
@@ -232,6 +248,51 @@ export function Dashboard() {
               </ul>
             )}
           </Card>
+
+          {!conductor.off && (
+            <Card className="p-5">
+              <h2 className="text-lg font-semibold">Task Conductor</h2>
+              {plans.loading || runs.loading ? (
+                <div className="mt-2">
+                  <Loading what="the plans and runs" />
+                </div>
+              ) : (
+                <>
+                  {conductor.problems.map((p) => (
+                    <p key={p} className="mt-2 text-sm text-muted">
+                      {p}
+                    </p>
+                  ))}
+                  {tasks.recent.length > 0 ? (
+                    <>
+                      <p className="mt-2 text-sm text-muted">{tasks.counts}</p>
+                      <ul className="mt-1 divide-y divide-border">
+                        {tasks.recent.map((r) => (
+                          <li key={r.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+                            <span className="w-8 shrink-0 text-xs uppercase tracking-wide text-muted">{r.kind}</span>
+                            <Link href="/plan" className="min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline">
+                              {r.label}
+                            </Link>
+                            <Badge tone={r.tone}>{r.state}</Badge>
+                            <span className="text-muted" title={formatWhen(r.updated_at)}>
+                              {relativeTime(r.updated_at)}
+                            </span>
+                            {r.detail && <span className="basis-full pl-11 text-muted">{r.detail}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  ) : (
+                    conductor.problems.length === 0 && (
+                      <div className="mt-3">
+                        <Empty title="No plans yet">Describe a task in Task Plan.</Empty>
+                      </div>
+                    )
+                  )}
+                </>
+              )}
+            </Card>
+          )}
         </div>
 
         <Card className="p-5">

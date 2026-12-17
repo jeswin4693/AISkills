@@ -217,6 +217,8 @@ export const api = {
   /** What the project offers for letting the model check its own change (slice AW). A POST because it carries the folder; no model is asked. */
   taskRunCheckOptions: (planId: string, repo: string) => post<TaskRunCheckOptions>("/api/task-runs/check-options", { plan_id: planId, repo }),
   taskRuns: (plan: string) => get<TaskRunSummary[]>(`/api/task-runs?plan=${encodeURIComponent(plan)}`),
+  /** Every run of this person, newest first (slice CI: the Dashboard). `taskRuns(plan)` is the runs of one plan. */
+  allTaskRuns: () => get<TaskRunSummary[]>("/api/task-runs"),
   taskRun: (id: string) => get<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}`),
   /** Answer the model's question; `rev` is the state the person saw (409 if it moved, or if the plan was reopened or the folder moved). */
   answerTaskRun: (id: string, rev: number, text: string) => post<TaskRun>(`/api/task-runs/${encodeURIComponent(id)}/answer`, { rev, text }),

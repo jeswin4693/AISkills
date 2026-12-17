@@ -35,13 +35,18 @@ _REPOSITORY_SCOPES = frozenset({"local", "worktree"})  # the repository's own fi
 _NAMES = ("filter.", "lfs.extension.")  # the setting names that can make git, or the person's trusted Git LFS filter, start a command of the repository's choosing
 _ASKED_FOR = r"^(filter\.|lfs\.extension\.)"  # the same two, as the pattern `git config --get-regexp` takes
 
-# The variables that aim git at ANOTHER repository (slice CG). Git reads them before it looks at any folder, so a `GIT_DIR` inherited from the shell or from a git hook that started the server would make
-# `git -C <the folder asked about> ...` answer for that other repository: its files, its head, its history. A FIXED list and not every `GIT_*` as `conductor/gitrun.py` does: the tests keep the
-# machine's real settings out with `GIT_CONFIG_NOSYSTEM` (the system file) and `git_env` sets `GIT_CEILING_DIRECTORIES` on purpose, and both must reach git. Names are compared as they are: Python on Windows
-# already gives every name in capitals (measured: `Git_Dir` reaches a child as `GIT_DIR`), and git on Linux does not read a lower-case one.
+# The variables that aim git at ANOTHER repository, or at another view of this one (slice CG). Git reads them before it looks at any folder, so a `GIT_DIR` inherited from the shell, or from a git hook
+# that started the server, would make `git -C <the folder asked about> ...` answer for that other repository: its files, its head, its history. `GIT_CONFIG` makes `git config` read another FILE
+# instead of the repository's settings (so `filter_state` would miss a filter and `git status` would run it); `GIT_SHALLOW_FILE` and `GIT_GRAFT_FILE` cut or rewrite the history; the replace-object
+# variables change which objects count. The list is git's own (`git rev-parse --local-env-vars`: the variables git itself clears when it runs git in another repository) minus the two that inject
+# SETTINGS from the person's own environment (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`: trusted like their global settings), plus `GIT_NAMESPACE` and `GIT_QUARANTINE_PATH`. A test compares it with the
+# machine's git, so a newer git that adds a variable fails there until it is decided. A FIXED list and not every `GIT_*` as `conductor/gitrun.py` does: the tests keep the machine's real settings out
+# with `GIT_CONFIG_NOSYSTEM` and `git_env` sets `GIT_CEILING_DIRECTORIES` on purpose, and both must reach git. Names are compared as they are: Python on Windows already gives every name in capitals
+# (measured: `Git_Dir` reaches a child as `GIT_DIR`), and git on Linux does not read a lower-case one.
 AIMING_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_QUARANTINE_PATH",
+    "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
 )
 
 
@@ -91,7 +96,7 @@ def guarded_args() -> list[str]:
 
 
 def guarded_env(root: Path | str) -> dict[str, str]:
-    """The environment of `git_env` (the ceiling inside the data folder) without the variables that aim git at another repository (`AIMING_VARIABLES`: a `GIT_DIR` the server inherited must not
+    """The environment of `git_env` (the ceiling inside the data folder) without the variables that aim git at another repository or cut its history (`AIMING_VARIABLES`: a `GIT_DIR` the server inherited must not
     turn a read of one folder into an answer about another), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
     `post-index-change` hook, which that write fires, never has a reason to run). `GIT_NO_LAZY_FETCH=1`: a repository that names a "promisor" remote (a partial clone) cannot make `git log` fetch a
     missing object from it, which would start that remote's program (its `uploadpack`, or the `core.sshCommand` of an ssh address; git older than 2.44 ignores it). Both reach git's child

@@ -20,11 +20,14 @@ from skillforge.graph.gitenv import HAS_FILTERS, NO_FILTERS, UNKNOWN, UNREADABLE
 
 needs_git = pytest.mark.skipif(not HAS_GIT, reason="git is not on this machine")
 
-# the variables that aim git at ANOTHER repository (slice CG): spelled out here on purpose, so this test pins the list and not the code's own constant
+# the variables that aim git at ANOTHER repository, or at another view of one (slice CG): spelled out here on purpose, so this test pins the list and not the code's own constant.
+# It is git's own list (`git rev-parse --local-env-vars`) minus the two that inject settings (INJECTING), plus `GIT_NAMESPACE` and `GIT_QUARANTINE_PATH`.
 AIMING = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_QUARANTINE_PATH",
+    "GIT_COMMON_DIR", "GIT_PREFIX", "GIT_IMPLICIT_WORK_TREE", "GIT_CONFIG", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_NAMESPACE", "GIT_QUARANTINE_PATH",
 )
+INJECTING = ("GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")  # settings from the person's OWN environment: trusted like their global settings (the design's non-goal), so left alone
 
 
 def _settings(args: list[str]) -> dict[str, str]:
@@ -188,6 +191,33 @@ def test_a_git_lfs_extension_in_the_repository_is_found_but_the_other_lfs_settin
     git(tmp_path / "r", "config", "lfs.url", "https://example.invalid/lfs")
     assert filter_state(tmp_path / "r") == NO_FILTERS
     git(tmp_path / "r", "config", "lfs.extension.probe.clean", "cat %f")
+    assert filter_state(tmp_path / "r") == HAS_FILTERS
+
+
+@needs_git
+def test_the_list_covers_every_variable_git_itself_calls_local_to_a_repository(tmp_path, monkeypatch):
+    """Drift guard: git names the variables that belong to ONE repository (`git rev-parse --local-env-vars`; git itself clears them when it runs git in another repository). A newer git that adds one
+    fails here until somebody decides: remove it too (add it to AIMING_VARIABLES and to AIMING above) or leave it (add it to INJECTING with the reason)."""
+    isolate_git(monkeypatch, tmp_path)
+    done = subprocess.run(["git", "rev-parse", "--local-env-vars"], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    missing = sorted(set(done.stdout.split()) - set(AIMING) - set(INJECTING))
+    assert missing == [], f"git calls these local to a repository and the list neither removes nor deliberately leaves them: {missing}"
+
+
+@needs_git
+def test_an_inherited_git_config_file_does_not_hide_the_repository_s_own_filter(tmp_path, monkeypatch):
+    """`git config` without `--file` reads the file GIT_CONFIG names INSTEAD of the repository's settings, so an inherited GIT_CONFIG would make `filter_state` say "no filter" for a repository
+    that has one, and `git status` would then run that filter's program (the thing slice CD exists to stop)."""
+    isolate_git(monkeypatch, tmp_path)
+    make_repo(tmp_path / "r", {"a.py": b"x = 1\n"})
+    git(tmp_path / "r", "config", "filter.x.clean", "cat")
+    elsewhere = tmp_path / "elsewhere.cfg"
+    elsewhere.write_text("[core]\n\tbare = false\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG", str(elsewhere))
+    control = subprocess.run(["git", "-C", str(tmp_path / "r"), "config", "--get-regexp", r"^filter\."], capture_output=True, text=True, check=False)
+    if control.stdout.strip():
+        pytest.skip("this git does not take GIT_CONFIG for `git config` here: a pass would prove nothing")
     assert filter_state(tmp_path / "r") == HAS_FILTERS
 
 

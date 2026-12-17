@@ -400,7 +400,9 @@ def starts_programs(source: str) -> list[str]:
     comment that only mentions `subprocess` is not an offender, and `os.system(...)` is one though the word never appears. It raises `SyntaxError` for a file it cannot parse (that must never count
     as "no offenders"). What it flags: importing `subprocess` or `pty` (also under another name); `os.system`, `os.popen`, `os.startfile`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, reached through
     any name `import os` gave to the module, or imported by name with `from os import ...`; `asyncio.create_subprocess_exec` and `_shell` (as an attribute or imported by name); a bare name `Popen`.
-    A call hidden behind `__import__` or `eval` is not what this guards (the apply tests make `Popen` and `os.system` fail while real code runs, for the paths that matter most)."""
+    Only DIRECT uses by name are seen. Not seen: `getattr(os, "system")`, a second name for the module (`run = os`), `from os import *` followed by `system(...)`, `__import__`, `importlib`, `eval`, other ways in
+    (`multiprocessing`, `webbrowser`, `_winapi`, `nt`, `posix`), a git library, and a launch through another package of this project. That is enough for a guard against an ACCIDENTAL new launch, not against a hidden one
+    (the apply tests make `Popen` and `os.system` fail while real code runs, for the paths that matter most)."""
     tree = ast.parse(source)
     os_names: set[str] = set()  # the names that hold the `os` module
     for node in ast.walk(tree):
@@ -448,6 +450,7 @@ STARTS_A_PROGRAM = [
     'import os\nos.execv("a", [])',
     'import os\nos.spawnl(0, "a")',
     'import os\nos.startfile("a")',
+    'import os\nos.posix_spawn("a", ["a"], {})',
     "from os import system",
     'import asyncio\nasyncio.create_subprocess_exec("a")',
     "from asyncio import create_subprocess_shell",
@@ -483,6 +486,25 @@ def test_the_scanner_leaves_ordinary_code_alone():
 def test_the_scanner_fails_loudly_on_source_that_does_not_parse():
     with pytest.raises(SyntaxError):
         starts_programs("def (")  # a file it cannot read must never count as "no offenders"
+
+
+@pytest.mark.parametrize("variable", ["GIT_SHALLOW_FILE", "GIT_GRAFT_FILE"])
+def test_an_inherited_history_file_does_not_cut_the_history(variable, tmp_path, monkeypatch):
+    """Git sets GIT_SHALLOW_FILE for hooks during a shallow fetch or push, and a `GIT_GRAFT_FILE` can rewrite parents: either would make churn and co-change (and so the risk numbers) count one commit instead of three."""
+    isolate_git(monkeypatch, tmp_path)
+    monkeypatch.setenv("SKILLFORGE_DATA_DIR", str(tmp_path / "data"))
+    repo = tmp_path / "repo"
+    make_repo(repo, {"a.py": b"x = 1\n"})
+    for number in (2, 3):
+        (repo / "a.py").write_bytes(f"x = {number}\n".encode())
+        git(repo, "-c", "user.name=Setup", "-c", "user.email=setup@example.com", "commit", "-q", "-am", f"change {number}")
+    listed = tmp_path / "listed"
+    listed.write_text(git(repo, "rev-parse", "HEAD") + "\n", encoding="utf-8")  # the head commit, named as a boundary with no parents
+    monkeypatch.setenv(variable, str(listed))
+    if git(repo, "rev-list", "--count", "HEAD") != "1":  # control: plain git, with the variable set, sees only one commit
+        pytest.skip(f"this git does not take {variable} from the environment here: a pass would prove nothing")
+    commits, churn, _, _ = history.collect_with_notes(repo, {"a.py"})
+    assert commits == 3 and churn == {"a.py": 3}
 
 
 def test_the_graph_and_the_evidence_code_start_git_only_through_run_git():

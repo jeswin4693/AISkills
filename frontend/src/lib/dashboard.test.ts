@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attentionItems, buildLabel, libraryOverview, MAX_ATTENTION } from "./dashboard";
-import type { BuildSummary, RescanResult, ScanFinding, ScanStatus, SkillSummary, VersionInfo, VersionScan } from "./types";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, MAX_ATTENTION, readConductor, taskLabel } from "./dashboard";
+import type { BuildSummary, PlanSummary, RescanResult, ScanFinding, ScanStatus, SkillSummary, TaskRunStatus, TaskRunSummary, VersionInfo, VersionScan } from "./types";
 
 const finding = (name: string, status: ScanFinding["status"] = "failed"): ScanFinding => ({ status, name, detail: `${name} detail`, was: "passed" });
 const scan = (name: string, status: ScanStatus, over: Partial<VersionScan> = {}): VersionScan => ({ name, tag: "v2", status, findings: [], message: "", ...over });
@@ -172,5 +172,213 @@ describe("libraryOverview", () => {
   it("is empty and zero for an empty library", () => {
     expect(libraryOverview([{ kind: "skill", label: "Skills", skills: [] }])).toEqual({ rows: [{ kind: "skill", label: "Skills", skills: 0, versions: 0 }], recent: [], total: { skills: 0, versions: 0 } });
     expect(libraryOverview([])).toEqual({ rows: [], recent: [], total: { skills: 0, versions: 0 } });
+  });
+});
+
+// ---- the Task Conductor (slice CI): plans and runs ----------------------------------------------------------------------------------
+
+const REQUEST = "Keep remove_stock from going below zero"; // shorter than the 60 characters of a label
+const plan = (id: string, over: Partial<PlanSummary> = {}): PlanSummary => ({
+  id, status: "open", created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z", approved_at: null, task: REQUEST, repo: "sample", mode: "model",
+  readable: true, tier: 1, tier_name: "small fix", questions: { total: 1, blocking: 1, answered: 0, blocking_answered: 0 }, assumptions: { total: 1, decided: 0 }, origin: null, ...over,
+});
+const ready = (id: string, over: Partial<PlanSummary> = {}): PlanSummary =>
+  plan(id, { questions: { total: 1, blocking: 1, answered: 1, blocking_answered: 1 }, assumptions: { total: 1, decided: 1 }, ...over });
+const meters = { reading: { used: 0, budget: 30000, percent: 0 }, model: { used: 0, cap: 120000, percent: 0, basis: "" as const }, change: { used: 0, cap: 150, percent: 0 } };
+const run = (id: string, status: TaskRunStatus, over: Partial<TaskRunSummary> = {}): TaskRunSummary => ({
+  id, plan_id: "p1", status, outcome: "", verdict: "", rev: 0, repo: "sample", task: REQUEST, tier: 1, created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z",
+  meters, pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, stopping: false, ...over,
+});
+
+describe("attentionItems: kept plans", () => {
+  it("lists a plan that waits for answers as a to-do, with how many blocking questions and assumptions are still open", () => {
+    const { items } = attentionItems({ ...quiet, plans: [plan("p1", { questions: { total: 2, blocking: 2, answered: 1, blocking_answered: 1 } })] });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ key: "plan:p1", tone: "info", title: `Waiting for your answers: ${REQUEST}`, href: "/plan" });
+    expect(items[0].detail).toContain("1 blocking question");
+    expect(items[0].detail).toContain("1 assumption");
+  });
+
+  it("says a plan with every blocking question answered and every assumption decided is ready for approval", () => {
+    const { items } = attentionItems({ ...quiet, plans: [ready("p1")] });
+    expect(items[0]).toMatchObject({ key: "plan:p1", tone: "info", title: `Ready for your approval: ${REQUEST}`, href: "/plan" });
+  });
+
+  it("still waits when the blocking questions are answered but an assumption has no decision (approving needs both)", () => {
+    const { items } = attentionItems({ ...quiet, plans: [ready("p1", { assumptions: { total: 2, decided: 1 } })] });
+    expect(items[0].title).toBe(`Waiting for your answers: ${REQUEST}`);
+    expect(items[0].detail).toContain("1 assumption");
+    expect(items[0].detail).not.toContain("blocking");
+  });
+
+  it("does not count a question that does not block", () => {
+    const { items } = attentionItems({ ...quiet, plans: [ready("p1", { questions: { total: 3, blocking: 1, answered: 1, blocking_answered: 1 } })] });
+    expect(items[0].title).toMatch(/^Ready for your approval/);
+  });
+
+  it("makes no item, and does not fail, for a plan that carries no question or assumption counts", () => {
+    expect(attentionItems({ ...quiet, plans: [plan("p1", { questions: undefined, assumptions: undefined })] })).toEqual({ items: [], more: 0 });
+  });
+
+  it("makes no item for a plan that is approved", () => {
+    expect(attentionItems({ ...quiet, plans: [ready("p1", { status: "approved", approved_at: "2026-12-17T10:05:00Z" })] })).toEqual({ items: [], more: 0 });
+  });
+
+  it("warns about a plan that cannot be read, named by its request", () => {
+    const { items } = attentionItems({ ...quiet, plans: [plan("p1", { readable: false, questions: undefined, assumptions: undefined, tier: undefined })] });
+    expect(items[0]).toMatchObject({ key: "plan:p1", tone: "warn", title: `A kept plan cannot be read: ${REQUEST}`, href: "/plan" });
+  });
+});
+
+describe("attentionItems: task runs", () => {
+  it("names the question a paused run asks", () => {
+    const { items } = attentionItems({ ...quiet, runs: [run("r1", "paused", { pause: { kind: "question", meter: "", text: "Which file holds remove_stock?" } })] });
+    expect(items[0]).toMatchObject({ key: "run:r1", tone: "info", title: `A run is waiting for your answer: ${REQUEST}`, detail: "Which file holds remove_stock?", href: "/plan" });
+  });
+
+  it("asks for a decision when a run is paused at a budget, not for an answer", () => {
+    const { items } = attentionItems({ ...quiet, runs: [run("r1", "paused", { pause: { kind: "budget", meter: "model", text: "The model meter is at 80% of its limit." } })] });
+    expect(items[0].title).toBe(`A run is waiting for your decision: ${REQUEST}`);
+    expect(items[0].detail).toBe("The model meter is at 80% of its limit.");
+  });
+
+  it("still says a run is paused when it carries no pause record", () => {
+    const { items } = attentionItems({ ...quiet, runs: [run("r1", "paused")] });
+    expect(items[0]).toMatchObject({ tone: "info", title: `A run is paused: ${REQUEST}` });
+  });
+
+  it("calls a failed run a problem, with its error, and says it can be tried again only when it can", () => {
+    const { items } = attentionItems({ ...quiet, runs: [run("r1", "failed", { error: "The model could not be reached.", retryable: true }), run("r2", "failed", { error: "The plan changed.", retryable: false })] });
+    expect(items[0]).toMatchObject({ tone: "bad", title: `A run failed: ${REQUEST}`, detail: "The model could not be reached. You can try again." });
+    expect(items[1].detail).toBe("The plan changed.");
+  });
+
+  it("gives a failed run with no error a plain pointer", () => {
+    const { items } = attentionItems({ ...quiet, runs: [run("r1", "failed")] });
+    expect(items[0].detail).toBe("Open Task Plan to see why.");
+  });
+
+  it.each<[TaskRunStatus, Partial<TaskRunSummary>]>([
+    ["working", {}],
+    ["stopped", { outcome: "stopped_by_person" }],
+    ["done", { outcome: "finished", proposed: 2 }],
+  ])("makes no item for a run that is %s (progress, the person's own act, or not knowable as read)", (status, over) => {
+    expect(attentionItems({ ...quiet, runs: [run("r1", status, over)] })).toEqual({ items: [], more: 0 });
+  });
+});
+
+describe("attentionItems: plans and runs among the rest", () => {
+  it("puts plans and runs after the builds inside one tone, and before the model and the sandbox", () => {
+    const builds = [build("b1", "awaiting_answers")];
+    const { items } = attentionItems({
+      scans: [], builds, plans: [plan("p1")], runs: [run("r1", "paused", { pause: { kind: "question", meter: "", text: "?" } })],
+      provider: { configured: false, detail: "No key." }, sandbox: { available: false, reason: "No Docker." },
+    });
+    // the model warning is a warning, so it ranks first; the rest are to-dos, in the order the data came in: builds, plans, runs, then the sandbox note
+    expect(items.map((i) => i.key)).toEqual(["provider", "build:b1", "plan:p1", "run:r1", "sandbox"]);
+  });
+
+  it("says nothing about plans and runs that were not read", () => {
+    expect(attentionItems({ ...quiet, plans: undefined, runs: undefined })).toEqual({ items: [], more: 0 });
+  });
+
+  it("counts plan items toward the limit of ten and says how many more there are", () => {
+    const many = Array.from({ length: 12 }, (_, i) => plan(`p${i}`));
+    const got = attentionItems({ ...quiet, plans: many });
+    expect(got.items).toHaveLength(MAX_ATTENTION);
+    expect(got.more).toBe(2);
+  });
+});
+
+describe("taskLabel", () => {
+  it("keeps a short request, cuts a long one with an ellipsis, and calls a blank one untitled", () => {
+    expect(taskLabel("Add a --json option")).toBe("Add a --json option");
+    expect(taskLabel("word ".repeat(40))).toHaveLength(60);
+    expect(taskLabel("word ".repeat(40)).endsWith("…")).toBe(true);
+    expect(taskLabel("   \n ")).toBe("(untitled)");
+    expect(taskLabel("a   b\n c")).toBe("a b c");
+  });
+
+  it("is what a build without a skill name is called by", () => {
+    expect(buildLabel({ skill: "", description: "Count TODO   comments" })).toBe("Count TODO comments");
+  });
+});
+
+describe("conductorOverview", () => {
+  it("counts plans and runs by state in one sentence", () => {
+    const got = conductorOverview(
+      [plan("p1"), ready("p2", { status: "approved" }), ready("p3", { status: "approved" })],
+      [run("r1", "paused"), run("r2", "done"), run("r3", "done"), run("r4", "failed")],
+    );
+    expect(got.counts).toBe("3 plans (1 open, 2 approved) · 4 runs (1 paused, 2 finished, 1 failed)");
+  });
+
+  it("uses the singular, leaves out a state with none, and names a plan that cannot be read", () => {
+    const got = conductorOverview([plan("p1", { readable: false })], [run("r1", "working")]);
+    expect(got.counts).toBe("1 plan (1 cannot be read) · 1 run (1 working)");
+  });
+
+  it("leaves out a group that is empty, and is empty when both are", () => {
+    expect(conductorOverview([], [run("r1", "stopped")]).counts).toBe("1 run (1 stopped)");
+    expect(conductorOverview([plan("p1")], []).counts).toBe("1 plan (1 open)");
+    expect(conductorOverview([], []).counts).toBe("");
+  });
+
+  it("lists the newest five of plans and runs together by their last change, with a word for each state", () => {
+    const at = (n: number) => `2026-12-17T10:0${n}:00Z`;
+    const got = conductorOverview(
+      [plan("p1", { updated_at: at(1) }), ready("p2", { updated_at: at(5), status: "approved" })],
+      [run("r1", "failed", { updated_at: at(4) }), run("r2", "working", { updated_at: at(3) }), run("r3", "paused", { updated_at: at(2) }), run("r4", "done", { updated_at: at(0) })],
+    );
+    expect(got.recent.map((r) => r.key)).toEqual(["plan:p2", "run:r1", "run:r2", "run:r3", "plan:p1"]);
+    expect(got.recent.map((r) => r.state)).toEqual(["approved", "failed", "working", "paused", "waiting for you"]);
+    expect(got.recent.map((r) => r.kind)).toEqual(["plan", "run", "run", "run", "plan"]);
+    expect(got.recent[1].tone).toBe("bad");
+  });
+
+  it("says how many files a finished run proposed, and gives it no tone of its own", () => {
+    const got = conductorOverview([], [run("r1", "done", { proposed: 2, outcome: "finished" }), run("r2", "done", { proposed: 1 }), run("r3", "done", { proposed: 0 })]);
+    expect(got.recent.map((r) => [r.state, r.detail, r.tone])).toEqual([
+      ["finished", "2 files with a proposed change", "neutral"],
+      ["finished", "1 file with a proposed change", "neutral"],
+      ["finished", "no change proposed", "neutral"],
+    ]);
+  });
+
+  it("tells a plan that is ready for approval from one that waits, and shows a label made from the request", () => {
+    const got = conductorOverview([ready("p1", { updated_at: "2026-12-17T11:00:00Z" }), plan("p2")], []);
+    expect(got.recent.map((r) => r.state)).toEqual(["ready to approve", "waiting for you"]);
+    expect(got.recent[0].label).toBe(REQUEST);
+  });
+});
+
+describe("readConductor", () => {
+  const apiError = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+  it("passes what was read through, with no problem", () => {
+    expect(readConductor({ data: [plan("p1")] }, { data: [] })).toEqual({ off: false, plans: [plan("p1")], runs: [], problems: [] });
+  });
+
+  it("is off, and says nothing at all, when the server answers 403 for either list (the Task Conductor is turned off there)", () => {
+    const off = apiError(403, "Task runs are turned off in the hosted version.");
+    expect(readConductor({ error: off }, { error: off })).toEqual({ off: true, problems: [] });
+    expect(readConductor({ data: [plan("p1")] }, { error: off })).toEqual({ off: true, problems: [] });
+    expect(readConductor({ error: off }, { data: [] })).toEqual({ off: true, problems: [] });
+  });
+
+  it("says a failure in words, and keeps the other list", () => {
+    const got = readConductor({ data: [plan("p1")] }, { error: apiError(500, "The runs are on fire.") });
+    expect(got.off).toBe(false);
+    expect(got.plans).toEqual([plan("p1")]);
+    expect(got.runs).toBeUndefined();
+    expect(got.problems).toEqual(["The task runs could not be read: The runs are on fire."]);
+    const other = readConductor({ error: apiError(0, "The API could not be reached.") }, { data: [run("r1", "working")] });
+    expect(other.plans).toBeUndefined();
+    expect(other.runs).toHaveLength(1);
+    expect(other.problems).toEqual(["The kept plans could not be read: The API could not be reached."]);
+  });
+
+  it("says nothing yet while neither list has answered", () => {
+    expect(readConductor({}, {})).toEqual({ off: false, problems: [] });
   });
 });

@@ -540,6 +540,13 @@ def test_the_entry_skill_with_the_recorder_says_how_a_phase_is_approved_and_with
     assert "record-approval" not in text(plain(plan_for(root, 2)), f"skills/{NAME}/SKILL.md")
 
 
+def test_the_readme_says_the_lines_an_editor_puts_in_front_of_the_message_do_not_count(root):
+    # slice CH: the VS Code extension puts a note about the open file in front of what is typed; the recorder takes it off, and the person is told so instead of finding out when an approval does not work
+    readme = text(hooked(plan_for(root, 2)), "README.md")
+    assert "what you type is exactly" in readme and "puts in front of your message" in readme and "the open file" in readme
+    assert "whole prompt is exactly" not in readme
+
+
 def test_the_readme_with_the_recorder_says_what_it_keeps_and_what_it_is_not(root):
     readme = text(hooked(plan_for(root, 2)), "README.md")
     assert "## Approvals" in readme and "record-approval" in readme and "approve <task> <phase>" in readme

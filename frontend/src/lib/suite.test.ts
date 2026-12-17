@@ -184,6 +184,15 @@ describe("a suite with the recorder of approvals", () => {
     expect(RECORDER_NOTE.toLowerCase()).not.toMatch(/\bsafe\b|\bsecure\b|\bguarantee/);
   });
 
+  it("says, in both notes, that the lines an editor puts in front of your message do not count", () => {
+    // slice CH: the VS Code extension puts a note about the open file in front of what you type; the recorder takes it off
+    for (const note of [HOOK_CHOICE_TEXT, RECORDER_NOTE]) {
+      expect(note).toContain("puts in front of your message");
+      expect(note).toContain("the open file");
+      expect(note).not.toContain("whole prompt is exactly");
+    }
+  });
+
   it("gives the words the server wrote for a phase the person approves, and nothing for another phase or when there is no recorder", () => {
     const withWords = view({ hooks: true, recorder: RECORDER, approval_words: { design: "approve task-ab12cd34 design" } });
     expect(approvalWords(withWords, "design")).toBe("approve task-ab12cd34 design");

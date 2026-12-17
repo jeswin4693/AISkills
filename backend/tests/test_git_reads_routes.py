@@ -15,6 +15,7 @@ Real git in a throwaway folder, `isolate_git` first, nothing outside `tmp_path`.
 
 from __future__ import annotations
 
+import ast
 import os
 import shutil
 import stat
@@ -385,13 +386,118 @@ def test_an_inherited_git_dir_does_not_aim_the_reads_at_another_repository(tmp_p
     assert commits == 1 and churn == {"a.py": 1}
 
 
-def test_the_graph_and_the_evidence_code_start_git_only_through_run_git():
-    """A guard, like the project's other guard tests: a new `subprocess` call in either package fails here until it goes through `graph/gitenv.py::run_git` (or is argued for)."""
-    root = Path(__file__).resolve().parents[1] / "skillforge"
-    offenders = [
-        path.relative_to(root).as_posix()
-        for folder in ("graph", "evidence")
-        for path in sorted((root / folder).rglob("*.py"))
-        if path.name != "gitenv.py" and "subprocess" in path.read_text(encoding="utf-8")
+_PROGRAM_MODULES = frozenset({"subprocess", "pty"})  # importing either is a way to start a program
+_OS_STARTERS = ("system", "popen", "startfile")  # the functions of `os` that start one, besides the families below
+_OS_FAMILIES = ("exec", "spawn", "posix_spawn")  # `os.execv`, `os.spawnl`, `os.posix_spawnp`, ...
+
+
+def _os_starts_a_program(name: str) -> bool:
+    return name in _OS_STARTERS or name.startswith(_OS_FAMILIES)
+
+
+def starts_programs(source: str) -> list[str]:
+    """Slice CG: the places in this Python source that start a program, each as `line N: what`, in line order; `[]` when there is none. It reads the SYNTAX TREE, not the words: a docstring or a
+    comment that only mentions `subprocess` is not an offender, and `os.system(...)` is one though the word never appears. It raises `SyntaxError` for a file it cannot parse (that must never count
+    as "no offenders"). What it flags: importing `subprocess` or `pty` (also under another name); `os.system`, `os.popen`, `os.startfile`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, reached through
+    any name `import os` gave to the module, or imported by name with `from os import ...`; `asyncio.create_subprocess_exec` and `_shell` (as an attribute or imported by name); a bare name `Popen`.
+    A call hidden behind `__import__` or `eval` is not what this guards (the apply tests make `Popen` and `os.system` fail while real code runs, for the paths that matter most)."""
+    tree = ast.parse(source)
+    os_names: set[str] = set()  # the names that hold the `os` module
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "os":
+                    os_names.add(item.asname or "os")
+                elif item.name.startswith("os.") and item.asname is None:  # `import os.path` binds the name `os`
+                    os_names.add("os")
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name.split(".")[0] in _PROGRAM_MODULES:
+                    found.append((node.lineno, f"import {item.name}"))
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            module = node.module or ""
+            for item in node.names:
+                if module.split(".")[0] in _PROGRAM_MODULES:
+                    found.append((node.lineno, f"from {module} import {item.name}"))
+                elif module == "os" and _os_starts_a_program(item.name):
+                    found.append((node.lineno, f"from os import {item.name}"))
+                elif module == "asyncio" and item.name.startswith("create_subprocess_"):
+                    found.append((node.lineno, f"from asyncio import {item.name}"))
+                elif item.name == "Popen":
+                    found.append((node.lineno, f"from {module} import Popen"))
+        elif isinstance(node, ast.Attribute):
+            if isinstance(node.value, ast.Name) and node.value.id in os_names and _os_starts_a_program(node.attr):
+                found.append((node.lineno, f"{node.value.id}.{node.attr}"))
+            elif node.attr.startswith("create_subprocess_"):
+                found.append((node.lineno, f"asyncio.{node.attr}"))
+        elif isinstance(node, ast.Name) and node.id == "Popen":
+            found.append((node.lineno, "Popen"))
+    return [f"line {line}: {what}" for line, what in sorted(found)]
+
+
+# Every way to start a program that the guard below knows (slice CG). Each source must be flagged by `starts_programs`.
+STARTS_A_PROGRAM = [
+    "import subprocess",
+    "import subprocess as sp",
+    "from subprocess import run",
+    "import pty",
+    'import os\nos.system("x")',
+    'import os as o\no.popen("x")',
+    'import os\nos.execv("a", [])',
+    'import os\nos.spawnl(0, "a")',
+    'import os\nos.startfile("a")',
+    "from os import system",
+    'import asyncio\nasyncio.create_subprocess_exec("a")',
+    "from asyncio import create_subprocess_shell",
+    'from x import Popen\nPopen(["a"])',
+    'from x import Popen as P\nP(["a"])',  # only the import of the NAME Popen sees this one
+    'from x import *\nPopen(["a"])',  # only the bare name Popen sees this one
+]
+
+# Code that starts nothing, with the two words only in a docstring and in a comment: not an offender.
+ORDINARY_CODE = "\n".join(
+    [
+        "import os",
+        "def f(root):",
+        '    """Starts nothing: it only mentions subprocess and os.system in words."""',
+        '    # os.system("rm -rf x") would be a call, but this is a comment',
+        '    path = os.path.join(root, "a")',
+        '    env = os.environ.get("HOME")',
+        "    here = os.getcwd()",
+        '    return run_git(root, "status")',
     ]
-    assert offenders == [], f"these start a program themselves, not through run_git: {offenders}"
+)
+
+
+@pytest.mark.parametrize("source", STARTS_A_PROGRAM)
+def test_the_scanner_flags_every_way_to_start_a_program(source):
+    assert starts_programs(source) != []
+
+
+def test_the_scanner_leaves_ordinary_code_alone():
+    assert starts_programs(ORDINARY_CODE) == []
+
+
+def test_the_scanner_fails_loudly_on_source_that_does_not_parse():
+    with pytest.raises(SyntaxError):
+        starts_programs("def (")  # a file it cannot read must never count as "no offenders"
+
+
+def test_the_graph_and_the_evidence_code_start_git_only_through_run_git():
+    """A guard, like the project's other guard tests: a new call that starts a program (`subprocess`, `os.system`, `os.popen`, ...: `starts_programs` reads the code, not the words) in either package
+    fails here until it goes through `graph/gitenv.py::run_git` (or is argued for)."""
+    root = Path(__file__).resolve().parents[1] / "skillforge"
+    offenders = {}
+    for folder in ("graph", "evidence"):
+        for path in sorted((root / folder).rglob("*.py")):
+            name = path.relative_to(root).as_posix()
+            if name == "graph/gitenv.py":  # the one place that starts git
+                continue
+            found = starts_programs(path.read_text(encoding="utf-8"))
+            if found:
+                offenders[name] = found
+    assert offenders == {}, f"these start a program themselves, not through run_git: {offenders}"
+    # a positive control: the scanner is shown to see the one real call, so an empty answer above cannot mean "the scanner sees nothing"
+    assert starts_programs((root / "graph" / "gitenv.py").read_text(encoding="utf-8")) != []

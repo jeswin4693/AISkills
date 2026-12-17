@@ -3168,7 +3168,140 @@ try {
     await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor();
     assert.equal(await page.getByText("could not be read", { exact: true }).count(), 0, "the page recovers when the API does");
   });
+  // Slice CI: the Dashboard also reads the Task Conductor's kept plans and task runs (the API's own lists), says what waits for the person, and says what it could not read.
+  const conductorCard = () => page.getByRole("heading", { name: "Task Conductor", level: 2 }).locator("xpath=..");
+  const conductorRows = () => conductorCard().locator("ul > li");
+  await step("the Task Conductor card counts the kept plans and the task runs as the API lists them, shows only the newest five, and never a path", async () => {
+    await page.goto(UI + "/");
+    const listOf = (path) => page.evaluate(async (url) => (await fetch(url)).json(), `${API}${path}`);
+    let kept = await listOf("/api/plans");
+    if (kept.length === 0) {
+      // earlier steps may have deleted every plan they made: keep one from the facts alone (no model), so this step always has something to count
+      const made = await page.evaluate(
+        async ([url, body]) => (await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status,
+        [`${API}/api/plans`, { task: PLAN_TASK, repo: mapDir, no_ai: true, kind: null, tier: null, budget: null, sensitive: [] }],
+      );
+      assert.equal(made, 201, "a plan from the facts alone is kept");
+      kept = await listOf("/api/plans");
+      await page.reload();
+    }
+    const runs = await listOf("/api/task-runs"); // may be empty: earlier steps delete the runs they made
+    assert.ok(kept.length >= 1, "there is a kept plan to count");
+    const counted = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+    const sentence = [`${counted(kept.length, "plan")} \\(.*?\\)`, ...(runs.length > 0 ? [`${counted(runs.length, "run")} \\(.*?\\)`] : [])].join(" · ");
+    await conductorCard().getByText(new RegExp(sentence)).waitFor();
+    if (runs.length === 0) assert.equal(await conductorCard().getByText(/\d+ runs? \(/).count(), 0, "no runs are not counted as some");
+    await conductorRows().first().waitFor();
+    assert.equal(await conductorRows().count(), Math.min(5, kept.length + runs.length), "the card shows the newest five of what the API lists");
+    for (const link of await conductorRows().locator("a").all()) assert.equal(await link.getAttribute("href"), "/plan", "a row leads to the Task Plan page");
+    assert.ok(!(await conductorCard().innerText()).includes(scratch), "the card must not show any path");
+    await shot(page, "36o-dashboard-conductor");
+  });
+  await step("a plan waiting for answers, a plan ready to approve and runs that are paused or failed are on the Needs attention list and lead to Task Plan; approved plans and finished runs are not", async () => {
+    const ago = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+    const plan = (id, task, status, minutes, questions, assumptions) => ({
+      id: id.repeat(32), status, created_at: ago(minutes), updated_at: ago(minutes), approved_at: status === "approved" ? ago(minutes) : null,
+      task, repo: "", mode: "model", readable: true, tier: 1, tier_name: "A small fix", questions, assumptions, origin: null,
+    });
+    const run = (id, task, status, minutes, more = {}) => ({
+      id: id.repeat(32), plan_id: "a".repeat(32), status, outcome: "", verdict: "", rev: 1, repo: "", task, tier: 1, created_at: ago(minutes), updated_at: ago(minutes),
+      meters: {}, pause: null, error: "", retryable: false, summary: "", proposed: 0, step_count: 0, stopping: false, ...more,
+    });
+    // newest first: failed run, finished run, paused run, plan waiting, plan ready; then (not shown, only counted) an approved plan and a stopped run
+    const fakePlans = [
+      plan("1", "Add the tax column to the invoice export", "open", 4, { total: 2, blocking: 1, answered: 0, blocking_answered: 0 }, { total: 1, decided: 0 }),
+      plan("2", "Round stock counts to whole units", "open", 5, { total: 1, blocking: 1, answered: 1, blocking_answered: 1 }, { total: 1, decided: 1 }),
+      plan("3", "Rename the old pricing helper", "approved", 6, { total: 0, blocking: 0, answered: 0, blocking_answered: 0 }, { total: 0, decided: 0 }),
+    ];
+    const fakeRuns = [
+      run("4", "Send the stock report by email", "paused", 3, { pause: { kind: "question", text: "Should the tax also appear in the summary line?" } }),
+      run("5", "Merge the duplicate customer records", "failed", 1, { error: "The model's answer could not be read.", retryable: true }),
+      run("6", "Show the tax on its own line", "done", 2, { proposed: 2 }),
+      run("7", "Remove the unused export flag", "stopped", 7),
+    ];
+    const answerWith = (data) => (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    await page.route("**/api/builds", answerWith([])); // no builds, so the list is not crowded out by what the earlier steps left unfinished
+    await page.route("**/api/plans", answerWith(fakePlans));
+    await page.route("**/api/task-runs", answerWith(fakeRuns));
+    try {
+      await page.goto(UI + "/");
+      const item = (title) => attentionCard().locator("li").filter({ hasText: title });
+      await item("Waiting for your answers: Add the tax column to the invoice export").getByText("1 blocking question and 1 assumption still to settle before it can be approved.").waitFor();
+      await item("Ready for your approval: Round stock counts to whole units").waitFor();
+      await item("A run is waiting for your answer: Send the stock report by email").getByText("Should the tax also appear in the summary line?").waitFor();
+      await item("A run failed: Merge the duplicate customer records").getByText("The model's answer could not be read. You can try again.").waitFor();
+      for (const title of ["Waiting for your answers: Add the tax", "Ready for your approval: Round", "A run is waiting for your answer: Send", "A run failed: Merge"]) {
+        assert.equal(await item(title).getByRole("link").getAttribute("href"), "/plan", `"${title}…" must lead to the Task Plan page`);
+      }
+      const quiet = await attentionCard().getByText(/Rename the old pricing helper|Show the tax on its own line|Remove the unused export flag/).count();
+      assert.equal(quiet, 0, "an approved plan, a finished run and a run the person stopped are not waiting for anything");
+      assert.equal(await page.getByText("Nothing needs you right now.").count(), 0, "four things wait for the person");
+      // the card: the counts say all seven, the rows only the newest five, each with where it stands
+      await conductorCard().getByText("3 plans (2 open, 1 approved) · 4 runs (1 paused, 1 finished, 1 stopped, 1 failed)").waitFor();
+      const rows = conductorRows();
+      await rows.first().waitFor();
+      assert.equal(await rows.count(), 5, "the card shows the newest five of the seven");
+      const row = (text) => rows.filter({ hasText: text });
+      await row("Merge the duplicate customer records").getByText("failed", { exact: true }).waitFor();
+      await row("Show the tax on its own line").getByText("finished", { exact: true }).waitFor();
+      await row("Show the tax on its own line").getByText("2 files with a proposed change").waitFor();
+      await row("Send the stock report by email").getByText("paused", { exact: true }).waitFor();
+      await row("Add the tax column to the invoice export").getByText("waiting for you", { exact: true }).waitFor();
+      await row("Round stock counts to whole units").getByText("ready to approve", { exact: true }).waitFor();
+      assert.equal(await row("Rename the old pricing helper").count() + (await row("Remove the unused export flag").count()), 0, "the two oldest are counted but not listed");
+      await shot(page, "36p-dashboard-conductor-waiting");
+    } finally {
+      await page.unroute("**/api/builds");
+      await page.unroute("**/api/plans");
+      await page.unroute("**/api/task-runs");
+    }
+  });
+  await step("a task-run list that cannot be read is said so, in the card and in the page's own note, and is never shown as nothing needs you", async () => {
+    const errorsBefore = problems.length;
+    await page.route("**/api/task-runs", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "The run list is on fire." }) }));
+    try {
+      await page.goto(UI + "/");
+      await conductorCard().getByText("The task runs could not be read: The run list is on fire.").waitFor();
+      await page.getByText("Something could not be checked").first().waitFor();
+      assert.equal(await page.getByText("Nothing needs you right now.").count(), 0, "a list that could not be read must not become 'nothing needs you'");
+      await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor(); // the rest of the page does not depend on it
+      await conductorCard().getByText(/\d+ plans? \(/).waitFor(); // the list that did answer is still counted, and the run list is not counted as zero
+      assert.equal(await conductorCard().getByText(/\d+ runs? \(/).count(), 0, "runs that could not be read are not counted");
+    } finally {
+      await page.unroute("**/api/task-runs");
+    }
+    // the 500 above was put there on purpose, so the browser's console reports it: take exactly that out of the suite's list of problems
+    const mine = problems.splice(errorsBefore);
+    assert.ok(mine.length >= 1 && mine.every((p) => /status of 500/.test(p)), `expected only the deliberate 500, saw: ${JSON.stringify(mine)}`);
+  });
+  await step("a server that has the Task Conductor turned off shows no Task Conductor card and no complaint about it", async () => {
+    const errorsBefore = problems.length;
+    const off = (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify({ detail: "The Task Conductor is off in this version." }) });
+    await page.route("**/api/plans", off);
+    await page.route("**/api/task-runs", off);
+    try {
+      await page.goto(UI + "/");
+      await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor();
+      // wait for the Needs attention card to settle (it fills in only after its API calls), then look
+      await page.getByText("Nothing needs you right now.").or(attentionCard().locator("li").first()).first().waitFor();
+      assert.equal(await page.getByRole("heading", { name: "Task Conductor", level: 2 }).count(), 0, "a part that is off is not shown as empty or as broken");
+      assert.equal(await page.getByText(/The (kept plans|task runs) could not be read/).count(), 0, "'off' is not 'broken'");
+      if ((await page.getByText("Nothing needs you right now.").count()) > 0) {
+        const said = await page.getByText("Nothing needs you right now.").locator("xpath=following-sibling::p[1]").innerText();
+        assert.ok(!/kept plan|task run/.test(said), `the sentence must not claim to have looked at what was off: ${said}`);
+      }
+    } finally {
+      await page.unroute("**/api/plans");
+      await page.unroute("**/api/task-runs");
+    }
+    const mine = problems.splice(errorsBefore);
+    assert.ok(mine.length >= 1 && mine.every((p) => /status of 403/.test(p)), `expected only the deliberate 403s, saw: ${JSON.stringify(mine)}`);
+    await page.goto(UI + "/"); // back to the real API for the steps after this one
+    await conductorCard().getByText(/\d+ plans? \(/).waitFor();
+  });
   await step("the dashboard never makes the page scroll sideways at phone width", async () => {
+    // measure the page that is really there: the Needs attention card fills in last (it waits for the rescan of the library), and a card still saying "Loading" is a shorter page
+    await page.getByText("Nothing needs you right now.").or(attentionCard().locator("li").first()).first().waitFor();
     await page.setViewportSize({ width: 390, height: 800 });
     await page.waitForTimeout(300);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import shutil
+import threading
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
@@ -24,10 +25,12 @@ from pathlib import Path
 from pydantic import ValidationError
 from sqlalchemy import delete, func, or_, select, update
 
+from ..ai.service import stoppable
 from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
 from ..build.requirements import Question
 from ..build.scripts import ScriptRunner
+from ..cancelled import Cancelled
 from ..conductor.checks import CheckRunner, SandboxCheckRunner
 from ..conductor.install import PackageInstaller
 from ..conductor.install_cache import InstallCache
@@ -39,6 +42,7 @@ from ..providers import LLMProvider, ProviderError
 from ..validate.static import read_dir
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .evals import EvalRuns
+from .job_stops import STOPPED_BUILD, JobStops, look
 from .jobs import JobRunner
 from .limits import PersonLimits, PersonSpace
 from .model_access import ModelAccess, ModelOptions
@@ -103,6 +107,8 @@ class Builder:
         self.unsaved_commits = UnsavedEndings()
         # The stop signal of every check that is working (slice BT): `task_checks` is made again for every request too, and the request that presses Stop is not the one that started the check.
         self.check_stops = CheckStops()
+        # The stop signal of every build, suggestion run and behaviour scan that is working (slice CK, docs/stop-a-job.md): the same reason, the same place. Each job is given its OWN event.
+        self.stops = JobStops()
 
     @classmethod
     def default(
@@ -317,7 +323,8 @@ class Builder:
                 notes=[], saved_name="", saved_version="", kind=kind, seed=kept_seed, user_id=user,
             ))
             job_id = self._new_job(s, sid, "understand")
-        self.runner.submit(self._execute, job_id)
+            stop = self.stops.begin(sid)  # made with the row, before the job is handed over: a press can never find a working session with no signal
+        self._submit(job_id, sid, stop)
         return self.get(sid, user)
 
     def answer(self, sid: str, answers: dict[str, str], user: str = LOCAL_USER_ID) -> dict:
@@ -339,7 +346,8 @@ class Builder:
                                questions=[], error="", retryable=False):
                 raise WrongState("This session just moved on. Reload it.")
             job_id = self._new_job(s, sid, "understand")
-        self.runner.submit(self._execute, job_id)
+            stop = self.stops.begin(sid)
+        self._submit(job_id, sid, stop)
         return self.get(sid, user)
 
     def approve(self, sid: str, user: str = LOCAL_USER_ID) -> dict:
@@ -350,22 +358,48 @@ class Builder:
             if not self._claim(s, sid, ("awaiting_approval",), status="working", error="", retryable=False):
                 raise WrongState("There is no requirement waiting for approval in this session.")
             job_id = self._new_job(s, sid, "build")
-        self.runner.submit(self._execute, job_id)
+            stop = self.stops.begin(sid)
+        self._submit(job_id, sid, stop)
         return self.get(sid, user)
 
     def retry(self, sid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Run the last step again: after it failed for a reason that can pass, or after the person stopped it (slice CK). The same step with the same input; a stopped build starts its files clean."""
         self.space.check_disk(user)
         with self.space.lock, self.db.session() as s:
             row = self._row(s, sid, user)
-            if row.status != "failed" or not row.retryable:
-                raise WrongState("Only a step that failed for a reason that can pass (such as a missing key) can be retried.")
+            if row.status not in ("failed", "stopped") or not row.retryable:
+                raise WrongState("Only a step that failed for a reason that can pass (such as a missing key), or one you stopped, can be retried.")
             last = self._latest_job(s, sid)
             kind = last.kind if last else "understand"
             self.space.admit(user)
-            if not self._claim(s, sid, ("failed",), status="working", error="", retryable=False):
+            if not self._claim(s, sid, ("failed", "stopped"), status="working", error="", retryable=False):
                 raise WrongState("This session just moved on. Reload it.")
             job_id = self._new_job(s, sid, kind)
-        self.runner.submit(self._execute, job_id)
+            stop = self.stops.begin(sid)  # a NEW event: the stopped job may still be ending, holding the old (set) one
+        self._submit(job_id, sid, stop)
+        return self.get(sid, user)
+
+    def _submit(self, job_id: int, sid: str, stop: threading.Event) -> None:
+        """Hand a job to the runner with its stop signal. A runner that refuses it must not leave a signal nobody will ever end."""
+        try:
+            self.runner.submit(self._execute, job_id, stop)
+        except BaseException:
+            self.stops.end(sid, stop)
+            raise
+
+    def stop(self, sid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Ask a working build to stop (slice CK, docs/stop-a-job.md). The session is returned as it is NOW: still `working`, because its own job ends it (a model request already sent is allowed to
+        come back, and its answer is thrown away); a page polls until it says `stopped`. 404 for a session that is not this person's, 409 for one that is not working. A working session that no job holds
+        a signal for (a worker that died) is ended here, so it is never left `working` for ever."""
+        with self.db.session() as s:
+            row = self._row(s, sid, user)
+            working = row.status == "working"
+            last = self._latest_job(s, sid)
+            job_id, job_kind = (last.id, last.kind) if last is not None else (None, "understand")
+        if not working:
+            raise WrongState("This session is not working, so there is nothing to stop.")
+        if not self.stops.request(sid):
+            self._stopped(sid, job_id, job_kind)
         return self.get(sid, user)
 
     # ---- actions that finish ---------------------------------------------------------------------
@@ -429,16 +463,32 @@ class Builder:
             self._claim(s, sid, ("working",), status="failed", error=message, retryable=retryable)
         self._finish_job(job_id, "failed", message)
 
-    def _execute(self, job_id: int) -> None:
-        """Run one job and record how it ended. Never raises: a thread pool would swallow it."""
+    def _stopped(self, sid: str, job_id: int | None, kind: str) -> None:
+        """Record that the person stopped this build (slice CK): `stopped` and `retryable`, in the person's own words and never as a failure. Nothing a stopped build made is kept: its files are
+        removed (the requirement the person approved stays). Only a session that is still `working` is changed, in one statement: a stop that comes just after the job finished changes nothing."""
+        with self.db.session() as s:
+            self._claim(s, sid, ("working",), status="stopped", error=STOPPED_BUILD, retryable=True)
+        if job_id is not None:
+            self._finish_job(job_id, "stopped", STOPPED_BUILD)
+        if kind == "build":
+            shutil.rmtree(self.builds_root / sid, ignore_errors=True)  # sid is a checked 32-hex id, so this is our own folder
+
+    def _execute(self, job_id: int, stop: threading.Event | None = None) -> None:
+        """Run one job and record how it ended. Never raises: a thread pool would swallow it.
+
+        A stop (`Cancelled`, a BaseException on purpose: see `cancelled.py`) is caught here BY NAME and recorded as `stopped`; the signal is ended when the job ends, whichever way. A stop pressed while
+        the job still waited for a worker ends it before any model call."""
         with self.db.session() as s:
             job = s.get(Job, job_id)
             job.status, job.started_at = "running", now_text()
             sid, kind = job.session_id, job.kind
         progress = lambda message: self._event(job_id, message)  # noqa: E731
         try:
-            (self._understand if kind == "understand" else self._build)(sid, progress, job_id)
+            look(stop)
+            (self._understand if kind == "understand" else self._build)(sid, progress, job_id, stop)
             self._finish_job(job_id, "succeeded", "")
+        except Cancelled:
+            self._stopped(sid, job_id, kind)
         except ProviderError as exc:  # a missing key or an unreachable model: running it again can help
             self._fail(sid, job_id, str(exc), True)
         except (BuildError, LibraryError, UnknownKind) as exc:
@@ -446,18 +496,22 @@ class Builder:
         except Exception as exc:  # noqa: BLE001 - recorded for the person, and logged for whoever runs the server
             log.exception("builder job %s failed", job_id)
             self._fail(sid, job_id, f"Unexpected error ({type(exc).__name__}): {str(exc)[:300]}", False)
+        finally:
+            if stop is not None:
+                self.stops.end(sid, stop)
 
-    def _provider(self, sid: str, job_id: int, user_id: str) -> LLMProvider:
-        """The model for one job: whichever model this session's owner is to use, with every attempt counted for this session and for them."""
-        return self.access.provider_for(user_id, session_id=sid, job_id=job_id)
+    def _provider(self, sid: str, job_id: int, user_id: str, stop: threading.Event | None = None) -> LLMProvider:
+        """The model for one job: whichever model this session's owner is to use, with every attempt counted for this session and for them. With a `stop` it is the person's own copy that looks at it."""
+        provider = self.access.provider_for(user_id, session_id=sid, job_id=job_id)
+        return provider if stop is None else stoppable(provider, stop)
 
-    def _understand(self, sid: str, progress: Callable[[str], None], job_id: int) -> None:
+    def _understand(self, sid: str, progress: Callable[[str], None], job_id: int, stop: threading.Event | None = None) -> None:
         with self.db.session() as s:
             row = self._row(s, sid, None)  # a background job acts for the session's own owner
             words, round_no, kind_key, owner = row.words, row.round, row.kind, row.user_id
             previous = partial_of(row.partial_spec)
         kind = get_kind(kind_key)  # before the model is set up: a kind that is gone is not a missing key
-        provider = self._provider(sid, job_id, owner)
+        provider = self._provider(sid, job_id, owner, stop)
         progress(f"Round {round_no}: reading your words and filling in the checklist")
         r = kind.understand(provider, words, round_no, MAX_ROUNDS, previous=previous)
         with self.db.session() as s:
@@ -473,13 +527,13 @@ class Builder:
         if r.state in ("blocked", "incomplete"):
             raise BuildError(r.message)
 
-    def _build(self, sid: str, progress: Callable[[str], None], job_id: int) -> None:
+    def _build(self, sid: str, progress: Callable[[str], None], job_id: int, stop: threading.Event | None = None) -> None:
         with self.db.session() as s:
             row = self._row(s, sid, None)
             spec, kind_key, seed, owner = row.spec, row.kind, row.seed, row.user_id
             with_scripts, calls, notes = row.with_scripts, row.model_calls, list(row.notes)
         kind = get_kind(kind_key)
-        provider = self._provider(sid, job_id, owner)
+        provider = self._provider(sid, job_id, owner, stop)
         out_root = self.builds_root / sid
         shutil.rmtree(out_root, ignore_errors=True)  # this folder is ours alone; a retry starts clean
         outcome = kind.build(

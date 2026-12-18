@@ -162,6 +162,12 @@ def builds_router() -> APIRouter:
     def retry(sid: str, request: Request) -> dict:
         return builder(request).retry(sid, user=user_id(request))
 
+    @r.post("/builds/{sid}/stop")
+    def stop(sid: str, request: Request) -> dict:
+        """Ask a working build to stop (slice CK, docs/stop-a-job.md). The session is returned as it is now, still `working`, and ends as `stopped` when the model call in flight returns (nothing it made is
+        kept): poll it. 409 when it is not working, 404 when it is not this person's."""
+        return builder(request).stop(sid, user=user_id(request))
+
     @r.get("/builds/{sid}/files/{path:path}")
     def read_file(sid: str, path: str, request: Request) -> dict:
         return builder(request).read_file(sid, path, user=user_id(request))

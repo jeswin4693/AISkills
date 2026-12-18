@@ -64,7 +64,7 @@ The retry paths accept `stopped` as well as `failed` (`Builder.retry`, `SuggestR
 
 **Starting the same thing again while a stop is still ending (call made after the builder check; the person can change it).** The row stays `working` until the call in flight returns, so for that time:
 - a suggestion run for the same repository and focus hands back the run that is stopping (today's rule for a working run, left as it is): the page shows "Stopping…", then "Stopped" with Try again;
-- a scan of the same version is refused, as today, but the sentence says "The last scan of this version is still stopping. Try again in a moment." when a stop was asked for that row (code looks at the in-memory registry), not "already going";
+- a scan: starting one for the same version hands back the stopping scan (today's rule for a working scan); "Try again" on an older failed or stopped scan of that version is refused, as today, but the sentence says "The last scan of this version is still stopping. Try again in a moment." when a stop was asked for the working one (code looks at the in-memory registry), not "already going";
 - the hosted version's "runs working at once" limit still counts it, which is true: the worker thread is still busy.
 Starting a new job is **not** made to skip the wait. The cost if this is wrong: a person who presses Stop and starts the same thing at once waits up to one model call. Letting the new start through would have to touch `start`, `retry` and `limits.active` for each kind and would put a second job on a worker that is still busy.
 

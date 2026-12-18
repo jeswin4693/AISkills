@@ -99,7 +99,8 @@ to skip the wait: the worker thread is still busy, and the hosted version's "run
 
 **Not a clean "all gates" run.** In the 6-worker backend gate one older timing test, `test_a_plan_with_two_thousand_files_is_proved_in_seconds_not_minutes` (limit 8 seconds), failed in two runs in a row
 (8.2 s and 10.8 s), while every test of the run was about 76% slower than in the previous day's run (summed 2,828 s against 4,979 s; the first of the two runs also skipped 12 sandbox tests because WSL did not answer
-in time). It does not touch this slice. It takes 3.1 seconds alone (three passes in three tries) and it passed in the reference run above, so the cause is the machine and the gate is recorded as **failed**, not as green.
+in time). It does not touch this slice. It takes 3.1 seconds alone (three passes in three tries) and it passed in the reference run above, so the cause is the machine and the gate is recorded as **failed**, not as green. **Fixed afterwards (slice CL, 2026-12-18):** that stopwatch test was replaced by one that counts the guard's reads of
+the approval records (148 for a 20-file plan and the same for a 300-file plan; the old behaviour made it 1,268), so it no longer depends on the speed of the computer ([enforcement.md](enforcement.md)).
 
 **The independent review** (a fresh reader on the most capable model) found one Important defect, fixed in the same slice: a Stop pressed just as the job finished could overwrite the finished result (see "How it
 works"). Three Minor findings are listed under the limits below.

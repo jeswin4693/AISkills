@@ -348,13 +348,27 @@ def test_the_proof_reads_and_checks_the_policy_once_however_many_files_it_lists(
     assert len(loads) == 1
 
 
-def test_a_plan_with_two_thousand_files_is_proved_in_seconds_not_minutes(root):
-    import time
+def test_the_proof_reads_the_approval_records_the_same_number_of_times_however_many_files_it_lists(root, monkeypatch):
+    """It asked the approval rules about EVERY listed file, and they read each marker and hashed the approved file every time: 11 seconds for 2,000 files, ten for 5,000. This used to be a stopwatch
+    ("under 8 seconds"), which failed on a busy computer (8.2 s and 10.8 s where the same proof takes 1.2 s alone) although nothing was wrong with the code. It counts the reads instead: the number
+    does not depend on how fast the computer is, and a proof that goes back to one read per file changes it from a few dozen to thousands."""
+    from skillforge.conductor import enforce
 
-    suite = hooked(many_files(root, 2000))
-    started = time.monotonic()
-    assert [c.status for c in check_suite(suite) if c.name == PROOF] == [PASSED]
-    assert time.monotonic() - started < 8  # it took 11 seconds before the fix
+    guard = enforce._guard()
+
+    def reads_for(count: int) -> int:
+        seen = []
+        real_marker, real_hash = guard.marker_state, guard.sha256_of
+        monkeypatch.setattr(guard, "marker_state", lambda *args, **kwargs: seen.append("marker") or real_marker(*args, **kwargs))
+        monkeypatch.setattr(guard, "sha256_of", lambda *args, **kwargs: seen.append("hash") or real_hash(*args, **kwargs))
+        assert [c.status for c in check_suite(hooked(many_files(root, count))) if c.name == PROOF] == [PASSED]
+        monkeypatch.setattr(guard, "marker_state", real_marker)
+        monkeypatch.setattr(guard, "sha256_of", real_hash)
+        return len(seen)
+
+    few, many = reads_for(20), reads_for(300)
+    assert few > 0  # the counter sees the work at all: a rename of either function would otherwise make this test count nothing
+    assert many == few  # a policy of 300 files costs the approval rules no more than a policy of 20
 
 
 @pytest.mark.parametrize("change", ["none", "other name", "reversed", "first only"])

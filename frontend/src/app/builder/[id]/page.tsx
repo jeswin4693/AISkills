@@ -8,6 +8,7 @@ import { ProgressStrip } from "@/components/builder/ProgressStrip";
 import { QuestionsCard } from "@/components/builder/QuestionsCard";
 import { RequirementCard } from "@/components/builder/RequirementCard";
 import { ResultCard } from "@/components/builder/ResultCard";
+import { StoppedCard } from "@/components/builder/StoppedCard";
 import { WorkingCard } from "@/components/builder/WorkingCard";
 import { Alert, Badge, Button, Card, ErrorBox, Loading, Modal, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -89,10 +90,11 @@ export default function SessionPage() {
           </Alert>
         )}
 
-        {session.status === "working" && <WorkingCard session={session} />}
+        {session.status === "working" && <WorkingCard session={session} onSession={adopt} />}
         {session.status === "awaiting_answers" && <QuestionsCard key={session.round} session={session} onSession={adopt} />}
         {session.status === "awaiting_approval" && <RequirementCard session={session} onSession={adopt} />}
         {session.status === "failed" && <FailedCard session={session} onSession={adopt} />}
+        {session.status === "stopped" && <StoppedCard session={session} onSession={adopt} />}
         {session.status === "done" && session.result && <ResultCard session={session} onSession={adopt} />}
       </div>
 

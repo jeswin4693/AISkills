@@ -7,9 +7,11 @@ import { FunctionExplorer } from "@/components/repository/FunctionExplorer";
 import { HowItWorks } from "@/components/repository/HowItWorks";
 import { IdeaCard } from "@/components/repository/IdeaCard";
 import { RepoSummary } from "@/components/repository/RepoSummary";
+import { StopButton } from "@/components/StopButton";
 import { Alert, Badge, Button, Card, Empty, ErrorBox, PageHeader, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import { plural, relativeTime } from "@/lib/format";
+import { STOPPED_RUN_SENTENCE } from "@/lib/stopJob";
 import { buildRequest, canBuild, ideaGroups, ideaKey, isLinkLike, loadRemembered, pathProblem, remember, runInfo, workingRun } from "@/lib/repository";
 import type { Guide, Idea, RepoAnalysis } from "@/lib/types";
 import { useAsync } from "@/lib/useAsync";
@@ -60,7 +62,7 @@ export default function RepositoryPage() {
   }, [runs.data, runId]);
   // the list of earlier runs follows the run that is open
   useEffect(() => {
-    if (run?.status === "done" || run?.status === "failed") runs.reload();
+    if (run?.status === "done" || run?.status === "failed" || run?.status === "stopped") runs.reload();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run?.status]);
 
@@ -124,6 +126,12 @@ export default function RepositoryPage() {
     } catch (err) {
       setAskError(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  /** Ask the server to stop the working run (slice CK). Its answer is the run as it is now, still working: adopting it keeps the polling going until the run says `stopped`. A refusal goes to the Stop button. */
+  async function stop() {
+    if (!run) return;
+    adopt(await api.stopSuggest(run.id));
   }
 
   async function build(idea: Idea, index: number) {
@@ -273,9 +281,20 @@ export default function RepositoryPage() {
               </Alert>
             )}
             {run?.status === "working" && (
-              <p role="status" className="flex items-center gap-2 text-sm text-muted">
-                <Spinner /> Asking the model for ideas. This takes a few seconds to a minute.
-              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <p role="status" className="flex items-center gap-2 text-sm text-muted">
+                  <Spinner /> Asking the model for ideas. This takes a few seconds to a minute.
+                </p>
+                <StopButton label="Stop" working={run.status === "working"} onStop={stop} />
+              </div>
+            )}
+            {run?.status === "stopped" && (
+              <Alert tone="warn" title="Stopped">
+                <p>{run.error || STOPPED_RUN_SENTENCE}</p>
+                <div className="mt-2">
+                  <Button onClick={() => void retry()}>Try again</Button>
+                </div>
+              </Alert>
             )}
             {run?.status === "failed" && (
               <Alert tone="bad" title="No ideas this time">

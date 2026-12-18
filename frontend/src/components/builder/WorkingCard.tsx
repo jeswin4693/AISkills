@@ -1,8 +1,10 @@
 "use client";
 
+import { api } from "@/lib/api";
 import { activityText, elapsedSeconds } from "@/lib/builder";
 import type { BuildSession } from "@/lib/types";
 import { useNow } from "@/lib/useBuildSession";
+import { StopButton } from "../StopButton";
 import { Card, Spinner } from "../ui";
 
 function clock(iso: string): string {
@@ -10,8 +12,11 @@ function clock(iso: string): string {
   return Number.isNaN(d.getTime()) ? "" : d.toTimeString().slice(0, 8);
 }
 
-/** A background job is running. The page polls once a second, so this stays current without being refreshed. */
-export function WorkingCard({ session }: { session: BuildSession }) {
+/**
+ * A background job is running. The page polls once a second, so this stays current without being refreshed. "Stop this build" asks the server to stop it (slice CK): the answer is the session as it is
+ * now, still working, which the page adopts so that its polling goes on until the build says `stopped`.
+ */
+export function WorkingCard({ session, onSession }: { session: BuildSession; onSession: (s: BuildSession) => void }) {
   const now = useNow(true);
   const job = session.job;
   const seconds = elapsedSeconds(job?.started_at ?? session.updated_at, now);
@@ -25,6 +30,9 @@ export function WorkingCard({ session }: { session: BuildSession }) {
         <p className="mt-1 text-sm text-muted">
           Working for {seconds} s. A few seconds is normal; it can take a minute or more when scripts are tested. You can leave this page and come back: it keeps going.
         </p>
+      </div>
+      <div className="mt-3">
+        <StopButton label="Stop this build" working={session.status === "working"} onStop={async () => onSession(await api.stopBuild(session.id))} />
       </div>
       {events.length > 0 && (
         <ol aria-label="Progress messages" className="mt-3 space-y-1 border-l-2 border-border pl-3 text-sm">

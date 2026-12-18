@@ -1,7 +1,9 @@
 "use client";
 
+import { StopButton } from "@/components/StopButton";
 import { Alert, Badge, Button, Card } from "@/components/ui";
 import { callText, controlSummary, findingsOf, observationBadge, outcomeInfo, progressText, severityTone, taskState, taskStateText } from "@/lib/scan";
+import { STOPPED_SCAN_SENTENCE } from "@/lib/stopJob";
 import { staleNote } from "@/lib/testing";
 import type { ScanRun, ScanTaskRun } from "@/lib/types";
 
@@ -63,14 +65,18 @@ function TaskRow({ run, control }: { run: ScanTaskRun; control: string | null })
   );
 }
 
-/** A scan: still working (with progress), failed (with the reason and a retry), or finished (the headline, the verdict, what did not run, the findings, every task, the limits). */
+/**
+ * A scan: still working (with progress and a Stop), stopped by the person (no result, never red), failed (with the reason and a retry), or finished (the headline, the verdict, what did not run, the
+ * findings, every task, the limits). `onStop` asks the server to stop it; its answer is the scan as it is now, still working (slice CK, docs/stop-a-job.md).
+ */
 export function ScanResultView({
-  run, latestVersion, onRetry, retrying,
+  run, latestVersion, onRetry, retrying, onStop,
 }: {
   run: ScanRun;
   latestVersion: number | undefined;
   onRetry: () => void;
   retrying: boolean;
+  onStop: () => Promise<unknown>;
 }) {
   if (run.status === "working") {
     const { done, total } = run.progress;
@@ -86,7 +92,23 @@ export function ScanResultView({
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={done} aria-label="Task runs done">
           <div className="h-full bg-accent transition-all" style={{ width: `${pct}%` }} />
         </div>
+        <div className="mt-3">
+          <StopButton label="Stop this scan" working={run.status === "working"} onStop={onStop} />
+        </div>
       </Card>
+    );
+  }
+  if (run.status === "stopped") {
+    // Before the failed branch, and never inside it: a stop is the person's own act. There is no result to show (part of a scan is not a scan), so nothing below this point is reached.
+    return (
+      <Alert tone="warn" title="Stopped">
+        <p>{run.error || STOPPED_SCAN_SENTENCE}</p>
+        <div className="mt-2">
+          <Button className="min-h-11" busy={retrying} onClick={onRetry}>
+            Run it again
+          </Button>
+        </div>
+      </Alert>
     );
   }
   if (run.status === "failed" || !run.result) {

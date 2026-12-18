@@ -65,7 +65,7 @@ function ScanFor({ kind, name, version, latest }: { kind: string; name: string; 
   const status = run?.status;
   const reload = history.reload;
   useEffect(() => {
-    if (status === "done" || status === "failed") reload();
+    if (status === "done" || status === "failed" || status === "stopped") reload();
   }, [status, reload]);
 
   const noModel = provider.data !== undefined && !provider.data.configured;
@@ -97,6 +97,12 @@ function ScanFor({ kind, name, version, latest }: { kind: string; name: string; 
     } finally {
       setBusy(null);
     }
+  }
+
+  /** Ask the server to stop the scan on the page. Its answer is the scan as it is now, still working: adopting it keeps the polling going until the scan says `stopped`. A refusal goes to the Stop button. */
+  async function stop() {
+    if (!run) return;
+    adopt(await api.stopScan(run.id));
   }
 
   if (preview.error && !preview.data) return <ErrorBox error={preview.error} onRetry={preview.reload} />;
@@ -195,7 +201,7 @@ function ScanFor({ kind, name, version, latest }: { kind: string; name: string; 
           </div>
         </Alert>
       )}
-      {run && <ScanResultView run={run} latestVersion={latest} onRetry={() => void retry()} retrying={busy === "retry"} />}
+      {run && <ScanResultView run={run} latestVersion={latest} onRetry={() => void retry()} retrying={busy === "retry"} onStop={stop} />}
       {history.error ? (
         <ErrorBox error={history.error} onRetry={history.reload} />
       ) : (
@@ -220,6 +226,7 @@ function ScanFor({ kind, name, version, latest }: { kind: string; name: string; 
                         <span>{scanLine(r)}</span>
                         {r.runs > 1 && <Badge>{r.runs} repeats</Badge>}
                         {r.status === "failed" && <Badge tone="bad">failed</Badge>}
+                        {r.status === "stopped" && <Badge tone="warn">Stopped</Badge>}
                       </span>
                     </button>
                   </li>

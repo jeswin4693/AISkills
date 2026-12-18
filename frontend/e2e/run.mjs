@@ -35,6 +35,7 @@ const cutFlag = path.join(scratch, "check-cut"); // while this file exists too, 
 const installLog = path.join(scratch, "install-log"); // the scripted sandbox adds a line here for every INSTALL container a check starts, so the test can count them (slice AV)
 const installOfflineFlag = path.join(scratch, "install-offline"); // while this file exists, the scripted install container cannot reach the package registry
 const loopModeFile = path.join(scratch, "loop-mode"); // "fix" or "thrash": what a run that may check its own change does (mock_server.py, check_loop_action; slice AW)
+const slowFlag = path.join(scratch, "model-slow"); // while this file exists every model call of the fake model takes several seconds longer: the time to press Stop (mock_server.py, SLOW; slice CK)
 
 // ---- a store-only zip writer, so the test needs no zip library --------------------------------------
 function makeZip(entries) {
@@ -136,7 +137,7 @@ try {
   api = start(python, [path.join(here, "mock_server.py")], {
     cwd: backend,
     env: {
-      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_CHECK_CUT_FLAG: cutFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag, E2E_LOOP_MODE_FILE: loopModeFile,
+      ...process.env, PYTHONPATH: backend, SKILLFORGE_DATA_DIR: path.join(scratch, "data"), E2E_MODEL_FLAG: modelFlag, E2E_CHECK_REGRESS_FLAG: regressFlag, E2E_CHECK_CUT_FLAG: cutFlag, E2E_INSTALL_LOG: installLog, E2E_INSTALL_OFFLINE_FLAG: installOfflineFlag, E2E_LOOP_MODE_FILE: loopModeFile, E2E_MODEL_SLOW_FLAG: slowFlag, E2E_MODEL_SLOW_SECONDS: "6",
       E2E_API_PORT: API_PORT, SKILLFORGE_UI_ORIGINS: UI, // the API only accepts changes from origins it was told about
     },
   });
@@ -3439,6 +3440,121 @@ try {
     await page.getByText("<b>bold</b>", { exact: false }).first().waitFor(); // the HTML in the model's final reply is TEXT on the page
     assert.equal(await page.evaluate(() => window.__pwned), undefined, "the model's markup must not run");
     assert.equal(await page.locator("pre img, pre b").count(), 0, "no element was made from the model's text");
+  });
+
+  console.log("Stopping a build, a suggestion run and a scan");
+  // Slice CK (docs/stop-a-job.md). The fake model is slow while slowFlag exists, so there is time to press Stop. A stop takes effect when the model call in flight returns, so each step removes the flag
+  // as soon as it has pressed Stop (what it then tries again is quick) and again in a finally. A stop is the person's own act: never a red alert, never the word failed, and the sentence is the server's.
+  const STOPPED_BUILD = "You stopped this build before it finished. Nothing it made is kept.";
+  const STOPPED_RUN = "You stopped this run before it finished. No ideas were kept.";
+  const STOPPED_SCAN = "You stopped this scan before it finished. Nothing it found is shown, because part of a scan is not a scan.";
+  const neverRed = async (sentence, what) => {
+    assert.equal(await page.locator('main [role="alert"]').count(), 0, `${what}: a stop is the person's own act, never a red alert`);
+    const words = await page.getByRole("status").filter({ hasText: sentence }).first().innerText();
+    assert.doesNotMatch(words, /fail|did not finish/i, `${what}: a stop never says it failed`);
+  };
+  await step("a build that works can be stopped: it says Stopping…, then Stopped in words that never say failed, the Dashboard lists it as Stopped and not as needing attention, and Try again finishes it", async () => {
+    fs.writeFileSync(slowFlag, "on");
+    try {
+      await page.goto(UI + "/builder");
+      await describe(
+        "A skill that counts TODO and FIXME comments in a folder. It should give a report of counts per file. It must never edit any file. " +
+          "It works when it lists every file with its counts. If the folder cannot be read it stops and says so.",
+      );
+      await startBtn().click();
+      await page.waitForURL(/\/builder\/[0-9a-f]{32}$/);
+      const buildPath = new URL(page.url()).pathname;
+      await page.getByRole("button", { name: "Stop this build" }).click();
+      await page.getByRole("button", { name: "Stopping…" }).waitFor();
+      assert.ok(await page.getByRole("button", { name: "Stopping…" }).isDisabled(), "a second press must not be possible");
+      fs.rmSync(slowFlag, { force: true }); // the call in flight is already slow; what is tried again after it is not
+      await page.getByText(STOPPED_BUILD).waitFor({ timeout: 30000 });
+      await page.getByText("Stopped", { exact: true }).first().waitFor();
+      await neverRed(STOPPED_BUILD, "the stopped build");
+      assert.equal(await page.locator("span.text-bad", { hasText: /^Stopped$/ }).count(), 0, "the Stopped badge is never the red tone"); // a badge's tone is a CSS class: text-bad is red, text-warn is amber
+      await page.locator("span.text-warn", { hasText: /^Stopped$/ }).first().waitFor();
+      assert.equal(await page.getByRole("button", { name: "Stop this build" }).count(), 0, "a stopped build offers no Stop");
+      await page.getByRole("link", { name: "Start over" }).waitFor();
+      assert.ok(await page.getByRole("button", { name: "Discard this session…" }).isEnabled(), "a stopped build can be discarded");
+      await shot(page, "ck-1-build-stopped");
+
+      const id = buildPath.split("/").pop();
+      await page.goto(UI + "/"); // the Dashboard: Recent builds shows it as Stopped, and it is not something that needs the person
+      await page.getByRole("heading", { name: "Recent builds", level: 2 }).waitFor();
+      await page.getByText("Nothing needs you right now.").or(attentionCard().locator("li").first()).first().waitFor(); // the card fills in last
+      assert.equal(await attentionCard().locator(`a[href="/builder/${id}"]`).count(), 0, "a stopped build is not on the Needs attention list");
+      const row = page.locator("li", { has: page.locator(`a[href="/builder/${id}"]`) });
+      await row.getByText("Stopped", { exact: true }).waitFor();
+      assert.equal(await row.locator("span.text-bad", { hasText: /^Stopped$/ }).count(), 0, "the Stopped badge in Recent builds is never the red tone");
+
+      await page.goto(UI + buildPath);
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.getByText("Check the requirement").waitFor({ timeout: 30000 }); // everything was in the first sentence, so the second try goes straight on
+      await page.getByRole("button", { name: "Discard this session…" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+      await page.waitForURL("**/builder");
+    } finally {
+      fs.rmSync(slowFlag, { force: true });
+    }
+  });
+  await step("a suggestion run can be stopped and tried again: it says Stopping…, then Stopped in words that never say failed, keeps no ideas, is listed as Stopped, and Try again brings the ideas", async () => {
+    fs.writeFileSync(slowFlag, "on");
+    try {
+      await page.goto(UI + "/repository");
+      await folderBox().fill(repoDir);
+      await page.getByRole("button", { name: "Read the repository" }).click();
+      await page.getByRole("heading", { name: "shop-api", level: 2 }).waitFor();
+      await page.getByRole("button", { name: "Ask for ideas" }).click();
+      await page.getByText(/Asking the model for ideas/).waitFor();
+      await page.getByRole("button", { name: "Stop", exact: true }).click();
+      await page.getByRole("button", { name: "Stopping…" }).waitFor();
+      assert.ok(await page.getByRole("button", { name: "Stopping…" }).isDisabled(), "a second press must not be possible");
+      fs.rmSync(slowFlag, { force: true });
+      await page.getByText(STOPPED_RUN).waitFor({ timeout: 30000 });
+      await neverRed(STOPPED_RUN, "the stopped run");
+      assert.equal(await page.getByRole("heading", { name: "Count TODO comments for a folder" }).count(), 0, "a stopped run keeps no ideas");
+      assert.equal(await page.getByRole("button", { name: "Stop", exact: true }).count(), 0, "a stopped run offers no Stop");
+      const earlier = page.getByRole("heading", { name: "Earlier runs", level: 2 }).locator("xpath=..");
+      await earlier.getByText("Stopped", { exact: true }).first().waitFor();
+      assert.equal(await earlier.locator("span.text-bad", { hasText: /^Stopped$/ }).count(), 0, "the Stopped badge in Earlier runs is never the red tone");
+      await shot(page, "ck-2-run-stopped");
+      await page.getByRole("button", { name: "Try again" }).click();
+      // A finished run is on the page and the stopped words are gone. Not asserted: which ideas it holds. An earlier step rewrote core.py, so the fake model's idea (it cites core.py::shared) is
+      // rightly dropped now, and "No idea survived" is a finished run too.
+      await page.getByText(/These ideas were made for/).waitFor({ timeout: 30000 });
+      assert.equal(await page.getByText(STOPPED_RUN).count(), 0, "the run that was tried again is no longer shown as stopped");
+    } finally {
+      fs.rmSync(slowFlag, { force: true });
+    }
+  });
+  await step("a behaviour scan can be stopped: it says Stopping…, then Stopped in words that never say failed, shows no result and 'stopped by you' in the list, and Run it again finishes it", async () => {
+    fs.writeFileSync(slowFlag, "on");
+    try {
+      await page.goto(UI + "/scan?kind=skill&name=e2e-demo");
+      await page.getByRole("heading", { name: "What would run" }).waitFor();
+      await page.getByLabel("Tasks to run").selectOption("1");
+      await page.getByLabel(/Let a model draft one more task/).uncheck();
+      await page.getByRole("button", { name: "Run the scan" }).click();
+      await page.getByRole("button", { name: "Stop this scan" }).click();
+      await page.getByRole("button", { name: "Stopping…" }).waitFor();
+      assert.ok(await page.getByRole("button", { name: "Stopping…" }).isDisabled(), "a second press must not be possible");
+      fs.rmSync(slowFlag, { force: true });
+      await page.getByText(STOPPED_SCAN).waitFor({ timeout: 30000 });
+      await neverRed(STOPPED_SCAN, "the stopped scan");
+      assert.equal(await page.getByText("Nothing suspicious observed", { exact: true }).count(), 0, "a stopped scan shows no result: part of a scan is not a scan");
+      assert.equal(await page.getByRole("heading", { name: "Findings" }).count(), 0, "a stopped scan shows no findings");
+      assert.equal(await page.getByRole("button", { name: "Stop this scan" }).count(), 0, "a stopped scan offers no Stop");
+      await page.getByText("stopped by you").waitFor();
+      await page.locator("span.text-warn", { hasText: /^Stopped$/ }).first().waitFor(); // the badge beside it in the list of earlier scans: amber, never red
+      assert.equal(await page.locator("span.text-bad", { hasText: /^Stopped$/ }).count(), 0, "the Stopped badge in the list of earlier scans is never the red tone");
+      await shot(page, "ck-3-scan-stopped");
+      await page.getByRole("button", { name: "Run it again" }).click();
+      // A finished result is on the page and the stopped words are gone. Not asserted: the headline (one task may be too little to say "Nothing suspicious observed").
+      await page.getByRole("heading", { name: "Task by task" }).waitFor({ timeout: 60000 });
+      assert.equal(await page.getByText(STOPPED_SCAN).count(), 0, "the scan that was run again is no longer shown as stopped");
+    } finally {
+      fs.rmSync(slowFlag, { force: true });
+    }
   });
 
   console.log("Deleting a library entry");

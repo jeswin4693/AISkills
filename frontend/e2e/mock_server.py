@@ -13,6 +13,8 @@ edits again, checks (it passes) and finishes; "thrash" makes two different edits
 A check of a run's change (the Task Plan page's section 9) runs in a scripted sandbox (ScriptedChecks): it fails one test while the file named by E2E_CHECK_REGRESS_FLAG exists, and its install
 container fakes "no network" while the file named by E2E_INSTALL_OFFLINE_FLAG exists and adds a line to E2E_INSTALL_LOG each time one is started.
 The model counts as "not set up" until the file named by E2E_MODEL_FLAG exists, like a missing .env.
+While the file named by E2E_MODEL_SLOW_FLAG exists, every model call takes E2E_MODEL_SLOW_SECONDS (default 8) longer, so the browser has time to press Stop on a build, a suggestion run or a scan
+(slice CK): a stop takes effect when the model call in flight returns, so the test removes the file as soon as it has pressed Stop and the run it then tries again is quick.
 Run with PYTHONPATH set to the backend folder and SKILLFORGE_DATA_DIR set to a throwaway folder.
 """
 
@@ -48,6 +50,8 @@ from skillforge.suggest.models import Suggestion, SuggestionSet
 from skillforge.suggest.prompt import IDEAS_SYSTEM
 
 DELAY = float(os.environ.get("E2E_MODEL_DELAY", "0.8"))  # long enough for the page to be seen "working"
+SLOW = Path(os.environ.get("E2E_MODEL_SLOW_FLAG", "no-such-flag"))  # while this file exists, every model call is slow (slice CK: the time to press Stop)
+SLOW_EXTRA = float(os.environ.get("E2E_MODEL_SLOW_SECONDS", "8"))
 FLAG = Path(os.environ["E2E_MODEL_FLAG"])
 DATA = Path(os.environ["SKILLFORGE_DATA_DIR"])
 PORT = int(os.environ.get("E2E_API_PORT", "8000"))
@@ -257,6 +261,8 @@ def check_loop_action(prompt: str) -> Action:
 
 def respond(schema, prompt, system):
     time.sleep(DELAY)
+    if SLOW.exists():
+        time.sleep(SLOW_EXTRA)
     if schema is Action:  # one action of a run of an approved plan
         return check_loop_action(prompt) if "Checks made:" in prompt else conduct_action(prompt)
     if schema is TaskReading:  # the Task Plan page: what the request contains

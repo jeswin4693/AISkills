@@ -85,6 +85,25 @@ to skip the wait: the worker thread is still busy, and the hosted version's "run
 - **The browser** (three steps in `frontend/e2e/run.mjs`, with a fake model that is slow while a flag file exists): the full path on each page, the Dashboard rows of a stopped build, and the badge tone.
 - **This document** (`tests/test_docs_facts.py`): it names the three routes the API declares and the three sentences the server writes, word for word, and the web's fallback sentences are the same.
 
+## Numbers (2026-12-18)
+
+| Gate | Result |
+|---|---|
+| Web typecheck | clean |
+| Web unit tests | **1,145** passed in 56 files (1,122 before: 23 new) |
+| Backend, one after another (the reference run) | **9,792 passed, 48 skipped** in 35:42 (9,741 before: 51 new = 46 stop tests in six files, 3 for the review's finding, 2 doc guards). The machine was about twice as slow as usual that day. |
+| Browser (Edge) | **224 of 224** (221 before: 3 new steps) |
+| Linux git | **9,711 passed**, 129 skipped |
+| Live (real sandbox, real network) | **63 passed** |
+| Deliberate breaks | **14, all caught**: 8 in the backend and web (the plan's list), 3 for the review's fix, 3 in the browser |
+
+**Not a clean "all gates" run.** In the 6-worker backend gate one older timing test, `test_a_plan_with_two_thousand_files_is_proved_in_seconds_not_minutes` (limit 8 seconds), failed in two runs in a row
+(8.2 s and 10.8 s), while every test of the run was about 76% slower than in the previous day's run (summed 2,828 s against 4,979 s; the first of the two runs also skipped 12 sandbox tests because WSL did not answer
+in time). It does not touch this slice. It takes 3.1 seconds alone (three passes in three tries) and it passed in the reference run above, so the cause is the machine and the gate is recorded as **failed**, not as green.
+
+**The independent review** (a fresh reader on the most capable model) found one Important defect, fixed in the same slice: a Stop pressed just as the job finished could overwrite the finished result (see "How it
+works"). Three Minor findings are listed under the limits below.
+
 ## Limits, plainly
 
 - **Not instant.** A model request that is already sent cannot be taken back: it finishes, its answer is thrown away, and only then does the job end. A stop can take as long as one model call, and the worker
@@ -95,5 +114,10 @@ to skip the wait: the worker thread is still busy, and the hosted version's "run
 - **A stopped item cannot be deleted** (suggestion runs and scans never could). A stopped build can be **discarded**, as before.
 - **The Testing Lab's runs cannot be stopped yet.** The mechanism is built so a later slice can add them. Task runs and checks already have their own stop.
 - **A restart** still marks every working job failed; a stopped job is not touched by it.
+- **A call that crashes at the moment of the press ends `failed`, not `stopped`,** when the crash is not one of the model's own errors (an unexpected exception from a library under it, or a failure to fetch the
+  repository or build its graph just after the press): the job really did crash, and Try again is offered. Rare, because the model providers wrap their errors.
+- **A build removes its folder after it is marked stopped.** A Try again pressed in the last few milliseconds of the old job could, in theory, have its new files removed by that late clean-up (not seen, found by reading).
+- **The progress strip of a stopped build still shows its last step as the current one,** with the same look as a step that is running, next to the amber Stopped badge.
+- **A press on a job that still waits for a worker** (both are busy) keeps showing "Stopping…" until a worker is free and the job ends, which can be minutes.
 - **Only the first press counts.** A second press while it is stopping is refused in the page; over HTTP a second press just sets the same flag again.
 - **The hosted version** gets the same three routes, untried on a real host.

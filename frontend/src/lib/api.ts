@@ -264,6 +264,8 @@ export const api = {
   suggestRun: (id: string) => get<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}`),
   suggestRuns: () => get<SuggestRunSummary[]>("/api/suggestions"),
   retrySuggest: (id: string) => post<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}/retry`, {}),
+  /** Ask a working suggestion run to stop (slice CK). It answers with the run as it is now, still `working`; it ends as `stopped` (no ideas kept), so keep polling. 409 when it is not working. */
+  stopSuggest: (id: string) => post<SuggestRun>(`/api/suggestions/${encodeURIComponent(id)}/stop`, {}),
 
   // ---- the Testing Lab: a skill's own test cases, run against a model with the skill and without it ----
   /** What a run would do (the cases, the checks, the calls) or why it cannot be run. No model is asked. */
@@ -301,6 +303,8 @@ export const api = {
     return get<ScanRunSummary[]>(`/api/scans${q.size ? `?${q}` : ""}`);
   },
   retryScan: (id: string) => post<ScanRun>(`/api/scans/${encodeURIComponent(id)}/retry`, {}),
+  /** Ask a working scan to stop (slice CK). It answers with the scan as it is now, still `working`; it ends as `stopped` (no result), so keep polling. 409 when it is not working. */
+  stopScan: (id: string) => post<ScanRun>(`/api/scans/${encodeURIComponent(id)}/stop`, {}),
   /** Today's checks on one version, the requirement against its tests, the cost, the Lab's result, what did not run, and what to do next. A GET: no model, nothing run. */
   qualityReport: (name: string, version?: number) =>
     get<QualityReport>(`/api/library/${encodeURIComponent(name)}/quality${version ? `?version=${version}` : ""}`),
@@ -345,6 +349,8 @@ export const api = {
   answer: (id: string, answers: Record<string, string>) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/answers`, { answers }),
   approve: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/approve`, {}),
   retry: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/retry`, {}),
+  /** Ask a working build to stop (slice CK). It answers with the session as it is now, still `working`; it ends as `stopped` when the model call in flight returns, so keep polling. 409 when it is not working. */
+  stopBuild: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/stop`, {}),
   buildFile: (id: string, path: string) => get<FileText>(`/api/builds/${encodeURIComponent(id)}/files/${encodePath(path)}`),
 
   /** 200 and 422 both carry a report (kept, or refused with the checks that failed). 409 (a draft not accepted) is an error. */

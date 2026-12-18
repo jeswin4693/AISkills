@@ -72,6 +72,7 @@ export function statusInfo(status: BuildStatus): { label: string; tone: Tone } {
     case "awaiting_approval": return { label: "Needs your approval", tone: "warn" };
     case "done": return { label: "Built", tone: "ok" };
     case "failed": return { label: "Failed", tone: "bad" };
+    case "stopped": return { label: "Stopped", tone: "warn" }; // the person's own act: never the red tone
   }
 }
 

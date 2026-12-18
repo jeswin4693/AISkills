@@ -207,6 +207,10 @@ describe("polling a run", () => {
     expect(pollAfterAnswer("failed")).toBeNull();
   });
 
+  it("stops polling a run the person stopped: it is over", () => {
+    expect(pollAfterAnswer("stopped")).toBeNull();
+  });
+
   it("tries again after a missed answer, a little slower, and after five misses stops and says the page lost touch", () => {
     for (const misses of [1, 2, 3, 4]) expect(pollAfterMiss(misses)).toEqual({ delay: 3000, stalled: false });
     expect(pollAfterMiss(5)).toEqual({ delay: null, stalled: true });

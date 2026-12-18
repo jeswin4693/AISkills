@@ -161,7 +161,7 @@ export function failureLines(a: EvalAttempt | null): string[] {
 }
 
 /** Polling a run: how long to wait before asking again after an answer (null: stop, the run is over). */
-export const pollAfterAnswer = (status: "working" | "done" | "failed"): number | null => (status === "working" ? 1500 : null);
+export const pollAfterAnswer = (status: "working" | "done" | "failed" | "stopped"): number | null => (status === "working" ? 1500 : null);
 
 /**
  * After an answer that did not come: ask again a little slower, and after five misses in a row stop and say so. The page then shows that it lost

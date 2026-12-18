@@ -76,6 +76,11 @@ describe("attentionItems", () => {
     expect(Object.keys(by).sort()).toEqual(["build:d", "build:f", "build:n", "build:p", "build:q"]); // working and saved ones are not asks
   });
 
+  it("treats a build the person stopped as their own act: it asks for nothing, and Recent builds is where it is named", () => {
+    const { items } = attentionItems({ ...quiet, builds: [build("s", "stopped", { skill: "half-way" })] });
+    expect(items).toEqual([]);
+  });
+
   it("says when no model is set up, and when there is no sandbox, and says nothing while those are still unknown", () => {
     const { items } = attentionItems({ ...quiet, provider: { configured: false, detail: "LLM_PROVIDER is ''." }, sandbox: { available: false, reason: "No Linux container engine." } });
     expect(items.find((i) => i.key === "provider")).toMatchObject({ tone: "warn", title: "No AI model is set up", detail: "LLM_PROVIDER is ''.", href: "/settings" });

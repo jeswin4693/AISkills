@@ -100,6 +100,9 @@ describe("status and activity", () => {
     expect(statusInfo("failed").tone).toBe("bad");
     expect(statusInfo("done").label).toBe("Built");
   });
+  it("calls a build the person stopped Stopped, in the warning tone and never the red one (it is their own act, not a failure)", () => {
+    expect(statusInfo("stopped")).toEqual({ label: "Stopped", tone: "warn" });
+  });
   it("says what the background job is doing", () => {
     const job = (kind: "understand" | "build") => ({ kind, status: "running" as const, started_at: null, finished_at: null, events: [] });
     expect(activityText(null)).toBe("Starting");
@@ -163,6 +166,10 @@ describe("the progress strip", () => {
   it("marks the step that failed", () => {
     expect(strip({ status: "failed", round: 2, job: job("build"), saved: null })).toContain("Build:failed");
     expect(strip({ status: "failed", round: 1, job: job("understand"), saved: null })).toContain("Describe:failed");
+  });
+  it("marks the step a stopped build was on as the current one, never as failed", () => {
+    expect(strip({ status: "stopped", round: 2, job: job("build"), saved: null })).toBe("Describe:done Answer:done Approve:done Build:current Save:todo");
+    expect(strip({ status: "stopped", round: 1, job: job("understand"), saved: null })).toBe("Describe:current Answer:todo Approve:todo Build:todo Save:todo");
   });
 });
 

@@ -135,6 +135,7 @@ export function callText(call: Record<string, string | undefined>): string {
 /** One line for the list of earlier scans. */
 export function scanLine(r: Pick<ScanRunSummary, "status" | "summary">): string {
   if (r.status === "working") return "still running";
+  if (r.status === "stopped") return "stopped by you"; // their own act, so never the words "did not finish"
   if (!r.summary) return "did not finish";
   const s = r.summary;
   const findings = s.findings === 0 ? "no findings" : `${s.findings} ${s.findings === 1 ? "finding" : "findings"}`;

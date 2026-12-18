@@ -129,6 +129,9 @@ describe("one line for the list of earlier scans", () => {
     expect(scanLine({ ...base, summary: { outcome: "nothing_observed", calls: 30, findings: 0, finished: 3, total: 5 } })).toBe("Nothing suspicious observed: no findings, 3 of 5 task runs finished");
     expect(scanLine({ ...base, summary: { outcome: "caution", calls: 30, findings: 1, finished: 5, total: 5 } })).toBe("Caution: 1 finding, 5 of 5 task runs finished");
   });
+  it("says a scan the person stopped was stopped by them, not that it did not finish", () => {
+    expect(scanLine({ ...base, status: "stopped", summary: null })).toBe("stopped by you");
+  });
   it("says so when it is still going or did not finish", () => {
     expect(scanLine({ ...base, status: "working", summary: null })).toBe("still running");
     expect(scanLine({ ...base, status: "failed", summary: null })).toBe("did not finish");

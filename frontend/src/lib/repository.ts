@@ -1,5 +1,5 @@
 import { plural, relativeTime } from "./format";
-import type { EvidenceRef, Idea, IdeaCategory, RepoAnalysis, RepoSource, RunStatus, SuggestRunSummary, Verdict } from "./types";
+import type { EvidenceRef, Idea, IdeaCategory, JobRunStatus, RepoAnalysis, RepoSource, SuggestRunSummary, Verdict } from "./types";
 
 type Tone = "info" | "ok" | "warn" | "bad" | "neutral";
 
@@ -243,11 +243,12 @@ export function ideaGroups(ideas: Idea[]): { buildable: Idea[]; other: Idea[] } 
   return { buildable: ideas.filter((i) => categoryInfo(i.category).buildable), other: ideas.filter((i) => !categoryInfo(i.category).buildable) };
 }
 
-export function runInfo(status: RunStatus): { label: string; tone: Tone } {
+export function runInfo(status: JobRunStatus): { label: string; tone: Tone } {
   switch (status) {
     case "working": return { label: "Asking the model", tone: "info" };
     case "done": return { label: "Done", tone: "ok" };
     case "failed": return { label: "Failed", tone: "bad" };
+    case "stopped": return { label: "Stopped", tone: "warn" }; // the person's own act: never the red tone
   }
 }
 

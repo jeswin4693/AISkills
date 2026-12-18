@@ -123,6 +123,10 @@ describe("ideas", () => {
     expect(runInfo("failed").tone).toBe("bad");
     expect(runInfo("done").tone).toBe("ok");
   });
+
+  it("calls a run the person stopped Stopped, in the warning tone and never the red one", () => {
+    expect(runInfo("stopped")).toEqual({ label: "Stopped", tone: "warn" });
+  });
 });
 
 describe("evidence", () => {

@@ -310,7 +310,8 @@ export interface ModelCheckReport {
 
 // ---- the builder (docs/api.md, "The skill builder") ----------------------------------------------------
 
-export type BuildStatus = "working" | "awaiting_answers" | "awaiting_approval" | "done" | "failed";
+/** `stopped` (slice CK): the person pressed Stop while it worked. It is their own act, never a failure; nothing half-done is kept. */
+export type BuildStatus = "working" | "awaiting_answers" | "awaiting_approval" | "done" | "failed" | "stopped";
 
 export interface Question {
   slot: string;
@@ -333,7 +334,7 @@ export interface RequirementSpec {
 
 export interface JobInfo {
   kind: "understand" | "build";
-  status: "queued" | "running" | "succeeded" | "failed";
+  status: "queued" | "running" | "succeeded" | "failed" | "stopped";
   started_at: string | null;
   finished_at: string | null;
   events: { at: string; message: string }[];
@@ -1264,9 +1265,12 @@ export interface SuggestResult {
 
 export type RunStatus = "working" | "done" | "failed";
 
+/** The status of a suggestion run or a behaviour scan: those two can be stopped by the person (slice CK). The Testing Lab's runs cannot, so they keep `RunStatus`. */
+export type JobRunStatus = RunStatus | "stopped";
+
 export interface SuggestRun {
   id: string;
-  status: RunStatus;
+  status: JobRunStatus;
   repo: string;
   focus: string | null;
   with_ideas: boolean;
@@ -1468,7 +1472,7 @@ export interface ScanResult {
 
 export interface ScanRun {
   id: string;
-  status: RunStatus;
+  status: JobRunStatus;
   kind: string;
   name: string;
   version: number;

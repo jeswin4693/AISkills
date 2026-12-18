@@ -37,7 +37,7 @@ const LABEL_LENGTH = 60;
 const DETAIL_LENGTH = 200;
 const RANK: Record<AttentionTone, number> = { bad: 0, warn: 1, info: 2 };
 
-/** The first `n` characters of `text` as a person counts them (an emoji is one, not two halves), with "…" as the last of the `n` when it was cut. */
+/** The first `n` code points of `text` (a single emoji is one, never two halves; a combined one such as a flag or a family is several and can still be cut between them), with "…" as the last of the `n` when it was cut. */
 function clip(text: string, n: number): string {
   const chars = Array.from(text);
   return chars.length <= n ? text : `${chars.slice(0, n - 1).join("")}…`;

@@ -53,6 +53,8 @@ A function can be named `name`, `Class.method` or `file::name`. An ambiguous nam
 
 An import that starts with `./` or `../` and matches no file in the repository counts as unresolved. A stylesheet, a JSON file or an image
 counts too, because the graph only knows code files: `import "./globals.css"` is unresolved even though the file exists.
+In Python a relative import is written with dots and no slash, so the example reads `pkg/a.py: .missing` (from `from .missing import y`), `pkg/b.py: ..pkg` or, for
+a `from . import x` where nothing named `x` was found, just `pkg/c.py: .`.
 `graph stats` names the first three (slice CJ), sorted by file and then by import, and says how many more there are:
 
 ```

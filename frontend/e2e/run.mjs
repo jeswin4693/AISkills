@@ -3266,7 +3266,9 @@ try {
   });
   await step("a task-run list that cannot be read is said so, in the card and in the page's own note, and is never shown as nothing needs you", async () => {
     const errorsBefore = problems.length;
-    // no builds and one approved plan, so nothing on the page waits for the person except what the earlier steps left in the library and the model and sandbox notes: any other problem on the page cannot stand in for this one (slice CJ)
+    // The rest of the page is made to answer "fine" the same way on every machine: no builds, one approved plan, a sandbox that is there, a model that is set up and a library whose checks find nothing.
+    // Then nothing on the page waits for the person, and no other problem can stand in for this one (slice CJ). A first version left the sandbox, the model and the library checks real: on a machine with
+    // no sandbox (a Docker that is down) the step failed, and with any such item on the card its "not nothing" check passed whatever the page did (found by the slice's review, shown by a run on a pretend machine).
     const approved = {
       id: "9".repeat(32), status: "approved", created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z", approved_at: "2026-12-17T10:05:00Z", task: "Rename the old pricing helper", repo: "",
       mode: "model", readable: true, tier: 1, tier_name: "A small fix", questions: { total: 0, blocking: 0, answered: 0, blocking_answered: 0 }, assumptions: { total: 0, decided: 0 }, origin: null,
@@ -3274,12 +3276,16 @@ try {
     const answerWith = (data) => (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
     await page.route("**/api/builds", answerWith([]));
     await page.route("**/api/plans", answerWith([approved]));
+    await page.route("**/api/sandbox", answerWith({ available: true, reason: "" }));
+    await page.route("**/api/provider", answerWith({ configured: true, provider: "mock", model: "mock-1", detail: "" }));
+    await page.route("**/api/rescan*", answerWith({ ok: true, counts: {}, versions: [] }));
     await page.route("**/api/task-runs", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "The run list is on fire." }) }));
     try {
       await page.goto(UI + "/");
       await conductorCard().getByText("The task runs could not be read: The run list is on fire.").waitFor();
       // the page's own note (an Alert, role "status") must hold THIS message, not just any "Something could not be checked"
       await page.getByRole("status").filter({ hasText: "The task runs could not be read: The run list is on fire." }).waitFor();
+      assert.equal(await attentionCard().locator("li").count(), 0, "nothing but the problem is on the card: the rest of the page was made to answer 'fine', so a 'not nothing' check below cannot pass because of some other item");
       assert.equal(await page.getByText("Nothing needs you right now.").count(), 0, "a list that could not be read must not become 'nothing needs you'");
       await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor(); // the rest of the page does not depend on it
       await conductorCard().getByText(/\d+ plans? \(/).waitFor(); // the list that did answer is still counted, and the run list is not counted as zero
@@ -3295,6 +3301,9 @@ try {
     } finally {
       await page.unroute("**/api/builds");
       await page.unroute("**/api/plans");
+      await page.unroute("**/api/sandbox");
+      await page.unroute("**/api/provider");
+      await page.unroute("**/api/rescan*");
       await page.unroute("**/api/task-runs");
     }
     // the 500 above was put there on purpose, so the browser's console reports it: take exactly that out of the suite's list of problems

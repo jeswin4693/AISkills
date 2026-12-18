@@ -107,7 +107,7 @@ Design: [superpowers/specs/2026-12-17-dashboard-conductor-ci-design.md](superpow
 | A plan is **ready** only when every blocking question is answered **and** every assumption is decided (the server's own approval rule). A plan with no counts (stored before those fields existed) is neither waiting nor ready: nothing is said. | Never tell a person a plan can be approved when the server would refuse. |
 | A run paused at a **budget** reads differently from one paused with a **question**. | They ask for different things: a decision about a limit, an answer. |
 | An **approved** plan, a run that is **working**, one the person **stopped** and one that **finished** are not items. | Working is progress, stopped is the person's own act, approved waits for nothing. A finished run is not an item because the list cannot say whether its change was read: the item could never go away. |
-| A task's words are shown as **plain text**, cut at 60 characters; an empty task is "(untitled)". | Text from a request is never markup. |
+| A task's words are shown as **plain text**, cut at 60 characters (counted as characters a person sees: slice CJ, an emoji is never split in two); a missing or blank task is "(untitled)". | Text from a request is never markup. |
 | One failed list does not hide the other. | Every part loads on its own. |
 
 ### Checked
@@ -117,7 +117,7 @@ Browser: the real-Edge suite is **221 of 221** (216 before, five new steps): the
 a 500 on the run list is said in the card and the page's note and never becomes "nothing needs you"; a 403 on both lists leaves no card and no complaint; a plan whose title starts with a 55-character file path does not make the phone-width page scroll sideways. On the old page the first four steps fail (216 passed, 4 failed), and five deliberate breaks of the new page were each caught by the step meant for them.
 **Eight deliberate breaks of the logic, all caught** by the unit tests.
 **All gates passed in one run with `--live` on `c249d90`** (exit 0): web 1,114, backend 9,736 passed / 48 skipped, browser 221 of 221, Linux git 9,655 passed / 129 skipped, live 63 passed. Not run: `npm run e2e:phone` (the hosted sign-in; the hosted version is out of scope) and any browser but Edge.
-**Not verified:** the Dashboard with hundreds of plans and runs, the Dashboard on a real hosted server (only a faked 403 was seen), a screen reader, and a plan title that is mostly emoji (the 60-character cut counts UTF-16 units).
+**Not verified:** the Dashboard with hundreds of plans and runs, the Dashboard on a real hosted server (only a faked 403 was seen), and a screen reader. (A plan title that is mostly emoji was listed here until slice CJ counted characters instead of UTF-16 units.)
 The browser suite also found a **real layout fault**: with the card in place the phone-width page scrolled 43px sideways (a one-column grid grows to the widest line that cannot wrap, here a plan's title). It is fixed with `grid-cols-1`, and each row now has two lines because a three-column desktop gave one-line titles only three letters. The phone-width step used to measure the page while "Needs attention" still said *Loading*; it now waits for the page to settle. **The independent review found a second one**: the attention list's titles could not break inside a word, so a plan whose words start with a file path pushed the phone page 111px sideways (confirmed by a step that failed first, then fixed with `break-words`; a first version of that step measured before the page had finished loading and passed on the broken page: a test that can pass because it looked too early proves nothing).
 
 ### Limits (said plainly)
@@ -127,3 +127,21 @@ The browser suite also found a **real layout fault**: with the card in place the
 * **An item is as old as the run's last change**: a run left paused for a week still shows.
 * **The newest 50 runs only** (the server's list is capped, newest by when the run was made). Plans: every kept plan is on the list (a person at the limit is told to delete some).
 * **A finished run is only in the card**, never on the attention list (see the rules): a finished run whose change you have not read is not flagged.
+
+## The small clean-up after slice CI (slice CJ)
+
+No new feature: the loose ends that slice CI's independent review and the third walk left, closed without a decision from the owner. Design: [superpowers/specs/2026-12-17-cleanup-cj-design.md](superpowers/specs/2026-12-17-cleanup-cj-design.md), plan: [superpowers/plans/2026-12-17-cleanup-slice-cj.md](superpowers/plans/2026-12-17-cleanup-slice-cj.md).
+
+What changed on the Dashboard (all in `lib/dashboard.ts`, tested without a browser, plus one prop on the page):
+
+* **Plans and runs are ordered by the real time** (`Date.parse`), not by comparing the text of the time: a plan's `...00.500+00:00` and a run's `...00.000000+01:00` are the same kind of thing spelled differently, and text order put them wrong. A row whose time is missing, empty or not a date is listed **last**, and the rows before it keep their order (equal times keep their order too).
+* **One odd row cannot blank the page.** A run status the page does not know is shown by its own word with a neutral tone (and is not an item); a paused run with no text says "Open Task Plan to answer it."; a failed run with no error, or one that is only spaces, says "Open Task Plan to see why."; a plan or run with no words is "(untitled)".
+* **Two sentences are exact.** "Ready for your approval" now says what the server's rule needs: *every blocking question is answered and every assumption decided*. A failed run's detail always has exactly one full stop before "You can try again." (an error ending in a digit or a bracket gets one; one that already ends in `. ! ? …` does not get a second).
+* **A cut never splits an emoji.** The 60-character title cut and the 200-character detail cut count characters a person sees (code points), so a title of emoji is never ended with half of one. A row link carries its **whole title as a hover title**, because the card cuts a long title by width.
+* **"What was looked at" is a tested function** (`lookedAt`), not code inside the page: it names the lists that were really read, in a fixed order.
+
+Two browser steps became stricter, none was added (still 221): the five rows are now **read in order** (newest first), and the "task runs could not be read" step gives the page no other problem (no builds, one approved plan), so the alert that names the failure is the only thing it can be looking at; it also makes the run list readable but empty and checks that the sentence under "Nothing needs you right now." names *1 kept plan, 0 task runs*.
+
+**Checked (2026-12-18).** Web: **8 new unit tests** (60 in `lib/dashboard.test.ts`, **1,122** in all) and a clean typecheck. Browser, the real-Edge suite: on the old page with the new checks, 220 passed and **1 failed** (the missing hover title); on the new page **221 of 221**. **Four deliberate breaks, all caught**: the hover title removed (the row step), the page's problems list without the Task Conductor's (the stricter 500 step, which waits for the alert and times out), `lookedAt` ignoring the plans (its unit test; the browser suite alone did not catch this one), and the page no longer handing `lookedAt` the plans and runs (caught by nothing at first: the sentence check above was added because of it, and now catches it with the sentence the page actually said). A failing step can also make the next step ("no console errors") fail, because the deliberate 500 is only taken out of the list after the first step ends: noise in a failure report, never a wrong pass.
+
+**Still not verified or not done:** the hosted version briefly says "Loading" before a 403 hides the card (the hosted version is out of scope); a row's "1 min ago" shows its full time only on **hover**, which a keyboard cannot reach.

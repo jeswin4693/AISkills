@@ -3284,6 +3284,14 @@ try {
       await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor(); // the rest of the page does not depend on it
       await conductorCard().getByText(/\d+ plans? \(/).waitFor(); // the list that did answer is still counted, and the run list is not counted as zero
       assert.equal(await conductorCard().getByText(/\d+ runs? \(/).count(), 0, "runs that could not be read are not counted");
+      // The other side of it: when the run list CAN be read (an empty one) nothing waits for the person, so the page says so, and the sentence under it names what it really read:
+      // the one kept plan and the zero runs. (This is how the page handing lookedAt the two lists is tested: the function itself is a unit test.)
+      await page.unroute("**/api/task-runs");
+      await page.route("**/api/task-runs", answerWith([]));
+      await page.goto(UI + "/");
+      await page.getByText("Nothing needs you right now.").waitFor();
+      const said = await page.getByText("Nothing needs you right now.").locator("xpath=following-sibling::p[1]").innerText();
+      assert.match(said, /^That is about what was looked at: today's checks on \d+ stored versions?, 0 builds, 1 kept plan, 0 task runs, the model and the sandbox\.$/, `the sentence must name the plan and the runs it read: ${said}`);
     } finally {
       await page.unroute("**/api/builds");
       await page.unroute("**/api/plans");

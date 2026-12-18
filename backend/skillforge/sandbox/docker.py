@@ -16,6 +16,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
+from ..cancelled import Cancelled  # noqa: F401  (the one class lives in its own module since slice CK, so `ai/` can raise it too; `skillforge.sandbox.Cancelled` is the same object)
+
 IMAGE = re.compile(r"^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?\Z")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
 DOCKER = ("docker",)
@@ -23,14 +25,6 @@ DOCKER = ("docker",)
 
 class SandboxUnavailable(Exception):
     """There is no safe place to run this. The script was NOT run anywhere."""
-
-
-class Cancelled(BaseException):
-    """A person asked for this work to stop (slice BT, docs/stop-a-check.md). What was running was ended, and its container killed by name.
-
-    It derives from `BaseException`, like `KeyboardInterrupt`, ON PURPOSE: code between the sandbox and the person's button has `except Exception` handlers that turn a surprise into "could not
-    run" (the package installer has one). A stop that such a handler swallowed would be a lie: the page would say "stopping" while the work went on, or report a made-up reason. The one place
-    that catches it by name is the job that owns the work (`builder/task_checks.py`)."""
 
 
 class ImageNotPulled(SandboxUnavailable):

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { api } from "@/lib/api";
 import { statusInfo } from "@/lib/builder";
-import { attentionItems, buildLabel, conductorOverview, libraryOverview, moreItemsText, readConductor, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
+import { attentionItems, buildLabel, conductorOverview, libraryOverview, lookedAt, moreItemsText, readConductor, type AttentionItem, type AttentionTone } from "@/lib/dashboard";
 import { formatWhen, plural, relativeTime } from "@/lib/format";
 import { withKindParam } from "@/lib/kind";
 import type { RescanResult, SkillSummary } from "@/lib/types";
@@ -94,13 +94,12 @@ export function Dashboard() {
   const tasks = conductorOverview(conductor.plans ?? [], conductor.runs ?? []);
   const checkedVersions = readable.reduce((sum, s) => sum + s.result.versions.length, 0);
   // what "nothing needs you" is about: only what was really read
-  const looked = [
-    `today's checks on ${plural(checkedVersions, "stored version")}`,
-    plural((builds.data ?? []).length, "build"),
-    ...(conductor.plans ? [plural(conductor.plans.length, "kept plan")] : []),
-    ...(conductor.runs ? [plural(conductor.runs.length, "task run")] : []),
-    "the model and the sandbox",
-  ];
+  const looked = lookedAt({
+    checkedVersions,
+    builds: (builds.data ?? []).length,
+    plans: conductor.plans?.length, // undefined (not 0) when that list could not be read or is turned off: it is then not named
+    runs: conductor.runs?.length,
+  });
   const again = () => {
     kinds.reload();
     libraries.reload();
@@ -274,7 +273,7 @@ export function Dashboard() {
                             {/* two lines: the title gets the whole width (the card is a third of a wide screen), then where it stands */}
                             <div className="flex items-baseline gap-3">
                               <span className="w-8 shrink-0 text-xs uppercase tracking-wide text-muted">{r.kind}</span>
-                              <Link href="/plan" className="min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline">
+                              <Link href="/plan" title={r.label} className="min-w-0 flex-1 truncate font-medium underline-offset-2 hover:underline">
                                 {r.label}
                               </Link>
                             </div>

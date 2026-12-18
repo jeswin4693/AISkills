@@ -3241,6 +3241,14 @@ try {
       const rows = conductorRows();
       await rows.first().waitFor();
       assert.equal(await rows.count(), 5, "the card shows the newest five of the seven");
+      // newest first, plans and runs together by the clock: the order is what the card is for, so it is read, not assumed (slice CJ)
+      const labels = await rows.locator("a").allInnerTexts();
+      assert.deepEqual(
+        labels,
+        ["Merge the duplicate customer records", "Show the tax on its own line", "Send the stock report by email", "Add the tax column to the invoice export", "Round stock counts to whole units"],
+        "the rows are the newest five, newest first",
+      );
+      assert.equal(await rows.first().locator("a").getAttribute("title"), labels[0], "a row's link carries its whole label as a hover title (the visible text can be cut by the width of the card)");
       const row = (text) => rows.filter({ hasText: text });
       await row("Merge the duplicate customer records").getByText("failed", { exact: true }).waitFor();
       await row("Show the tax on its own line").getByText("finished", { exact: true }).waitFor();
@@ -3258,16 +3266,27 @@ try {
   });
   await step("a task-run list that cannot be read is said so, in the card and in the page's own note, and is never shown as nothing needs you", async () => {
     const errorsBefore = problems.length;
+    // no builds and one approved plan, so nothing on the page waits for the person except what the earlier steps left in the library and the model and sandbox notes: any other problem on the page cannot stand in for this one (slice CJ)
+    const approved = {
+      id: "9".repeat(32), status: "approved", created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z", approved_at: "2026-12-17T10:05:00Z", task: "Rename the old pricing helper", repo: "",
+      mode: "model", readable: true, tier: 1, tier_name: "A small fix", questions: { total: 0, blocking: 0, answered: 0, blocking_answered: 0 }, assumptions: { total: 0, decided: 0 }, origin: null,
+    };
+    const answerWith = (data) => (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    await page.route("**/api/builds", answerWith([]));
+    await page.route("**/api/plans", answerWith([approved]));
     await page.route("**/api/task-runs", (route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "The run list is on fire." }) }));
     try {
       await page.goto(UI + "/");
       await conductorCard().getByText("The task runs could not be read: The run list is on fire.").waitFor();
-      await page.getByText("Something could not be checked").first().waitFor();
+      // the page's own note (an Alert, role "status") must hold THIS message, not just any "Something could not be checked"
+      await page.getByRole("status").filter({ hasText: "The task runs could not be read: The run list is on fire." }).waitFor();
       assert.equal(await page.getByText("Nothing needs you right now.").count(), 0, "a list that could not be read must not become 'nothing needs you'");
       await page.getByRole("heading", { name: "Your library", level: 2 }).waitFor(); // the rest of the page does not depend on it
       await conductorCard().getByText(/\d+ plans? \(/).waitFor(); // the list that did answer is still counted, and the run list is not counted as zero
       assert.equal(await conductorCard().getByText(/\d+ runs? \(/).count(), 0, "runs that could not be read are not counted");
     } finally {
+      await page.unroute("**/api/builds");
+      await page.unroute("**/api/plans");
       await page.unroute("**/api/task-runs");
     }
     // the 500 above was put there on purpose, so the browser's console reports it: take exactly that out of the suite's list of problems

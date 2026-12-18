@@ -636,6 +636,17 @@ wrote the lockfile read them** ([doc](docs/workspace-globs.md), [design](docs/su
 - **Tests:** backend 9,391 passed / 48 skipped, web 1,077 in 52 files with a clean typecheck, browser 216 of 216; the 24 live tests with the real sandbox and network passed; **59 deliberate breaks, 58 caught** (the other one changes nothing); one independent review: 0 Critical, 1 Important (fixed: vitest's name filter could pull an already failing test file into the run after the change only), 8 Minor (deferred, listed in the doc).
 - **Limits, plainly:** the whole frontend suite still does not fit the box, and **its jsdom component tests cannot start a worker there** (measured with 512 MB, 1 GB and 2 GB alike, so it is not memory; the cause is unknown), so a component's own test file can end "could not run"; selection is by file name only (a test with a different name is never chosen, and the page lists the changed files that had no named test); `dev-requirements.txt` and `src` layouts were not needed here and are not built; the model's own "check my change" loop keeps running all tests.
 
+## Stop a working build, suggestion run or behaviour scan (slice CK)
+
+A **build** (Builder), a **suggestion run** (Repository page) and a **behaviour scan** each take minutes, and until now the only way out was to wait. Each now has a **Stop** button while it works
+([doc](docs/stop-a-job.md), [design](docs/superpowers/specs/2026-12-18-stop-a-job-design.md)).
+
+- **What a stop does:** the job ends as **Stopped**, shown in **amber, never as a failure**, with the sentence the server wrote ("You stopped this build before it finished. Nothing it made is kept."). A stopped build leaves no half-built folder but keeps the requirement you approved; a stopped run or scan keeps no result (part of a scan is not a scan). **Try again** / **Run it again** starts a new job.
+- **How:** one on/off flag per job (`builder/job_stops.py`), looked at before every model call, right after each call is recorded and while a retry waits. A stop is a `Cancelled` exception (a `BaseException`, so no `except Exception` inside the pipelines swallows it), and every job catches it **by name**; a test reads the code and fails if a job handed to the runner does not.
+- **Routes:** `POST /api/builds/{id}/stop`, `POST /api/suggestions/{id}/stop`, `POST /api/scans/{id}/stop`. Another person's job, an unknown id and a malformed one are the same 404; a job that is not working is a 409.
+- **The allowance is never given back:** every model call already made keeps its usage row, and a stop takes no new slot. The Dashboard treats a stopped build as your own act: it is not on "Needs attention", and "Recent builds" shows the amber **Stopped** badge.
+- **Limits, plainly:** a stop is not instant (a model request already sent finishes first, then its answer is thrown away); a build looks at the flag only at its start and its model calls, not before its scripts run; the Testing Lab's runs cannot be stopped yet; the hosted version gets the same routes, untried on a real host.
+
 ## Keep a suite in the plugin library (slice BH)
 
 A built suite can be **kept in the plugin library** instead of only downloaded ([doc](docs/suite-to-library.md), [the design](docs/superpowers/specs/2026-12-09-suite-to-library-design.md), [the record](docs/superpowers/plans/2026-12-09-suite-to-library-slice-bh.md)). Section 7 of the Task Plan page has a second button, **Save to the plugin library**, beside Download zip.

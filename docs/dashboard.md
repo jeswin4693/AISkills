@@ -28,11 +28,11 @@ It needs **no new server code**: everything it shows already has an endpoint, an
 
 * **Needs attention**, worst first. From today's rescan of every kind (`GET /api/rescan?kind=`): a version whose files are **damaged** or that **fails** checks now is a *Problem*; one whose
   checks **got worse** since it was imported is a *Warning*. From the builds: waiting for your answers or approval and finished-but-not-saved are *To do*; a failed build is a *Problem*; a
-  draft that was never saved is a *Warning*. From the system: no model set up (*Warning*, links to Settings) and no sandbox (*To do*, nowhere to go).
+  draft that was never saved is a *Warning*. A build **you stopped** (slice CK, [stop-a-job](stop-a-job.md)) is not an item: stopping is your own act, and nothing is waiting for you. From the system: no model set up (*Warning*, links to Settings) and no sandbox (*To do*, nowhere to go).
   At most **ten** are listed, the rest are counted. Inside one severity the order is the order the data came in (builds newest first).
 * **When nothing needs the person**, the page says what it looked at ("today's checks on N stored versions, M builds, the model and the sandbox"), so "nothing" is a checked statement.
 * **Your library**: per kind how many are saved and how many versions in all, and the five versions saved most recently across kinds. Each links to its page.
-* **Recent builds**: the last five, with the Builder's own status words.
+* **Recent builds**: the last five, with the Builder's own status words (a stopped build shows the amber **Stopped** badge, never the red one).
 * **Start something**: four links.
 
 ## The rules (all in `lib/dashboard.ts`, all tested without a browser)

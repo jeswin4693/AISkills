@@ -72,3 +72,33 @@ def test_no_document_holds_an_unfilled_template_placeholder():
             found[str(path.relative_to(ROOT))] = hits[:3]
     assert not found, f"unfilled placeholders: {found}"
     assert len(DOCS) > 150  # the guard is reading the docs folder and its sub-folders, not a short glob
+
+
+def test_the_stop_a_job_doc_names_the_routes_and_the_server_sentences():
+    """Slice CK (docs/stop-a-job.md): the doc names the three stop routes the API really declares and the three sentences the server writes, WORD FOR WORD. The sentences are read from the code, so
+    changing one there without the doc fails here; the roadmap must link to the doc."""
+    from skillforge.builder.job_stops import STOPPED_BUILD, STOPPED_RUN, STOPPED_SCAN
+
+    doc = (ROOT / "docs" / "stop-a-job.md").read_text(encoding="utf-8")
+    declared = {  # the route as the doc writes it -> the file that declares it and the decorator it uses
+        "/api/builds/{id}/stop": ("builds.py", '@r.post("/builds/{sid}/stop")'),
+        "/api/suggestions/{id}/stop": ("repos.py", '@r.post("/suggestions/{rid}/stop")'),
+        "/api/scans/{id}/stop": ("scans.py", '@r.post("/scans/{rid}/stop")'),
+    }
+    for route, (file, decorator) in declared.items():
+        assert route in doc, f"docs/stop-a-job.md does not name {route}"
+        source = (ROOT / "backend" / "skillforge" / "api" / file).read_text(encoding="utf-8")
+        assert decorator in source, f"{file} no longer declares {decorator}: the doc names a route that is gone"
+    for name, sentence in (("STOPPED_BUILD", STOPPED_BUILD), ("STOPPED_RUN", STOPPED_RUN), ("STOPPED_SCAN", STOPPED_SCAN)):
+        assert name in doc, f"docs/stop-a-job.md does not name {name}"
+        assert sentence in doc, f"docs/stop-a-job.md does not hold the sentence of {name} word for word"
+    assert "stop-a-job.md" in (ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8"), "docs/roadmap.md does not link to docs/stop-a-job.md"
+
+
+def test_the_web_falls_back_to_the_same_three_sentences_the_server_writes():
+    """The page shows the server's own words first and these when they are missing (frontend/src/lib/stopJob.ts): the two copies must not drift apart."""
+    from skillforge.builder.job_stops import STOPPED_BUILD, STOPPED_RUN, STOPPED_SCAN
+
+    web = (ROOT / "frontend" / "src" / "lib" / "stopJob.ts").read_text(encoding="utf-8")
+    for sentence in (STOPPED_BUILD, STOPPED_RUN, STOPPED_SCAN):
+        assert f'"{sentence}"' in web, f"frontend/src/lib/stopJob.ts has no copy of: {sentence}"

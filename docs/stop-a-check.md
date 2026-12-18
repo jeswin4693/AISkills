@@ -1,7 +1,7 @@
 # Stop a running check (slice BT)
 
 **Check the change** can run for up to about ten minutes. Until this slice the only way out was to wait. Now a check you started has a **Stop this check** button.
-Design: [specs/2026-12-11-stop-a-check-design.md](superpowers/specs/2026-12-11-stop-a-check-design.md). Background: [check-the-change.md](check-the-change.md).
+Design: [specs/2026-12-11-stop-a-check-design.md](superpowers/specs/2026-12-11-stop-a-check-design.md). Background: [check-the-change.md](check-the-change.md). The same idea for a build, a suggestion run and a behaviour scan: [stop-a-job.md](stop-a-job.md) (slice CK).
 
 ## The idea in five parts
 

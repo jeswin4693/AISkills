@@ -1,0 +1,97 @@
+# Stop a working build, suggestion run or behaviour scan (slice CK)
+
+A **build** (Builder), a **suggestion run** (Repository page, "Ask for ideas") and a **behaviour scan** (Behaviour Scan page) are each a series of model calls, and can take minutes. Until this slice the only
+way out was to wait. Now each has a **Stop** button while it works.
+Design: [specs/2026-12-18-stop-a-job-design.md](superpowers/specs/2026-12-18-stop-a-job-design.md). The same idea for a check of a run's change: [stop-a-check.md](stop-a-check.md).
+
+## The idea in five parts
+
+| Question | Answer |
+|---|---|
+| **What is it?** | A button that ends a job that is still working. The job is kept as **Stopped**: your own act, never shown as a failure, and with nothing half-done kept. |
+| **Why is it needed?** | A job holds one of the server's two background workers, and while it works the library entry it uses cannot be deleted. If you started it on the wrong repository, or the wrong version of a skill, waiting was the only choice. ERP example: a buyer starts "suggest reorder points" on the wrong code base, or a scan of the wrong version of a purchasing skill. |
+| **How does it work inside?** | One on/off flag per job (a Python `threading.Event`), kept in memory. The job's copy of the model service looks at it before every model call, right after each call is recorded, and while it waits between retries. When it is set it raises `Cancelled`; the job catches that **by name** and records `stopped`. |
+| **Where is it used?** | The three pages above. Over HTTP: `POST /api/builds/{id}/stop`, `POST /api/suggestions/{id}/stop`, `POST /api/scans/{id}/stop`. |
+| **Example** | You press **Stop this scan** during the second task run. The page says "Stopping…" until the model call that was already sent comes back (a few seconds), then "Stopped". No result is shown, "stopped by you" is in the list of earlier scans, and **Run it again** starts a new try. |
+
+## What you see
+
+| Page | While it works | After the press | When it has ended |
+|---|---|---|---|
+| Builder | **Stop this build** under the progress messages | the button says **Stopping…** and cannot be pressed again | A **Stopped** badge at the top and the words *"You stopped this build before it finished. Nothing it made is kept."* with **Try again** and **Start over**. **Discard this session…** works again. |
+| Repository | **Stop** next to "Asking the model for ideas" | **Stopping…** | **Stopped** and *"You stopped this run before it finished. No ideas were kept."* with **Try again**. The list of earlier runs shows a **Stopped** badge. |
+| Behaviour Scan | **Stop this scan** under the progress bar | **Stopping…** | **Stopped** and *"You stopped this scan before it finished. Nothing it found is shown, because part of a scan is not a scan."* with **Run it again**. The list of earlier scans says "stopped by you". |
+
+A stopped item is **amber, never red**, and never says "failed" or "did not finish". The Dashboard treats a stopped build as your own act: it is **not** on "Needs attention", and "Recent builds" shows it with the
+**Stopped** badge. If the server refuses a press (the job ended just before it), its sentence is shown ("It could not be stopped") and the button comes back if the job is still going.
+
+## How it works
+
+**A flag, not a database column.** `JobStops` (`builder/job_stops.py`) keeps one `threading.Event` for each working job, by its id, on the `Builder`. (The server makes a new service object for every web request, and
+your press arrives in a different request from the one that started the job, so the flags live one level up, as in slice BT.) Nothing is saved to the database for it: a restart already marks every working row
+failed, and no migration was needed (the status columns are plain text).
+
+**Each job has its own flag, and the old one is never reused.** `begin(id)` makes a new event for every start or retry, and `end(id, event)` removes it only if it is still **that** event. So a **Try again**
+pressed while the old job is still ending gets a fresh flag: the new job never starts already stopped, and the old job's ending cannot remove the new job's flag.
+
+**Where the flag is looked at.** The job's model service is a copy made for that job (`AIService.with_stop`; it shares the counters with the original). It raises `Cancelled`:
+
+1. **At the top of each attempt**, before the allowance is checked, so a stopped job takes no slot of your allowance.
+2. **Right after each attempt's usage row is written**, on both the error and the ok path: an answer that comes back late is thrown away, but its call is still counted.
+3. **In the wait between two retries** (`stop.wait(seconds)` instead of a plain sleep), so a long backoff ends at once.
+
+A job also looks at the flag when it starts (a stop pressed while it still waited for a worker ends it without a single model call), and a suggestion run looks before it fetches the repository and before it
+builds the graph.
+
+**Why the stop is not an ordinary error.** `Cancelled` derives from `BaseException` (like `KeyboardInterrupt`, in the neutral module `cancelled.py`; `sandbox` re-exports it so slice BT's code is untouched), not from
+`Exception`. The pipelines under these jobs have many `except Exception` handlers; a normal exception would be swallowed by one of them and the job would go on while the page said "stopping".
+
+**Every job catches the stop by name.** A job runs on a thread pool, which swallows any exception it is not asked about: the row would stay `working` for ever. So `Builder._execute`, `SuggestRuns._execute` and
+`ScanRuns._execute` each have an `except Cancelled`, and a test reads the code (with `ast`) and fails if a function handed to the runner is on neither list: "can receive a stop and catches it by name" or "is never
+given one" (`tests/test_every_job_catches_a_stop.py`).
+
+**What is recorded and what is kept.**
+
+| | Status | Kept | Removed |
+|---|---|---|---|
+| Build | `stopped`, `retryable`, the sentence `STOPPED_BUILD` | the requirement you approved (`spec`), the usage rows | the partly built folder `builds/<id>` |
+| Suggestion run | `stopped`, `retryable`, `STOPPED_RUN` | the usage rows | (no result was ever written) |
+| Scan | `stopped`, `retryable`, `STOPPED_SCAN` | the usage rows, the progress as it was | (no result: part of a scan is not a scan) |
+
+The **allowance is never given back**: every call already made keeps its usage row. The change to the row is made in one statement that only touches a row that is still `working`, so a stop that comes just after
+the job finished changes nothing.
+
+**The routes.** Each one looks the row up **by the person**: another person's job, an unknown id and a malformed id are the same 404 as a missing one. A job that is not `working` is a 409 with a sentence. Otherwise
+the flag is set and the row is returned **as it is now: still `working`**; the job ends it a moment later and the page's polling shows `stopped`. A `working` row that no job holds a flag for (a worker that died) is
+ended by the press itself, so it is never `working` for ever. **Try again** (`retry`) now accepts a `stopped` row as well as a `failed` one and runs the same step again with the same input.
+
+**Starting the same thing again while a stop is still ending.** The row stays `working` until the call in flight returns, so for that moment: a suggestion run or a scan started for the same thing hands back the
+one that is stopping (the rule for any working one); **Try again** on an older scan of that version says *"The last scan of this version is still stopping. Try again in a moment."* A new start is **not** made
+to skip the wait: the worker thread is still busy, and the hosted version's "runs working at once" limit still counts it, which is true.
+
+## What the tests prove
+
+- **The registry** (`tests/test_job_stops.py`): one event per job, `request` says whether anyone held one, `end` removes only its own event, a second `begin` gets a new event.
+- **The model service** (`tests/test_ai_service_stop.py`): a stop before an attempt takes no allowance slot; a stop after an attempt keeps its usage row; a stop in a retry wait ends it at once; a bare provider is
+  wrapped; the copy shares the counters of the original.
+- **Each job** (`tests/test_build_stop.py`, `test_suggest_stop.py`, `test_scan_stop.py`, with a fake model that blocks on an event): a stop before the job starts makes no model call; a stop in the middle of a call
+  and one when the call fails both end `stopped` (never `failed`, never retried); a stopped build has no folder but keeps its `spec`; usage rows stay counted; a double press is two 200s and then a 409; another
+  person's job and a malformed id are 404; Try again runs a new job that is never already stopped.
+- **The guard** (`tests/test_every_job_catches_a_stop.py`): every function handed to the runner is on one of the two lists and catches `Cancelled` by name.
+- **The web** (`statusInfo`, `runInfo`, `scanLine`, `StopButton.test.tsx`, `StoppedCard.test.tsx`, `ScanResultStop.test.tsx`): a stopped item is the warn tone with the server's sentence (or the same words from
+  `frontend/src/lib/stopJob.ts`), never red; the button draws nothing unless the job works, says "Stopping…" until the job ends, shows a refusal in words and comes back.
+- **The browser** (three steps in `frontend/e2e/run.mjs`, with a fake model that is slow while a flag file exists): the full path on each page, the Dashboard rows of a stopped build, and the badge tone.
+- **This document** (`tests/test_docs_facts.py`): it names the three routes the API declares and the three sentences the server writes, word for word, and the web's fallback sentences are the same.
+
+## Limits, plainly
+
+- **Not instant.** A model request that is already sent cannot be taken back: it finishes, its answer is thrown away, and only then does the job end. A stop can take as long as one model call, and the worker
+  stays busy until then (with two workers, two such calls delay a new start).
+- **A build looks at the flag when it starts and at its model calls, not before its script runs.** A stop pressed while the build is running its scripts in the sandbox (no model call) is seen at the next model
+  call; a build whose last model call is already done finishes as `done`, not `stopped`.
+- **A repository download or a graph build** inside a suggestion run is looked at before and after, not inside.
+- **A stopped item cannot be deleted** (suggestion runs and scans never could). A stopped build can be **discarded**, as before.
+- **The Testing Lab's runs cannot be stopped yet.** The mechanism is built so a later slice can add them. Task runs and checks already have their own stop.
+- **A restart** still marks every working job failed; a stopped job is not touched by it.
+- **Only the first press counts.** A second press while it is stopping is refused in the page; over HTTP a second press just sets the same flag again.
+- **The hosted version** gets the same three routes, untried on a real host.

@@ -71,7 +71,7 @@ Choices worth knowing:
     Approve, live progress, and the result with **what the skill costs to use (an estimate), its SKILL.md carrying your rules, a done-when list and an example**, and **the acceptance criterion next to the three tests that cover it**;
     Save to the library as v1; a model failure shown plainly with "Try again" continuing from the same place; a
     **DRAFT** flagged at the top, with "No test case covers this", and not saveable until the person ticks that they
-    understand; the list of past sessions; discarding one; an unknown session; leaving and coming back.
+    understand; the list of past sessions; discarding one; an unknown session; leaving and coming back. Slice CK added three steps further on: a build, a suggestion run and a behaviour scan are each stopped while a slow fake model works (*Stopping…*, then *Stopped* in the server's words, never red, the Dashboard listing a stopped build as Stopped and not as needing attention), then tried again ([stop-a-job.md](stop-a-job.md)).
   - Everywhere: a phone-sized window with no sideways scrolling; dark mode; the keyboard; no script errors; and "the API
     is not running" when the server is stopped.
 - **Python backend** (`python -m pytest`): unchanged except one check's wording, which no longer tells a web user to
@@ -98,7 +98,7 @@ Choices worth knowing:
   risk box reads on a long list of changes (dozens of lines), or at how often it raises a false alarm.
 - **The Builder cannot edit a requirement.** If the reading of your words is wrong you start over with a clearer
   description. Editing in place would need an API change.
-- **A running build cannot be cancelled** (the API has no cancel). You can leave the page and come back.
+- **A running build, suggestion run or behaviour scan can be stopped from its page** (**Stop this build**, **Stop**, **Stop this scan**; [stop-a-job.md](stop-a-job.md)), but not at once: the model call already sent finishes first, and the button says "Stopping…" until then. A stopped item is amber and never says "failed", keeps nothing half-done, and is run again with **Try again** / **Run it again**. The Testing Lab's runs have no Stop yet. You can also leave the page and come back: a job keeps going.
 - **Scripts in the builder** (the checkbox) have been tested over the API with a fake sandbox runner only, not through
   this page with a real sandbox.
 - **Not tested in Chrome, Firefox or Safari**, only Edge (Chromium). Not tested with a screen reader: the semantics

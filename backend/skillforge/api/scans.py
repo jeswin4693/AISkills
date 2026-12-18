@@ -60,4 +60,10 @@ def scans_router() -> APIRouter:
     def retry(rid: str, request: Request) -> dict:
         return get_builder(request.app).scans.retry(rid, user=user_id(request))
 
+    @r.post("/scans/{rid}/stop")
+    def stop(rid: str, request: Request) -> dict:
+        """Ask a working scan to stop (slice CK, docs/stop-a-job.md). The scan is returned as it is now, still `working`, and ends as `stopped` (no result: part of a scan is not a scan) when the model
+        call in flight returns: poll it. 409 when it is not working, 404 when it is not this person's."""
+        return get_builder(request.app).scans.stop(rid, user=user_id(request))
+
     return r

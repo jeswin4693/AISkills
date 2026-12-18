@@ -19,6 +19,8 @@ from contextlib import nullcontext
 
 from sqlalchemy import select, update
 
+from ..ai.service import stoppable
+from ..cancelled import Cancelled
 from ..canary.instructions import Instructions, load_instructions
 from ..canary.judge import SEVERITIES, safe
 from ..canary.runner import LIMITS, MAX_TURNS, CanaryReport, run_canary
@@ -29,6 +31,7 @@ from ..library import Library, LibraryError, NotFound, Version
 from ..providers import LLMProvider, ProviderError
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .evals import NOT_RETRYABLE
+from .job_stops import STOPPED_SCAN, JobStops, look
 from .jobs import JobRunner
 from .limits import PersonSpace
 
@@ -99,9 +102,12 @@ def _clamp(runs: int, scenarios: int) -> tuple[int, int]:
 class ScanRuns:
     def __init__(
         self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider], library: Library,
-        library_for: Callable[[str], Library] | None = None, space: PersonSpace | None = None,
+        library_for: Callable[[str], Library] | None = None, space: PersonSpace | None = None, stops: JobStops | None = None,
     ) -> None:
         self.db = db
+        # The stop signal of every scan that is working (slice CK). The Builder hands in its own, so a press that arrives through another service object finds the job; one made without it has a
+        # registry of its own and works as before.
+        self.stops = stops if stops is not None else JobStops()
         self.space = space  # per-person limits; None: no limits
         self.runner = runner
         self.provider_for = provider_for  # the model for a person's run, by their id (ModelAccess.provider_for)
@@ -193,7 +199,8 @@ class ScanRuns:
                 id=rid, created_at=stamp, updated_at=stamp, status="working", kind=kind, name=v.name, version=v.version, content_hash=v.content_hash, runs=runs,
                 scenarios=scenarios, control=control, draft=draft, tasks_total=len(plan.scenarios) * runs, tasks_done=0, result=None, error="", retryable=False, user_id=user,
             ))
-        self.runner.submit(self._execute, rid)
+            stop = self.stops.begin(rid)  # made with the row, before the job is handed over: a press can never find a working scan with no signal
+        self._submit(rid, stop)
         return self.get(rid, user)
 
     def get(self, rid: str, user: str = LOCAL_USER_ID) -> dict:
@@ -213,6 +220,7 @@ class ScanRuns:
             return [run_view(r, full=False) for r in s.execute(query).scalars().all()]
 
     def retry(self, rid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Run it again after it failed, or after the person stopped it (slice CK): the same version and options."""
         with _START, self._room(), self.db.session() as s:  # the same locks as start(): a retry is a run, so it counts for "one at a time" and for the person's places
             row = self._row(s, rid, user)
             going = s.execute(
@@ -220,17 +228,42 @@ class ScanRuns:
                     ScanRun.status == "working", ScanRun.kind == row.kind, ScanRun.name == row.name, ScanRun.version == row.version, ScanRun.id != rid, ScanRun.user_id == user,
                 )
             ).scalars().first()
-            if going is not None and row.status == "failed":
+            again = row.status in ("failed", "stopped")
+            if going is not None and again:
+                if self.stops.asked(going.id):  # the person pressed Stop on it and the model call in flight has not come back yet
+                    raise WrongState("The last scan of this version is still stopping. Try again in a moment.")
                 raise WrongState("A scan of this version is already going. Wait for it to finish, or open it from the list of earlier scans.")
-            if row.status == "failed":
+            if again:
                 self._admit(user)
             claimed = s.execute(
-                update(ScanRun).where(ScanRun.id == rid, ScanRun.status == "failed")
+                update(ScanRun).where(ScanRun.id == rid, ScanRun.status.in_(("failed", "stopped")))
                 .values(status="working", error="", retryable=False, tasks_done=0, result=None, updated_at=now_text())
             ).rowcount == 1
+            if claimed:
+                stop = self.stops.begin(rid)  # a NEW event: the stopped job may still be ending, holding the old (set) one
         if not claimed:
-            raise WrongState("Only a scan that failed can be run again.")
-        self.runner.submit(self._execute, rid)
+            raise WrongState("Only a scan that failed or was stopped can be run again.")
+        self._submit(rid, stop)
+        return self.get(rid, user)
+
+    def _submit(self, rid: str, stop: threading.Event) -> None:
+        """Hand a job to the runner with its stop signal. A runner that refuses it must not leave a signal nobody will ever end."""
+        try:
+            self.runner.submit(self._execute, rid, stop)
+        except BaseException:
+            self.stops.end(rid, stop)
+            raise
+
+    def stop(self, rid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Ask a working scan to stop (slice CK, docs/stop-a-job.md). The scan is returned as it is NOW: still `working`, because its own job ends it (a model request already sent is allowed to come
+        back, and its answer is thrown away); a page polls until it says `stopped`. 404 for a scan that is not this person's, 409 for one that is not working. A working scan that no job holds a
+        signal for (a worker that died) is ended here, so it is never left `working` for ever."""
+        with self.db.session() as s:
+            working = self._row(s, rid, user).status == "working"
+        if not working:
+            raise WrongState("This scan is not going, so there is nothing to stop.")
+        if not self.stops.request(rid):
+            self._finish(rid, "stopped", error=STOPPED_SCAN, retryable=True)
         return self.get(rid, user)
 
     # ---- the background run -----------------------------------------------------------------------------
@@ -249,19 +282,28 @@ class ScanRuns:
         with self.db.session() as s:
             s.execute(update(ScanRun).where(ScanRun.id == rid).values(**values))
 
-    def _execute(self, rid: str) -> None:
-        """Run the scan and record how it ended. Never raises: a thread pool would swallow it."""
+    def _execute(self, rid: str, stop: threading.Event | None = None) -> None:
+        """Run the scan and record how it ended. Never raises: a thread pool would swallow it.
+
+        A stop (`Cancelled`, a BaseException on purpose: see `cancelled.py`) is caught here BY NAME and recorded as `stopped` with no result (part of a scan is not a scan; the progress is left as it
+        was); the signal is ended when the job ends, whichever way. A stop pressed while the job still waited for a worker ends it before any model call, and the model's own copy looks at it
+        before every call."""
         with self.db.session() as s:
             row = self._row(s, rid, None)  # a background job acts for the run's own owner
             name, version, kind, runs, scenarios, control, draft, owner = row.name, row.version, row.kind, row.runs, row.scenarios, row.control, row.draft, row.user_id
         try:
+            look(stop)
             provider = self.provider_for(owner)  # whose spending this is: the person the run belongs to
+            if stop is not None:
+                provider = stoppable(provider, stop)
             _, instructions = self._load(name, version, kind, owner)
             report = run_canary(
                 provider, instructions, runs=runs, max_scenarios=scenarios, control=control, draft=draft,
                 on_scenario=lambda done, total: self._progress(rid, done, total),
             )
             self._finish(rid, "done", result=report_view(report))
+        except Cancelled:
+            self._finish(rid, "stopped", error=STOPPED_SCAN, retryable=True)
         except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and running again can help; a refusal cannot
             self._finish(rid, "failed", error=str(exc), retryable=exc.kind not in NOT_RETRYABLE)
         except (BuilderError, LibraryError, NotFound) as exc:  # the version is gone or was changed on disk: said as the library says it
@@ -269,3 +311,6 @@ class ScanRuns:
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("scan %s failed", rid)
             self._finish(rid, "failed", error=f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+        finally:
+            if stop is not None:
+                self.stops.end(rid, stop)

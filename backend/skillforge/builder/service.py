@@ -188,7 +188,7 @@ class Builder:
     @property
     def scans(self) -> ScanRuns:
         """Behaviour scans of a skill or agent: its instructions run in a simulated agent loop in the background, sharing this builder's database, job runner, model and each person's library."""
-        return ScanRuns(self.db, self.runner, self.access.provider_for, self.library, self._library, self.space)
+        return ScanRuns(self.db, self.runner, self.access.provider_for, self.library, self._library, self.space, self.stops)
 
     @property
     def task_runs(self) -> TaskRuns:

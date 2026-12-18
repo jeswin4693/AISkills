@@ -100,3 +100,31 @@
 - [ ] **Step 2: Whole-branch review** by a fresh reviewer on the most capable model (the diff from the design commit, the spec, the Review Focus). Fix Critical and Important findings test-first; list the Minor ones.
 - [ ] **Step 3: All gates.** `python -u scripts\gates.py --live` from the repository root, one log, one Monitor, no edits while it runs. Expected: every gate passed, exit 0.
 - [ ] **Step 4: Result section, memory note, commit.** Pushing waits for the owner's word.
+
+---
+
+## Result (2026-12-18)
+
+All four tasks are built, independently reviewed, fixed and green. **Not pushed:** the owner is asked.
+
+**Commits** (all on main, no branch): task 1 `be9bc24`, task 2 `fd25d0b`, task 3 `abee2f1` and `22e52d0`, task 4 docs `7827fac`, the review's fix pass `03a5b95`.
+
+**Numbers.** 5 new backend tests (`test_query.py`), 8 new web unit tests (60 in `dashboard.test.ts`, 1,122 in all), browser suite 221 of 221 (no step added; two steps stricter). **All gates passed in one run with `--live` on `03a5b95`** (exit 0, 43 minutes): web typecheck, web 1,122, backend 9,741 passed / 48 skipped (9:17), browser 221 of 221 (4:12), Linux git 9,660 passed / 129 skipped (4:46), live tests 63 passed (24:29). This is the first clean full browser run of the final code: an earlier full run of the fix was spoiled by Modern Standby (`ERR_NETWORK_IO_SUSPENDED`, 214 passed, 7 failed, all in the minutes the network was suspended) and is not counted.
+
+**Red before green (task 3).** The stricter checks on the page as committed: 220 passed, 1 failed (the missing hover title). Four deliberate breaks, all caught: the title removed (the row step), `...conductor.problems` dropped from the page (the stricter 500 step), `lookedAt` ignoring the plans (its unit test; the browser suite alone did not see it), and the page no longer handing `lookedAt` the plans and runs (caught by nothing until a sentence check was added to the 500 step; it now fails with the sentence the page actually said). Task 3 was committed before its break proof because the plan's way of restoring (`git checkout --`) would have erased uncommitted work.
+
+**The independent review** (a fresh reviewer on the most capable model, read-only, with this plan's Review Focus): no Critical, one Important, seven Minor. Every Review Focus item held. The Important one was in my own added assertion: the 500 step still used the machine's real sandbox, so on a machine with no sandbox it failed for a reason that was not the page's, and with any other item on the card its "not nothing" check passed whatever the page did. It was shown first by a run that pretended there was no sandbox (219 passed, 2 failed: the step, and the "no console errors" step after it); the step now answers the sandbox, the model and the library checks as fine, asserts the card holds no item besides the problem, and passes on the same pretend machine.
+
+**Rulings I made**
+- Worked on main with no branch (the project's standing rule). Cost if wrong: none; nothing is pushed.
+- Committed task 3 before its break proof (above). Cost if wrong: none.
+- Added one assertion to an existing browser step (the page hands `lookedAt` the lists it read) after the break proof showed a hole. Cost if wrong: a browser assertion that depends on the page's state; it passed on every run.
+- Re-graded four of the reviewer's Minor findings to wording fixes in the docs, because each was a sentence in the docs that was untrue or incomplete (a combined emoji can still be cut; the hover title is the 60-character label; "the model and the sandbox" is named while loading; the Python form of an unresolved import). No guard test for these: they are caveats, not facts a test can check. Cost if wrong: the wording could drift.
+- The reviewer's "declined to judge" lines all stand as out of scope (spec non-goals, older behaviour or unrealistic). One was not checked: a time with no offset is read as local time by `Date.parse`; plans and runs carry an offset, but that was not re-verified. Cost if wrong: such a row could sort by the local clock; it still sorts and never throws.
+
+**Deferred minors**
+- The full-stop rule gives an odd ending for an error that ends in a quote or bracket after its stop, or in `:` or `,` (listed in `docs/dashboard.md`).
+- `graph stats` prints a very long import specifier whole (no clip).
+- The browser row-order check cannot tell clock order from text order (all fake times share one format); the unit test covers it.
+- "The model and the sandbox" is named in the "nothing needs you" sentence while they are loading or after a failed call (older behaviour; listed in `docs/dashboard.md`).
+- When the 500 step fails, the "no console errors" step after it fails too (the deliberate 500 is taken out of the list after the try block): noise in a failure report, never a wrong pass.

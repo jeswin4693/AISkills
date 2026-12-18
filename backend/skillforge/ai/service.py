@@ -21,6 +21,7 @@ from typing import Protocol
 
 from pydantic import BaseModel, ValidationError
 
+from ..cancelled import Cancelled
 from ..graph.store import data_dir
 from ..providers.base import CallOptions, Generation, LLMProvider, ProviderError, T, Usage
 from .cache import FileCache, ResponseCache, cache_key
@@ -98,6 +99,7 @@ class AIService:
         _counters: _Counters | None = None,
         gate: Callable[[], None] | None = None,
         reword: Callable[[str], str] | None = None,
+        stop: threading.Event | None = None,
     ) -> None:
         self.profiles = profiles
         self.policy = policy
@@ -109,6 +111,9 @@ class AIService:
         self.gate = gate
         # Says an error's message again for whoever is reading it (a person's own key: "Settings" instead of "the .env file"); the error's kind is untouched.
         self.reword = reword
+        # A person's Stop (slice CK, docs/stop-a-job.md): looked at before every attempt (before the gate, so no slot is taken), right after each attempt's usage row is written (a late answer is thrown
+        # away and still counted) and during the wait between retries. It raises `Cancelled`, a BaseException, so no `except Exception` on the way up turns it into a failure.
+        self.stop = stop
         self._sleep = sleep
         self._rng = rng
         self._counters = _counters or _Counters()
@@ -138,7 +143,15 @@ class AIService:
         """The same models and rules, a recorder for this run, and fresh counters. A `gate` given here replaces this service's own; none keeps it."""
         return AIService(
             self.profiles, policy=self.policy, recorder=recorder, sleep=self._sleep, rng=self._rng, max_calls=self.max_calls,
-            cache=self.cache, gate=gate if gate is not None else self.gate, reword=self.reword,
+            cache=self.cache, gate=gate if gate is not None else self.gate, reword=self.reword, stop=self.stop,
+        )
+
+    def with_stop(self, event: threading.Event) -> AIService:
+        """The same models and rules, the same recorder and gate, the SAME counters (one budget covers both), and `event` as the person's stop: when it is set, no attempt starts and a call in flight is
+        allowed to return, its answer thrown away (it stays counted)."""
+        return AIService(
+            self.profiles, policy=self.policy, recorder=self.recorder, sleep=self._sleep, rng=self._rng, max_calls=self.max_calls,
+            cache=self.cache, _counters=self._counters, gate=self.gate, reword=self.reword, stop=event,
         )
 
     def escalated(self) -> AIService | None:
@@ -149,7 +162,7 @@ class AIService:
             return None
         return AIService(
             ProfileSet(profile), policy=self.policy, recorder=self.recorder, sleep=self._sleep, rng=self._rng,
-            max_calls=self.max_calls, cache=self.cache, _counters=self._counters, gate=self.gate, reword=self.reword,
+            max_calls=self.max_calls, cache=self.cache, _counters=self._counters, gate=self.gate, reword=self.reword, stop=self.stop,
         )
 
     @property
@@ -229,6 +242,7 @@ class AIService:
         current = prompt
         tries = 0
         while True:
+            self._look()  # before the guard: a stopped job takes no slot of the person's allowance
             self._guard(profile, system, current)
             tries += 1
             made[0] += 1
@@ -239,6 +253,7 @@ class AIService:
             except ProviderError as exc:
                 error = _clone(exc, self._say(str(exc)), secrets)
                 self._record(task, tier_name, profile, tries, "error", error.kind, Usage(), time.monotonic() - started)
+                self._look()  # the attempt is a row; a person who pressed Stop meanwhile gets a stop, not a retry and not the error
                 cap = attempts if not more else 2 if attempts is None else min(attempts, 2)
                 decision = decide(error, tries, self.policy, cap=cap, rng=self._rng)
                 if more and decision.retry and error.kind == "rate_limit":
@@ -250,7 +265,7 @@ class AIService:
                         raise _clone(error, f"{error} ({decision.reason})", secrets) from exc
                     raise error from exc
                 if decision.wait_s > 0:
-                    self._sleep(decision.wait_s)
+                    self._pause(decision.wait_s)
                 current = f"{prompt}\n\n{decision.feedback}" if decision.feedback else prompt
                 continue
             except Exception:
@@ -261,9 +276,21 @@ class AIService:
             self._add_tokens(generation.usage)
             self._note_answer(profile)
             self._record(task, tier_name, profile, tries, "ok", "", generation.usage, generation.latency_s)
+            self._look()  # the answer is counted and recorded, then thrown away: it came back after the person pressed Stop
             return generation
 
     # ---- internals --------------------------------------------------------------------------------
+
+    def _look(self) -> None:
+        if self.stop is not None and self.stop.is_set():
+            raise Cancelled()
+
+    def _pause(self, seconds: float) -> None:
+        """The wait between two attempts. With a stop it is a wait on the stop itself, so a press ends it at once."""
+        if self.stop is None:
+            self._sleep(seconds)
+        elif self.stop.wait(seconds):
+            raise Cancelled()
 
     def _cached(self, key: str, schema: type[T]) -> T | None:
         """A stored answer that still fits the schema, or None (an old or damaged entry is simply not used)."""
@@ -337,6 +364,13 @@ class AIService:
             ))
         except Exception:  # noqa: BLE001 - keeping count must never break the call it is counting
             log.exception("could not record model usage")
+
+
+def stoppable(provider: LLMProvider, event: threading.Event) -> AIService:
+    """A job's model, made able to stop (slice CK): `provider` as an `AIService` (a bare provider, such as a test double, is put behind `AIService.single`, as `generate_with_retry` already does for it)
+    with `event` as the person's stop. The service it was made from is untouched, and shares its counters."""
+    service = provider if isinstance(provider, AIService) else AIService.single(provider)
+    return service.with_stop(event)
 
 
 def service_from_env(env: Mapping[str, str] | None = None) -> AIService:

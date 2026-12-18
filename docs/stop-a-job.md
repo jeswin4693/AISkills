@@ -59,7 +59,7 @@ given one" (`tests/test_every_job_catches_a_stop.py`).
 | Scan | `stopped`, `retryable`, `STOPPED_SCAN` | the usage rows, the progress as it was | (no result: part of a scan is not a scan) |
 
 The **allowance is never given back**: every call already made keeps its usage row. The change to the row is made in one statement that only touches a row that is still `working`, so a stop that comes just after
-the job finished changes nothing.
+the job finished changes nothing (this holds for the fallback that ends a row nobody holds a signal for as well, and for a build it also leaves the job record and the files alone).
 
 **The routes.** Each one looks the row up **by the person**: another person's job, an unknown id and a malformed id are the same 404 as a missing one. A job that is not `working` is a 409 with a sentence. Otherwise
 the flag is set and the row is returned **as it is now: still `working`**; the job ends it a moment later and the page's polling shows `stopped`. A `working` row that no job holds a flag for (a worker that died) is
@@ -77,6 +77,8 @@ to skip the wait: the worker thread is still busy, and the hosted version's "run
 - **Each job** (`tests/test_build_stop.py`, `test_suggest_stop.py`, `test_scan_stop.py`, with a fake model that blocks on an event): a stop before the job starts makes no model call; a stop in the middle of a call
   and one when the call fails both end `stopped` (never `failed`, never retried); a stopped build has no folder but keeps its `spec`; usage rows stay counted; a double press is two 200s and then a 409; another
   person's job and a malformed id are 404; Try again runs a new job that is never already stopped.
+- **A stop that arrives as the job finishes** (one test in each of the three job files; found by the independent review): the press has read the row as `working`, the job ends `done` before the press asks for its
+  signal, and the press then changes nothing: the result, the job record and a build's files stay. The test forces that order with a held job runner.
 - **The guard** (`tests/test_every_job_catches_a_stop.py`): every function handed to the runner is on one of the two lists and catches `Cancelled` by name.
 - **The web** (`statusInfo`, `runInfo`, `scanLine`, `StopButton.test.tsx`, `StoppedCard.test.tsx`, `ScanResultStop.test.tsx`): a stopped item is the warn tone with the server's sentence (or the same words from
   `frontend/src/lib/stopJob.ts`), never red; the button draws nothing unless the job works, says "Stopping…" until the job ends, shows a refusal in words and comes back.

@@ -90,4 +90,10 @@ def repos_router() -> APIRouter:
         local_only(request)
         return get_builder(request.app).suggestions.retry(rid, user=user_id(request))
 
+    @r.post("/suggestions/{rid}/stop")
+    def stop(rid: str, request: Request) -> dict:
+        """Ask a working suggestion run to stop (slice CK, docs/stop-a-job.md). The run is returned as it is now, still `working`, and ends as `stopped` (no ideas kept) when the model call in flight
+        returns: poll it. 409 when it is not working, 404 when it is not this person's."""
+        return get_builder(request.app).suggestions.stop(rid, user=user_id(request))
+
     return r

@@ -15,11 +15,14 @@ from collections.abc import Callable
 
 from sqlalchemy import select, update
 
+from ..ai.service import stoppable
+from ..cancelled import Cancelled
 from ..db import LOCAL_USER_ID, Database, SuggestRun, now_text
 from ..graph.build import build_graph
 from ..providers import LLMProvider, ProviderError
 from ..suggest.pipeline import suggest as run_suggest
 from .errors import BadRequest, SessionNotFound, WrongState
+from .job_stops import STOPPED_RUN, JobStops, look
 from .jobs import JobRunner
 from .errors import BuilderError, UpstreamError
 from .repository import clean_focus, display_name, read_failure, resolve_repo, source_of
@@ -37,10 +40,13 @@ def run_view(row: SuggestRun) -> dict:
 
 
 class SuggestRuns:
-    def __init__(self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider]) -> None:
+    def __init__(self, db: Database, runner: JobRunner, provider_for: Callable[[str], LLMProvider], stops: JobStops | None = None) -> None:
         self.db = db
         self.runner = runner
         self.provider_for = provider_for  # the model for a person's run, by their id (ModelAccess.provider_for): the owner's, their own, or the shared one
+        # The stop signal of every run that is working (slice CK). The Builder hands in its own, so a press that arrives through another service object finds the job; one made without it
+        # (a test, a direct caller) has a registry of its own and works as before.
+        self.stops = stops if stops is not None else JobStops()
 
     def _row(self, s, rid: str, user: str | None) -> SuggestRun:
         """A run, if it is `user`'s. Someone else's is "no such run", the very answer for one that never existed. `user` has no default so a caller cannot forget it;
@@ -67,7 +73,8 @@ class SuggestRuns:
                 id=rid, created_at=stamp, updated_at=stamp, status="working", repo=stored, repo_name=display_name(stored),
                 focus=focus_text, with_ideas=with_ideas, result=None, error="", retryable=False, user_id=user,
             ))
-        self.runner.submit(self._execute, rid)
+            stop = self.stops.begin(rid)  # made with the row, before the job is handed over: a press can never find a working run with no signal
+        self._submit(rid, stop)
         return self.get(rid, user)
 
     def seed_for(self, rid: str, idea: object, user: str = LOCAL_USER_ID) -> dict:
@@ -98,15 +105,38 @@ class SuggestRuns:
             ]
 
     def retry(self, rid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Run it again after it failed, or after the person stopped it (slice CK): the same repository and focus."""
         with self.db.session() as s:
             self._row(s, rid, user)
             claimed = s.execute(
-                update(SuggestRun).where(SuggestRun.id == rid, SuggestRun.status == "failed")
+                update(SuggestRun).where(SuggestRun.id == rid, SuggestRun.status.in_(("failed", "stopped")))
                 .values(status="working", error="", retryable=False, updated_at=now_text())
             ).rowcount == 1
+            if claimed:
+                stop = self.stops.begin(rid)  # a NEW event: the stopped job may still be ending, holding the old (set) one
         if not claimed:
-            raise WrongState("Only a run that failed can be run again.")
-        self.runner.submit(self._execute, rid)
+            raise WrongState("Only a run that failed or was stopped can be run again.")
+        self._submit(rid, stop)
+        return self.get(rid, user)
+
+    def _submit(self, rid: str, stop: threading.Event) -> None:
+        """Hand a job to the runner with its stop signal. A runner that refuses it must not leave a signal nobody will ever end."""
+        try:
+            self.runner.submit(self._execute, rid, stop)
+        except BaseException:
+            self.stops.end(rid, stop)
+            raise
+
+    def stop(self, rid: str, user: str = LOCAL_USER_ID) -> dict:
+        """Ask a working run to stop (slice CK, docs/stop-a-job.md). The run is returned as it is NOW: still `working`, because its own job ends it (a model request already sent is allowed to come
+        back, and its answer is thrown away); a page polls until it says `stopped`. 404 for a run that is not this person's, 409 for one that is not working. A working run that no job holds a signal for
+        (a worker that died) is ended here, so it is never left `working` for ever."""
+        with self.db.session() as s:
+            working = self._row(s, rid, user).status == "working"
+        if not working:
+            raise WrongState("This run is not going, so there is nothing to stop.")
+        if not self.stops.request(rid):
+            self._finish(rid, "stopped", error=STOPPED_RUN, retryable=True)
         return self.get(rid, user)
 
     def _finish(self, rid: str, status: str, *, result: dict | None = None, error: str = "", retryable: bool = False) -> None:
@@ -116,18 +146,25 @@ class SuggestRuns:
                 .values(status=status, result=result, error=error, retryable=retryable, updated_at=now_text())
             )
 
-    def _execute(self, rid: str) -> None:
-        """Run one suggestion pass and record how it ended. Never raises: a thread pool would swallow it."""
+    def _execute(self, rid: str, stop: threading.Event | None = None) -> None:
+        """Run one suggestion pass and record how it ended. Never raises: a thread pool would swallow it.
+
+        A stop (`Cancelled`, a BaseException on purpose: see `cancelled.py`) is caught here BY NAME and recorded as `stopped` with no result; the signal is ended when the job ends, whichever way. It is
+        looked at before the repository is fetched and before its graph is built (no model is asked there), and by the model's own copy before every call."""
         with self.db.session() as s:
             row = self._row(s, rid, None)  # a background job acts for the run's own owner
             repo, focus, with_ideas, owner = row.repo, row.focus, row.with_ideas, row.user_id
         try:
+            look(stop)
             provider = self.provider_for(owner)  # whose spending this is: the person the run belongs to
+            if stop is not None:
+                provider = stoppable(provider, stop)
             try:
                 found = resolve_repo(repo)  # a link not used for a while is downloaded again
             except BuilderError as exc:  # the folder is gone, or GitHub could not be reached: said without any path
                 self._finish(rid, "failed", error=str(exc), retryable=isinstance(exc, UpstreamError))
                 return
+            look(stop)
             try:
                 g = build_graph(found.folder, focus=focus)
             except (OSError, ValueError) as exc:  # only reading the folder: a ValueError later is not the folder's fault
@@ -137,8 +174,13 @@ class SuggestRuns:
             if found.snapshot is not None:  # the copy these ideas were made from: a build started from one of them records its evidence from that copy
                 result["snapshot"] = found.snapshot.stamp
             self._finish(rid, "done", result=result)
+        except Cancelled:
+            self._finish(rid, "stopped", error=STOPPED_RUN, retryable=True)
         except ProviderError as exc:  # a missing key or an unreachable model: running it again can help
             self._finish(rid, "failed", error=str(exc), retryable=True)
         except Exception as exc:  # noqa: BLE001 - recorded for the person (without text that could hold a path), and logged for whoever runs the server
             log.exception("suggestion run %s failed", rid)
             self._finish(rid, "failed", error=f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+        finally:
+            if stop is not None:
+                self.stops.end(rid, stop)

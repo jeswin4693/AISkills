@@ -178,7 +178,7 @@ class Builder:
     @property
     def suggestions(self) -> SuggestRuns:
         """Suggestion runs for a repository, sharing this builder's database, job runner and model."""
-        return SuggestRuns(self.db, self.runner, self.access.provider_for)
+        return SuggestRuns(self.db, self.runner, self.access.provider_for, self.stops)
 
     @property
     def plans(self) -> PlanSessions:

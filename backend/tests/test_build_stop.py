@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import select
-from stopkit import HoldingRunner, pressing_factory
+from stopkit import HoldingRunner, finish_before_the_signal_is_asked, pressing_factory
 from test_builder import FULL, finished, make  # noqa: F401  (make is a pytest fixture)
 from test_skill_build import draft, round_one, round_two
 
@@ -142,3 +142,16 @@ def test_the_stop_route(make):
     assert reply.status_code == 200 and reply.json()["status"] == "working"
     holder.release()
     assert env.get(working)["status"] == "stopped"
+
+
+def test_a_stop_that_arrives_as_the_build_finishes_keeps_its_files_and_the_job_as_it_ended(make):
+    env = make([round_two(), draft()])
+    sid = env.start(FULL)["id"]
+    assert env.get(sid)["status"] == "awaiting_approval"
+    holder = env.builder.runner = HoldingRunner()
+    env.post(sid, "approve")
+    finish_before_the_signal_is_asked(env.builder.stops, holder)
+    env.builder.stop(sid)
+    shown = env.get(sid)
+    assert shown["status"] == "done" and shown["job"]["status"] == "succeeded" and shown["error"] == "", "a stop that comes just after the build ended changes nothing"
+    assert (env.builder.builds_root / sid).exists(), "a finished build keeps the files the person is about to read or save"

@@ -48,3 +48,15 @@ def pressing_factory(inner, press: Callable[[], object], *, at_call: int = 1) ->
     for each job. What the server hands a job in production is always an `AIService`; behind one every attempt is a usage row, so a test can see that a stopped call stays counted."""
     pressing = PressingProvider(inner, press, at_call=at_call)
     return lambda: AIService.single(pressing)
+
+
+def finish_before_the_signal_is_asked(stops, holder: "HoldingRunner") -> None:
+    """The race a Stop can meet: it has read the row (`working`), and the job ends before the Stop asks the registry for the job's signal. From now on `stops.request` first lets the held job run to its end
+    (so the row is `done` and the job has removed its signal), and then asks, as the real call would, and is told that nobody holds a signal."""
+    real = stops.request
+
+    def request(key: str) -> bool:
+        holder.release()
+        return real(key)
+
+    stops.request = request

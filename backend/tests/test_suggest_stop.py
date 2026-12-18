@@ -7,7 +7,7 @@ anything or asks a model, Try again works from a stop, and a second start of the
 from __future__ import annotations
 
 import pytest
-from stopkit import HoldingRunner, pressing_factory
+from stopkit import HoldingRunner, finish_before_the_signal_is_asked, pressing_factory
 from test_builder import make  # noqa: F401  (a pytest fixture)
 from test_repository_api import IDEAS, REVIEW, root  # noqa: F401  (root is a pytest fixture: a small repository)
 
@@ -115,3 +115,15 @@ def test_the_stop_route(make, root):
     assert reply.status_code == 200 and reply.json()["status"] == "working"
     holder.release()
     assert get(env, working)["status"] == "stopped"
+
+
+def test_a_stop_that_arrives_as_the_run_finishes_changes_nothing(make, root):
+    """The review's one Important finding: the press read the row as `working`, the job ended `done` before the press asked for its signal, and the "worker died" fallback then wiped the finished result."""
+    env = make([REVIEW, IDEAS])
+    holder = env.builder.runner = HoldingRunner()
+    rid = start(env, root)["id"]
+    finish_before_the_signal_is_asked(env.builder.stops, holder)
+    env.builder.suggestions.stop(rid)
+    run = get(env, rid)
+    assert run["status"] == "done" and run["result"] is not None and run["error"] == "" and run["retryable"] is False, "a stop that comes just after the job ended changes nothing"
+    assert len(env.mock.calls) == 2, "both passes were asked: the job really finished"

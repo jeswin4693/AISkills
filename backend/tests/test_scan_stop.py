@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import func, select
-from stopkit import HoldingRunner
+from stopkit import HoldingRunner, finish_before_the_signal_is_asked
 from test_accounts_isolation import MISSING, world  # noqa: F401  (world is a pytest fixture)
 from test_canary_runner import clean
 from test_scan_api import scan_world
@@ -144,3 +144,14 @@ def test_the_stop_route_and_that_it_is_the_same_404_for_another_person(world):
     w.builder.runner.release()
     assert ada.get(f"/api/scans/{rid}").json()["status"] == "stopped"
     assert ada.post(f"/api/scans/{rid}/stop").status_code == 409
+
+
+def test_a_stop_that_arrives_as_the_scan_finishes_changes_nothing(world):
+    holder = HoldingRunner()
+    w, _ = owner_world(world, runner=holder)
+    rid = w.builder.scans.start(NAME, draft=False)["id"]
+    finish_before_the_signal_is_asked(w.builder.stops, holder)
+    w.builder.scans.stop(rid)
+    run = w.builder.scans.get(rid)
+    assert run["status"] == "done" and run["result"] is not None and run["error"] == "" and run["retryable"] is False, "a stop that comes just after the scan ended changes nothing"
+    assert run["progress"] == {"done": 5, "total": 5}

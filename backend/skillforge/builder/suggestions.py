@@ -142,7 +142,7 @@ class SuggestRuns:
     def _finish(self, rid: str, status: str, *, result: dict | None = None, error: str = "", retryable: bool = False) -> None:
         with self.db.session() as s:
             s.execute(
-                update(SuggestRun).where(SuggestRun.id == rid)
+                update(SuggestRun).where(SuggestRun.id == rid, SuggestRun.status == "working")  # only a working run is changed: a stop that comes just after the run ended changes nothing
                 .values(status=status, result=result, error=error, retryable=retryable, updated_at=now_text())
             )
 

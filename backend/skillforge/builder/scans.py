@@ -280,7 +280,7 @@ class ScanRuns:
         if result is not None:
             values["tasks_done"] = values["tasks_total"] = len(result["runs"])
         with self.db.session() as s:
-            s.execute(update(ScanRun).where(ScanRun.id == rid).values(**values))
+            s.execute(update(ScanRun).where(ScanRun.id == rid, ScanRun.status == "working").values(**values))  # only a working scan is changed: a stop that comes just after the scan ended changes nothing
 
     def _execute(self, rid: str, stop: threading.Event | None = None) -> None:
         """Run the scan and record how it ended. Never raises: a thread pool would swallow it.

@@ -467,7 +467,9 @@ class Builder:
         """Record that the person stopped this build (slice CK): `stopped` and `retryable`, in the person's own words and never as a failure. Nothing a stopped build made is kept: its files are
         removed (the requirement the person approved stays). Only a session that is still `working` is changed, in one statement: a stop that comes just after the job finished changes nothing."""
         with self.db.session() as s:
-            self._claim(s, sid, ("working",), status="stopped", error=STOPPED_BUILD, retryable=True)
+            claimed = self._claim(s, sid, ("working",), status="stopped", error=STOPPED_BUILD, retryable=True)
+        if not claimed:
+            return  # the build ended (or was discarded) first: nothing is changed, not its job and not its files, which the person is about to read or save
         if job_id is not None:
             self._finish_job(job_id, "stopped", STOPPED_BUILD)
         if kind == "build":

@@ -19,8 +19,10 @@ Design: [specs/2026-12-18-edit-requirement-design.md](superpowers/specs/2026-12-
 - Each of the six items has a **Change** button (its name says which item: "Change Goal"). It opens a box under the item holding the present text. A list item (inputs, outputs, rules, acceptance criteria) is **one entry on each line**; the goal and the failure behavior are one sentence.
 - Under the box: a hint for that item (for the rules: *One rule on each line. Say "none" if there are none.*; only the inputs and the rules mention "none"). **Save change** is off until the text is not empty and is different from the present text. **Cancel** closes the box and changes nothing.
 - **One box at a time**: while a box is open the other Change buttons and **Approve and build** are off, and the card says *"Save or cancel your change before you approve."* so that what you typed is never silently left out of what you approve.
-- A saved item shows **Changed by you**. Its "Your words" block is the text you typed. The change is saved on the server, so it is still there after a reload.
-- A refused change shows its reason in a **This change was not saved** box, keeps the box open with your text in it, and changes nothing.
+- A saved item shows **Changed by you**. Its "Your words" block is the text you typed, with its line breaks (a change of several lines is shown as several lines). The change is saved on the server, so it is still there after a reload.
+- **Keyboard:** when the box closes (after **Save change**, **Cancel** or **Escape**) the focus goes back to that item's **Change** button, so you can go on from where you were. **Escape** in the box is the same as **Cancel**, but not while a save is on its way: the box is read-only until the server has answered, so nothing typed then is lost.
+- **Over the limit:** a text longer than 5,000 characters (a long reading by the model, or a paste) keeps **Save change** off and says, under the box, how long it is: *This text has 5,001 characters; the limit is 5,000.* The page counts in the units JavaScript counts (an emoji is two), so it can refuse a little earlier than the server.
+- A refused change shows its reason in a **This change was not saved** box, keeps the box open with your text in it, and changes nothing. One refusal is different: if the server says *This session just moved on. Reload it.* (409: you approved it in another tab, or the build started), the page loads the session as it is now, so you are not left on a card that is no longer true.
 
 ## How it works
 
@@ -33,7 +35,7 @@ Design: [specs/2026-12-18-edit-requirement-design.md](superpowers/specs/2026-12-
    |---|---|
    | goal | it needs at least 10 characters. |
    | inputs | it cannot be empty (write "none" if it receives nothing). |
-   | outputs | a skill has to produce something, and "none" is not an output. |
+   | outputs | it has to produce something, and "none" is not an output. |
    | constraints | it cannot be empty (write "none" if there are no rules). |
    | acceptance criteria | at least one criterion needs 10 characters or more, and "none" does not count. |
    | failure behavior | it needs at least 5 characters. |
@@ -53,6 +55,7 @@ Design: [specs/2026-12-18-edit-requirement-design.md](superpowers/specs/2026-12-
 | Changes in one session | 20 | 400: "You have changed this requirement 20 times already. Approve it, or start over." |
 | Control characters | none except tab and line breaks | 400, in words |
 | A line that starts like a code label (`[answer to ...]`, `[change to ...]`) | refused | 400: such a line could pose as the answer to, or the change of, another item |
+| A lone surrogate (an invalid half of an emoji: a broken paste, or a hostile client) in the first description, in an answer or in a change | refused | 422, never a server error; the answer does not repeat the text and nothing is written |
 | A hidden or direction-changing character (a zero-width space, a right-to-left override, a tag character, a byte-order mark inside the text) | refused | 400, in words: your rules are carried into `SKILL.md` word for word, and the checks on a built skill refuse such a character. It is the same rule (`is_hidden_at`, `validate/static.py`), so a change is never approved that the build would then refuse. A joiner between two non-ASCII characters (an emoji sequence) is ordinary text |
 
 The 20-changes limit is counted from the labels in the words, and it bounds how large one session's words and notes can grow.
@@ -63,7 +66,6 @@ The 20-changes limit is counted from the labels in the words, and it bounds how 
 - It does not edit the first description ("You asked for"), add a seventh item, or edit after approval (**Start over** and **Try again** remain).
 - It is not in the command line's approval prompt (`skillforge build`): that is a terminal question, not a page.
 - There is no Undo: change the item again. `spec.json` keeps every text you typed in `user_words`, also one you later replaced; `quotes` says which text backs each item now.
-- A refused change of the outputs says "a skill has to produce something" for an agent too (the rule is the same for both kinds, only the word is not).
 - One label-looking line in the **first description** or in an **answer** is not refused (only change text is); it can be read as a change label. It is your own text and nothing is trusted from it, but it can: make the page say **Changed by you** for an item you did not change; drop that label's text from the words `spec.json` keeps (`person_words` takes it off); and, with 20 such lines, make every real change answer "You have changed this requirement 20 times already".
 - Skill and agent requirements both work; the other kinds have no items and are never awaiting approval. The hosted version gets the same route (no model call, nothing written on the server's disk), untried on a real host.
 

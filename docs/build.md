@@ -60,6 +60,8 @@ all in code (`build/requirements.py`, `tests/test_answer_labels.py`):
   it, still counts.
 - The extraction prompt (skill and agent) tells the model what a label is and that it is not to be quoted. That is a request, not a guarantee: the rules above are what hold.
 
+**One definition of "none" (slice CN).** The checklist asks that the outputs are not "none" and that an acceptance criterion is not "none". It used to know three exact words (`none`, `n/a`, `nothing`) and no full stop, so a model's reading with `None.` or `not applicable` as the outputs passed and no question was asked. It now uses the same test as the answer rule above (`is_none_word`: `none`, `n/a`, `na`, `nothing`, `no`, `nil`, `not applicable`; capitals and a closing full stop ignored), so the person is asked about the outputs as for an empty item. An entry that only starts with such a word (`none of the files are changed`) is a real entry. Tests: `tests/test_requirement_none.py`.
+
 **A change you make yourself has its own label (slice CM, [edit-requirement.md](edit-requirement.md)).** On **Check the requirement** you can replace one item. The text is stored behind `[change to <item>] ...`, written by code, never
 your words (`person_words` takes both kinds of label off), and never read as the answer to a question (`settle_none_answers` reads `[answer to ...]` lines only). The text is its own quote, and the same `quote_is_theirs` rule and the same
 `check_completeness` that judge the model's reading must accept it, or nothing is saved.

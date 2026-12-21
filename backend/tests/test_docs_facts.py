@@ -145,6 +145,14 @@ def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_t
         assert in_doc in doc, f"docs/edit-requirement.md does not hold the sentence word for word: {in_doc}"
     web = (ROOT / "frontend" / "src" / "components" / "builder" / "RequirementCard.tsx").read_text(encoding="utf-8")
     assert "Save or cancel your change before you approve." in web and "Save or cancel your change before you approve." in doc
+    # slice CN: the page's limit is the server's limit, and the sentence the page says over it is the one the doc quotes (the page builds it from CHANGE_MAX)
+    builder_ts = (ROOT / "frontend" / "src" / "lib" / "builder.ts").read_text(encoding="utf-8")
+    limit_in_web = re.search(r"export const CHANGE_MAX = ([\d_]+)", builder_ts)
+    assert limit_in_web and int(limit_in_web.group(1).replace("_", "")) == api.MAX_CHANGE, "the page's CHANGE_MAX is not the server's MAX_CHANGE"
+    over = f"This text has {api.MAX_CHANGE + 1:,} characters; the limit is {api.MAX_CHANGE:,}."
+    assert over in doc, "docs/edit-requirement.md does not quote the sentence the page says over the limit"
+    assert "This text has" in web and "the limit is" in web, "RequirementCard.tsx no longer says the over-the-limit sentence the doc quotes"
+    assert "lone surrogate" in doc and "Escape" in doc and "whitespace-pre-line" not in doc  # the keyboard and the lone surrogate are in the doc; a CSS class is not a thing a person reads
     for page in ("api.md", "ui.md", "roadmap.md", "build.md"):
         assert "edit-requirement.md" in (ROOT / "docs" / page).read_text(encoding="utf-8"), f"docs/{page} does not link to docs/edit-requirement.md"
     assert "The Builder cannot edit a requirement" not in (ROOT / "docs" / "ui.md").read_text(encoding="utf-8"), "docs/ui.md still says the Builder cannot edit a requirement"

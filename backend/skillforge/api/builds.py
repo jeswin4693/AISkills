@@ -42,6 +42,10 @@ class StartBody(BaseModel):
     def short_nodes(cls, nodes: list[str]) -> list[str]:
         if any(len(n) > 400 for n in nodes):
             raise ValueError("a cited place is longer than 400 characters")
+        try:  # the same check as `AnswersBody.checked`: a lone surrogate (half of an emoji) cannot be written to the database, and a list element has no `max_length` for pydantic to refuse it
+            "".join(nodes).encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("a cited place has a character that cannot be saved (half of an emoji, for example)") from None
         return nodes
 
 

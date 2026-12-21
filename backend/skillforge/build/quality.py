@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 from ..results import FAILED, NOT_RUN, PASSED, WARNING, CheckResult
 from .models import RequirementSpec, SkillDefinition
+from .requirements import is_none_word
 
 MAX_DESCRIPTION = 1024
 MAX_TRIGGERS = 5
@@ -37,7 +38,7 @@ LONG_STEP_WORDS = 60
 HEAVY_DESCRIPTION_TOKENS = 150  # ~600 characters, paid on every task even when the skill is not used
 HEAVY_SKILL_TOKENS = 2000  # ~8,000 characters, paid each time the skill is used
 
-_NONE_LIKE = {"none", "n/a", "na", "nothing", "no", "not applicable", "no constraints", "none stated"}
+_NONE_LIKE_OWN = {"no constraints", "none stated"}  # the two phrases only this test knows; every other none word is `requirements.NONE_WORDS`
 _USE_WHEN = re.compile(r"\buse\b[^.]{0,30}\b(when|whenever|if|after|before)\b|\btriggers?\b[^.]{0,15}\b(when|on)\b", re.I)
 _WHEN = re.compile(r"\bwhen(ever)?\b|\bif (the )?(user|you|someone|a person)\b", re.I)
 _VAGUE = re.compile(
@@ -57,7 +58,8 @@ def norm(text: str) -> str:
 
 
 def is_none_like(text: str) -> bool:
-    return norm(text).strip(" .") in _NONE_LIKE
+    """A plain "none" in any of the checklist's spellings (`requirements.is_none_word`), or one of the two phrases of `_NONE_LIKE_OWN`, with case, spacing and closing marks ignored."""
+    return is_none_word(text) or norm(text).strip(" .,!;:") in _NONE_LIKE_OWN
 
 
 def estimate_tokens(text: str) -> int:

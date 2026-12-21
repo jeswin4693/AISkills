@@ -9,6 +9,7 @@ from ..providers.base import LLMProvider
 from ..providers.retry import generate_with_retry
 from ..ai.tasks import Task
 from .models import RequirementSpec, Script, SkillDraft
+from .requirements import is_none_word
 from .scriptfiles import script_views
 
 _RULES_BEFORE = """You design a reusable AI skill: a folder of instructions that an AI agent (such as Claude Code) follows to do one job. You receive an approved requirement.
@@ -39,7 +40,7 @@ DESIGN_SYSTEM_WITH_SCRIPTS = "\n".join(
 
 
 def criteria_ids(spec: RequirementSpec) -> dict[str, str]:
-    items = [c.strip() for c in spec.acceptance_criteria if c.strip() and c.strip().lower() != "none"]
+    items = [c.strip() for c in spec.acceptance_criteria if c.strip() and not is_none_word(c)]  # the checklist's own test, so what it does not count is not numbered either
     return {f"AC{i}": text for i, text in enumerate(items, start=1)}
 
 

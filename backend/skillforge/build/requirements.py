@@ -23,7 +23,10 @@ QUESTIONS = {
         "What does the skill receive when it is used (for example a repository path, a file, some text)? "
         'Say "none" if it receives nothing.'
     ),
-    "outputs": "What should the skill produce or do (for example a report, a list of changes, a decision)?",
+    "outputs": (
+        "What should the skill produce or do (for example a report, a list of changes, a decision)? "
+        'A skill has to produce something, so "none" is not an answer to this question.'
+    ),
     "constraints": (
         "Are there rules or limits it must respect (languages, things it must never do, size or time limits)? "
         'Say "none" if there are none.'
@@ -84,7 +87,7 @@ def normalise(text: str) -> str:
 # checked against the words without it, and the requirement keeps the words without it), code records a none-answer for the item it answers, and a bare "none" never
 # backs an item by itself.
 
-NONE_WORDS = frozenset({"none", "n/a", "na", "nothing", "no", "nil", "not applicable"})
+NONE_WORDS = frozenset({"none", "n/a", "na", "n.a", "n / a", "nothing", "no", "nil", "not applicable"})  # compared after `normalise` and with the closing marks ` .,!;:` taken off, so "N.A." is `n.a`
 NONE_SLOTS = ("inputs", "constraints")  # the two questions that tell the person to say "none"
 _LABELLED_LINE = re.compile(r"(?m)^\[answer to (" + "|".join(SLOTS) + r")\] (.*)$")  # an ANSWER only: a change is never read as the answer to a question
 _ANY_LABEL = re.compile(r"(?m)^\[(?:answer|change) to (?:" + "|".join(SLOTS) + r")\] ")  # both labels code writes (a change: slice CM, below)
@@ -211,11 +214,19 @@ def _none_only(values: list[str]) -> bool:
     return all(is_none_word(v) for v in values)
 
 
+MIN_LETTERS = 3  # an item made only of punctuation (`..........`, `?????`) is not an answer: it needs this many letters or digits
+
+
+def _has_words(text: str) -> bool:
+    """At least `MIN_LETTERS` letters or digits (`str.isalnum`, so every alphabet counts), whatever else is in the text."""
+    return sum(c.isalnum() for c in text) >= MIN_LETTERS
+
+
 def check_completeness(spec: RequirementSpec, *, skill_only: bool = True) -> Completeness:
     """`skill_only` is the skill builder's refusal of anything that is not a skill. Another kind's builder turns it off:
     the person already chose what to build, so the extraction's guess of the kind must not block it."""
     missing: list[str] = []
-    if len(spec.goal.strip()) < 10:
+    if len(spec.goal.strip()) < 10 or not _has_words(spec.goal):
         missing.append("goal")
     if not spec.inputs:  # "none" is a valid answer, an empty list is not
         missing.append("inputs")
@@ -223,9 +234,9 @@ def check_completeness(spec: RequirementSpec, *, skill_only: bool = True) -> Com
         missing.append("outputs")
     if not spec.constraints:
         missing.append("constraints")
-    if not any(len(c.strip()) >= 10 and not _none_only([c]) for c in spec.acceptance_criteria):
+    if not any(len(c.strip()) >= 10 and not _none_only([c]) and _has_words(c) for c in spec.acceptance_criteria):
         missing.append("acceptance_criteria")
-    if len(spec.failure_behavior.strip()) < 5:
+    if len(spec.failure_behavior.strip()) < 5 or not _has_words(spec.failure_behavior):
         missing.append("failure_behavior")
 
     blockers: list[str] = []
@@ -258,12 +269,12 @@ _LINE_BREAKS = "\t\r\n"  # the only control characters that are ordinary text
 
 # What `check_completeness` asks of each item, in words, for the refusal of a change that would leave it unanswered.
 CHANGE_RULES = {
-    "goal": "it needs at least 10 characters.",
+    "goal": "it needs at least 10 characters, and at least 3 of them must be letters or digits.",
     "inputs": 'it cannot be empty (write "none" if it receives nothing).',
     "outputs": 'it has to produce something, and "none" is not an output.',
     "constraints": 'it cannot be empty (write "none" if there are no rules).',
-    "acceptance_criteria": 'at least one criterion needs 10 characters or more, and "none" does not count.',
-    "failure_behavior": "it needs at least 5 characters.",
+    "acceptance_criteria": 'at least one criterion needs 10 characters or more, at least 3 of them letters or digits, and "none" does not count.',
+    "failure_behavior": "it needs at least 5 characters, and at least 3 of them must be letters or digits.",
 }
 
 

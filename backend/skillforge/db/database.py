@@ -7,6 +7,7 @@ are created by Alembic migrations that run when the app starts, never by `create
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.util import CommandError
 from sqlalchemy import Engine, create_engine, event, select, update
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session, sessionmaker
@@ -22,6 +24,17 @@ from ..graph.store import data_dir
 from .models import BuildSession, EvalRun, Job, ScanRun, SuggestRun, TaskApply, TaskCheck, TaskRun
 
 MIGRATIONS = Path(__file__).parent / "migrations"
+
+# What a person reads when the data folder holds a database version this copy of the code does not know (docs quote these words).
+NEWER_DATABASE = (
+    "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), "
+    "so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder."
+)
+_UNKNOWN_REVISION = re.compile(r"Can't locate revision identified by '(.*)'")  # Alembic's own words for a version it has no migration for
+
+
+class NewerDatabaseError(ValueError):
+    """The database's stored version is one this code has no migration for: a newer copy wrote it. Nothing was changed. A ValueError, so the command line prints it as one line."""
 
 
 def default_url() -> str | URL:
@@ -62,9 +75,15 @@ class Database:
         """Bring the schema to the latest version (or to `revision`). Safe to run on every start."""
         config = Config()
         config.set_main_option("script_location", str(MIGRATIONS))
-        with self.engine.begin() as connection:
-            config.attributes["connection"] = connection
-            command.upgrade(config, revision)
+        try:
+            with self.engine.begin() as connection:  # one transaction: a refusal rolls back, so a database that is not understood is never touched
+                config.attributes["connection"] = connection
+                command.upgrade(config, revision)
+        except CommandError as exc:
+            unknown = _UNKNOWN_REVISION.fullmatch(str(exc))
+            if unknown is None or unknown.group(1) == revision:  # any other trouble, or a TARGET that does not exist (a mistake in the caller, not a newer data folder), keeps its own words
+                raise
+            raise NewerDatabaseError(NEWER_DATABASE) from exc
 
     def recover_interrupted(self) -> int:
         """After a restart nothing is really running: mark the work that was, so the person can retry it."""

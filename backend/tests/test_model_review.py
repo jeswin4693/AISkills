@@ -101,7 +101,7 @@ def run_serve(monkeypatch, tmp_path, **env):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
-    assert cli._run_serve(cli._parser().parse_args(["serve"])) == 0
+    assert cli._run_serve(cli._parser().parse_args(["serve", "--port", "0"])) == 0  # port 0: the system's choice, which `serve` does not try first (a fixed 8000 could be in use)
     return seen["app"]
 
 

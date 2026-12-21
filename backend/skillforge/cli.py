@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import socket
 import sys
 import time
 from dataclasses import asdict
@@ -783,6 +784,48 @@ def _run_plan(args: argparse.Namespace) -> int:
     return 0
 
 
+# The server reads these from the REAL environment, at the moment it needs each one (the data folder, the web addresses that may call the API, how long usage rows are
+# kept, the WSL Linux the sandbox uses). `.env` is read later, at the first model lookup, and only for a name that is not set yet: a line here would apply late or never.
+SERVER_ENV_ONLY = ("SKILLFORGE_DATA_DIR", "SKILLFORGE_UI_ORIGINS", "SKILLFORGE_USAGE_KEEP_DAYS", "SKILLFORGE_WSL_DISTRO")
+
+
+def _refuse_env_only_options() -> None:
+    """Stop `serve` when `.env` holds a value for a name in SERVER_ENV_ONLY and the real environment does not (the real environment wins, as everywhere else).
+
+    Only READS the file, and says the NAME, never the value. Nothing is put into the environment: the hosted version stays real-environment-only. A file that is
+    missing or cannot be read right now is no reason to stop."""
+    from .settings.envfile import read_env_values  # imported here so the other commands do not load the settings code
+    from .settings.store import FOLD_CASE, default_env_file  # from `store`, read when called: a test points `default_env_file` at its own file
+
+    written = read_env_values(default_env_file())
+    if not written:
+        return
+    in_file: dict[str, str] = {}
+    for raw_name, value in written.items():
+        in_file.setdefault(raw_name.upper() if FOLD_CASE else raw_name, value)  # Windows treats a name without regard to case (settings.store.FOLD_CASE)
+    for name in SERVER_ENV_ONLY:
+        if in_file.get(name) and name not in os.environ:  # an empty value is no setting; a name the real environment holds (even empty) is the real one
+            raise ValueError(
+                f"{name} is set in the .env file, but the server reads it only from a real environment variable, so the file's value would be used late or not at all. "
+                f'Set it as an environment variable (PowerShell: $env:{name} = "...") or remove the line from .env.'
+            )
+
+
+def _check_port_free(host: str, port: int) -> None:
+    """Refuse a port somebody else already holds, BEFORE the database is opened (a second `serve` must not mark the first one's running jobs interrupted).
+
+    The socket is the web server's own kind and is closed at once. `create_server` sets SO_REUSEADDR only where that is safe (not on Windows, where it would let a bind
+    succeed on a port in use), so no reuse flag is set here. Port 0 means "any free port": there is nothing to check."""
+    if port == 0:
+        return
+    try:
+        socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET).close()
+    except OSError as exc:
+        raise ValueError(
+            f"Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port."
+        ) from exc
+
+
 def _run_serve(args: argparse.Namespace) -> int:
     import uvicorn  # only needed here, so the other commands never import the web server
 
@@ -800,6 +843,8 @@ def _run_serve(args: argparse.Namespace) -> int:
             f"Listening on {args.host} would let other machines reach an API that has no sign-in. "
             "Set SKILLFORGE_MODE=hosted and SKILLFORGE_ACCESS_TOKEN first (docs/hosting.md), or leave --host out."
         )
+    _refuse_env_only_options()  # before the port is tried and before anything below opens the database
+    _check_port_free(args.host, args.port)  # a busy port is refused here, while the database is still untouched
     library = Library()
     # Opens and migrates the database now, and marks work a crash left half-done. The model options are what a hosted server lets its people do about models
     # (keep a key of their own, share the server's model up to a daily cap): without them Settings -> My model answers "cannot keep personal model keys".

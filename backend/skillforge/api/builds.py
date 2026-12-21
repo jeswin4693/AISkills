@@ -16,6 +16,7 @@ from .views import import_view
 
 MAX_DESCRIPTION = 10_000
 MAX_ANSWER = 5_000
+MAX_CHANGE = 5_000
 HOSTED_SEED_OFF = (
     "Starting from a repository is turned off in the hosted version: the evidence would be read from a folder on the server, "
     "not on your computer. Build without a repository, or use the local app."
@@ -53,6 +54,11 @@ class AnswersBody(BaseModel):
         if any(len(a) > MAX_ANSWER for a in answers.values()):
             raise ValueError(f"an answer is longer than {MAX_ANSWER} characters")
         return answers
+
+
+class ChangeBody(BaseModel):
+    slot: str = Field(max_length=64)  # one of the six items of the requirement; the builder refuses any other
+    text: str = Field(max_length=MAX_CHANGE)
 
 
 class SaveBody(BaseModel):
@@ -157,6 +163,13 @@ def builds_router() -> APIRouter:
     def approve(sid: str, request: Request) -> dict:
         """The person approves the requirement shown in the session. Only then is anything built."""
         return builder(request).approve(sid, user=user_id(request))
+
+    @r.post("/builds/{sid}/requirement")
+    def change_requirement(sid: str, body: ChangeBody, request: Request) -> dict:
+        """The person changes ONE item of the requirement that waits for approval (slice CM, docs/edit-requirement.md). No model is asked: code reads the text into the item, the text is the person's
+        own words and so its own evidence, and the checklist still judges. 404 when the session is not this person's, 409 when it is not waiting for approval (also when an approval got there first),
+        400 for a text the rules refuse (the message says which rule). The session is returned, with `edited` naming the items changed so far."""
+        return builder(request).change_requirement(sid, body.slot, body.text, user=user_id(request))
 
     @r.post("/builds/{sid}/retry")
     def retry(sid: str, request: Request) -> dict:

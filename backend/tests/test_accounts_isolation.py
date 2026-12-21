@@ -122,6 +122,7 @@ def test_a_build_is_visible_only_to_the_person_who_started_it(world):
 @pytest.mark.parametrize("method, path, body", [
     ("POST", "/api/builds/{sid}/answers", {"answers": {}}), ("POST", "/api/builds/{sid}/approve", None), ("POST", "/api/builds/{sid}/retry", None),
     ("POST", "/api/builds/{sid}/save", {"accept_draft": True}), ("GET", "/api/builds/{sid}/files/SKILL.md", None), ("DELETE", "/api/builds/{sid}", None),
+    ("POST", "/api/builds/{sid}/requirement", {"slot": "constraints", "text": "never touch the network"}),
 ])
 def test_nobody_else_can_act_on_a_build_and_the_answer_says_nothing_about_it(world, method, path, body):
     w = world([round_two(), draft()])
@@ -133,6 +134,18 @@ def test_nobody_else_can_act_on_a_build_and_the_answer_says_nothing_about_it(wor
     never = bob.request(method, path.format(sid=MISSING), **kw)
     assert seen.status_code == never.status_code == 404 and seen.json() == never.json()
     assert ada.get(f"/api/builds/{sid}").json() == before  # and nothing changed
+
+
+def test_a_person_changes_only_their_own_requirement(world):
+    w = world([round_two(), draft()])
+    ada, bob = w.person(1), w.person(2)
+    sid = start(ada)
+    body = {"slot": "constraints", "text": "never touch the network"}
+    assert bob.post(f"/api/builds/{sid}/requirement", json=body).status_code == 404
+    assert ada.get(f"/api/builds/{sid}").json()["edited"] == []  # bob's try changed nothing
+    changed = ada.post(f"/api/builds/{sid}/requirement", json=body)
+    assert changed.status_code == 200 and changed.json()["edited"] == ["constraints"]
+    assert bob.get(f"/api/builds/{sid}").status_code == 404  # and what ada changed is still ada's alone
 
 
 def test_the_owner_and_each_person_have_separate_builds(world):

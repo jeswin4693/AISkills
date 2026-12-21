@@ -304,6 +304,21 @@ def read_change(slot: str, text: str) -> list[str] | str:
     return entries
 
 
+_CHANGE_LABEL = re.compile(r"(?m)^\[change to (" + "|".join(SLOTS) + r")\] ")
+
+
+def changes_made(words: str) -> list[str]:
+    """The item each change label in the person's words names, in the order the changes were made (an item changed twice is named twice). Only a real label at the start of a
+    line counts; the session reads "which items did the person change" from this, so nothing new is stored for it."""
+    return _CHANGE_LABEL.findall(words)
+
+
+def edited_items(words: str) -> list[str]:
+    """The items the person has changed, each once, in the checklist's order (what the page labels "Changed by you")."""
+    made = set(changes_made(words))
+    return [slot for slot in SLOTS if slot in made]
+
+
 def _no_none() -> str:
     return 'This item needs a real answer: "none" is not one for it (only the inputs and the constraints can be "none").'
 

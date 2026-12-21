@@ -301,6 +301,19 @@ def test_a_refusal_from_the_reading_is_a_refusal_here_too():
         req.apply_change(make_spec(), WORDS, "constraints", "\n".join(f"rule {i}" for i in range(21)))
 
 
+def test_the_changes_made_are_read_from_the_labels_in_the_words_in_order_and_only_real_labels_count():
+    words = "\n".join([WORDS, req.label_change("goal", "first"), req.label_change("constraints", "never"), req.label_change("goal", "second"),
+                       "a [change to inputs] b", "[change to colour] red", req.label_answer("inputs", "none")])
+    assert req.changes_made(words) == ["goal", "constraints", "goal"]  # a change is named each time it was made
+    assert req.changes_made(WORDS) == []
+
+
+def test_the_items_changed_are_each_named_once_in_the_checklists_order():
+    words = "\n".join([WORDS, req.label_change("failure_behavior", "stop at once"), req.label_change("goal", "first"), req.label_change("failure_behavior", "again")])
+    assert req.edited_items(words) == ["goal", "failure_behavior"]
+    assert req.edited_items(WORDS) == []
+
+
 def test_every_item_of_the_checklist_can_be_changed():
     assert set(SLOTS) == {"goal", "inputs", "outputs", "constraints", "acceptance_criteria", "failure_behavior"}
     texts = {"goal": "finds the same function written twice", "inputs": "a folder", "outputs": "a table of pairs", "constraints": "never touch the network",

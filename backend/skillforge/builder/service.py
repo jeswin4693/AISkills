@@ -28,7 +28,7 @@ from sqlalchemy import delete, func, or_, select, update
 from ..ai.service import stoppable
 from ..build.models import RequirementSpec
 from ..build.pipeline import BuildError, apply_answers, check_description, sandbox_note as default_sandbox_note
-from ..build.requirements import Question
+from ..build.requirements import Question, apply_change, changes_made, edited_items
 from ..build.scripts import ScriptRunner
 from ..cancelled import Cancelled
 from ..conductor.checks import CheckRunner, SandboxCheckRunner
@@ -60,6 +60,7 @@ from .usage import usage_summary
 
 MAX_ROUNDS = 3
 MAX_EVENTS = 50
+MAX_CHANGES = 20  # changes to one requirement (slice CM): enough to fix every item more than once, and a bound on what one session's words and notes can grow to
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
 log = logging.getLogger(__name__)
 
@@ -246,7 +247,7 @@ class Builder:
             return {
                 "id": row.id, "kind": row.kind, "status": row.status, "description": row.description, "round": row.round,
                 "max_rounds": MAX_ROUNDS, "with_scripts": row.with_scripts, "questions": row.questions,
-                "spec": row.spec, "result": row.result, "error": row.error, "retryable": row.retryable,
+                "spec": row.spec, "edited": edited_items(row.words), "result": row.result, "error": row.error, "retryable": row.retryable,
                 "model_calls": row.model_calls, "notes": row.notes, "usage": usage_summary(self.db, sid),
                 "saved": {"name": row.saved_name, "version": row.saved_version} if row.saved_version else None,
                 "seed": seed_view(row.seed), "created_at": row.created_at, "updated_at": row.updated_at,
@@ -360,6 +361,27 @@ class Builder:
             job_id = self._new_job(s, sid, "build")
             stop = self.stops.begin(sid)
         self._submit(job_id, sid, stop)
+        return self.get(sid, user)
+
+    def change_requirement(self, sid: str, slot: str, text: str, user: str = LOCAL_USER_ID) -> dict:
+        """The person changes one item of the requirement that waits for approval (slice CM, docs/edit-requirement.md). No model is asked, no job is made, nothing is written on the disk and no
+        allowance is used: code reads the text into the item, the text is the person's own words and so its own evidence, and the checklist still judges (`apply_change`). It is ONE conditional write
+        under the same lock as an answer and an approval (`awaiting_approval` only), so a change and an approval cannot both win and a change can never reach a build that has started."""
+        with self.space.lock, self.db.session() as s:
+            row = self._row(s, sid, user)
+            if row.status != "awaiting_approval":
+                raise WrongState("There is no requirement waiting for approval in this session, so there is nothing to change.")
+            spec = partial_of(row.spec)
+            if spec is None:
+                raise WrongState("The saved requirement cannot be read, so it cannot be changed. Start over.")
+            if len(changes_made(row.words)) >= MAX_CHANGES:
+                raise BadRequest(f"You have changed this requirement {MAX_CHANGES} times already. Approve it, or start over.")
+            try:
+                new_spec, words, note = apply_change(spec, row.words, slot, text)
+            except BuildError as exc:
+                raise BadRequest(str(exc)) from exc
+            if not self._claim(s, sid, ("awaiting_approval",), spec=new_spec.model_dump(), words=words, notes=[*row.notes, note]):
+                raise WrongState("This session just moved on. Reload it.")
         return self.get(sid, user)
 
     def retry(self, sid: str, user: str = LOCAL_USER_ID) -> dict:

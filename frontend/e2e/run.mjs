@@ -522,7 +522,7 @@ try {
     const goal = page.getByRole("textbox", { name: /Goal/ });
     await goal.fill("too short");
     await page.getByRole("button", { name: "Save change" }).click();
-    await page.getByText("That change would leave the goal unanswered: it needs at least 10 characters.").waitFor();
+    await page.getByText("That change would leave the goal unanswered: it needs at least 10 characters, and at least 3 of them must be letters or digits.").waitFor(); // the sentence is CHANGE_RULES's, which slice CO made longer
     assert.equal(await goal.inputValue(), "too short", "the box stays open with what was typed");
     assert.ok(await page.getByRole("button", { name: "Approve and build" }).isDisabled());
     await shot(page, "20c-change-refused");

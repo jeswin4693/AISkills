@@ -186,3 +186,60 @@ def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_t
     for page in ("api.md", "ui.md", "roadmap.md", "build.md"):
         assert "edit-requirement.md" in (ROOT / "docs" / page).read_text(encoding="utf-8"), f"docs/{page} does not link to docs/edit-requirement.md"
     assert "The Builder cannot edit a requirement" not in (ROOT / "docs" / "ui.md").read_text(encoding="utf-8"), "docs/ui.md still says the Builder cannot edit a requirement"
+
+
+def test_slice_co_claims_about_none_words_the_notice_the_keys_and_the_numbering_are_true_of_the_code():
+    """Review of slice CO: the guards above only proved that words EXIST in the docs. These read the code for the claims that could go false without a word changing:
+    the web's list of none words is the server's (the result page numbers criteria by it), the closing marks the doc names are the ones `is_none_word` strips, the two older lists really use
+    `is_none_word`, the 409 notice is handed over only AFTER the 'still waiting for approval' exit, the keys and the focus rule are the ones the doc describes, and the notice's lifetime
+    is the one the page and the docs both say (it is page state: a reload removes it)."""
+    from skillforge.build import requirements as req
+
+    src = lambda *parts: (ROOT.joinpath(*parts)).read_text(encoding="utf-8")  # noqa: E731
+    doc = src("docs", "edit-requirement.md")
+    build_doc = src("docs", "build.md")
+    ui_doc = src("docs", "ui.md")
+    api_doc = src("docs", "api.md")
+    requirements_source = src("backend", "skillforge", "build", "requirements.py")
+    api_source = src("backend", "skillforge", "api", "builds.py")
+    card = src("frontend", "src", "components", "builder", "RequirementCard.tsx")
+    notice = src("frontend", "src", "components", "builder", "LostChangeNotice.tsx")
+    page = src("frontend", "src", "app", "builder", "[id]", "page.tsx")
+    builder_ts = src("frontend", "src", "lib", "builder.ts")
+
+    # 1. the page's none words are the server's (the page numbers the acceptance criteria the way the builder does: a drift shows the tests under the wrong criterion)
+    found = re.search(r"export const NONE_WORDS[^=]*=\s*\[(.*?)\]", builder_ts, re.DOTALL)
+    assert found, "frontend/src/lib/builder.ts has no `export const NONE_WORDS = [...]`"
+    assert set(re.findall(r'"([^"]*)"', found.group(1))) == set(req.NONE_WORDS), "the web's NONE_WORDS is not the server's NONE_WORDS"
+    assert "isNoneWord" in builder_ts and "isNoneWord(" in builder_ts.split("export function traceability")[1].split("export function parseTests")[0], "traceability does not use isNoneWord"
+
+    # 2. the closing marks: the code strips exactly ` .,!;:` and the pages name each of those marks
+    assert 'strip(" .,!;:")' in requirements_source, "is_none_word no longer strips ` .,!;:`: the docs name those marks"
+    for page_name, text in (("docs/edit-requirement.md", doc), ("docs/build.md", build_doc)):
+        for mark in ("full stop", "comma", "exclamation mark", "semicolon", "colon"):
+            assert mark in text, f"{page_name} does not name the closing mark: {mark}"
+
+    # 3. "the two older lists use it as well" (build.md): the architect's criteria and the quality checks
+    for name in ("architect.py", "quality.py"):
+        assert "is_none_word" in src("backend", "skillforge", "build", name), f"build/{name} no longer uses is_none_word, and docs/build.md says it does"
+
+    # 4. the lone-surrogate 422s of docs/api.md: the three rows, and the three sentences the code has
+    assert api_doc.count("a character that cannot be saved (half of an emoji)") >= 3, "docs/api.md names the lone surrogate in fewer than the three routes"
+    assert "a cited place has a character that cannot be saved" in api_source and "an answer has a character that cannot be saved" in api_source
+
+    # 5. the 409: the notice is handed over only when the reloaded session is no longer waiting for approval (so: no notice and the box stays otherwise), and it is page state
+    exit_still_waiting = card.index('if (next.status === "awaiting_approval") throw e')
+    assert exit_still_waiting < card.index("onLost?.("), "onLost is called before the 'still waiting for approval' exit: the doc says there is no notice then"
+    assert "useState" in page and "setLostChange" in page, "the notice is no longer the page's own state"
+    for text in (doc, ui_doc):
+        assert "leave the page or reload it" in text, "a doc no longer says the notice goes when you leave or reload the page"
+    assert "leave or reload this page" in notice, "the notice does not tell the person it goes when they leave or reload the page"
+    assert "stays, also when the build finishes" in doc
+
+    # 6. the keys and the focus rule of the Keyboard paragraph
+    assert "onKeyDown={onEscape}" in card and "isComposing" in card and "229" in card, "the Escape handler is not on the open item's block, or it no longer leaves an IME composition alone"
+    assert "input method (IME)" in doc and "from **Save change** and from **Cancel**" in doc
+    assert "cardRoot" in card and "outside the requirement card" in doc, "the focus-return rule and the doc's sentence about it differ"
+    # 7. the notice for a keyboard and a screen-reader user (review of slice CO): it takes the focus, and only its short explanation is in the live region
+    assert "The keyboard focus moves to the notice when it appears" in doc and "is still numbered" in doc
+    assert "tabIndex={-1}" in notice and 'role="status"' in notice and "aria-labelledby" in notice, "the notice no longer takes the focus or has its live region and name"

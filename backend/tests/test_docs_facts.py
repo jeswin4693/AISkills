@@ -161,6 +161,11 @@ def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_t
     assert "The saved requirement cannot be read, so it cannot be changed." in service_source and "The saved requirement cannot be read, so it cannot be changed." in doc
     assert "if the server says *This session just moved on. Reload it.*" not in doc, "the page reloads on any 409, not only on one sentence"
     assert "keeps the box open" in doc and "still waiting for approval" in doc, "the doc does not say the box stays when the reloaded session is still awaiting approval"
+    # the roadmap and README say "the list of what is left is in edit-requirement.md": it must hold each item, and the page must name the two test files of slice CN (that exist)
+    for left in ("only of punctuation", "evidence_nodes", "build/architect.py", "build/quality.py", "does not say that none is not an answer", "does not say that the text you typed was dropped"):
+        assert left in doc, f"docs/edit-requirement.md does not list a thing the roadmap says is listed there: {left}"
+    for test_file in ("test_requirement_none.py", "test_surrogate_bodies.py"):
+        assert (ROOT / "backend" / "tests" / test_file).is_file() and f"tests/{test_file}" in doc, f"docs/edit-requirement.md does not name tests/{test_file}"
     # 3. for the outputs and the acceptance criteria the checklist's none test IS the one the change uses now (slice CN), so the doc may not call it narrower
     assert "is narrower" not in doc, "docs/edit-requirement.md still says the checklist's none test is narrower"
     assert "the goal and the failure behavior" in doc.split("A plain \"none\"")[1].split("3. **The text is its own evidence.**")[0], "docs/edit-requirement.md does not say which two items the checklist leaves to this check"

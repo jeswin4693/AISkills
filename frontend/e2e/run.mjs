@@ -465,6 +465,7 @@ try {
   });
   // Slice CM (docs/edit-requirement.md): one item of the requirement can be changed without starting over. The server judges the change (no model is asked), so the fake model is not involved after the first reading.
   let changedPath = "";
+  const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? ""); // what has the keyboard focus (the Change buttons are named by aria-label)
   await step("one item of the requirement can be changed: the box holds its present text, one box at a time, Approve waits, and the saved change says 'Changed by you'", async () => {
     await page.goto(UI + "/builder");
     await describe(
@@ -487,6 +488,7 @@ try {
     await page.getByRole("button", { name: "Save change" }).click();
     await page.getByText("Changed by you").waitFor();
     assert.equal(await page.getByRole("textbox").count(), 0, "the box closes when the change is saved");
+    assert.equal(await focusedLabel(), "Change Rules it must respect", "after a save the keyboard focus is back on that item's Change button, not lost to the page"); // slice CN
     assert.equal(await page.getByText("Changed by you").count(), 1, "only the item that was changed says so");
     const row = page.locator("dl > div").filter({ hasText: "Rules it must respect" }); // the item's own row of the requirement
     await row.getByText("Changed by you").waitFor();
@@ -494,6 +496,21 @@ try {
     await row.getByText(/never edit any file\s+never open a network connection/).waitFor(); // ...and the words behind it are the ones the person typed
     assert.ok(await page.getByRole("button", { name: "Approve and build" }).isEnabled());
     await shot(page, "20b-changed");
+  });
+  await step("Escape and Cancel put the keyboard focus back on the item's Change button, and the words behind a change keep their line breaks", async () => { // slice CN (docs/edit-requirement.md)
+    const row = page.locator("dl > div").filter({ hasText: "Rules it must respect" });
+    const words = await row.locator("blockquote").innerText(); // innerText follows the CSS: a line break shows only when the page keeps it (white-space: pre-line)
+    assert.match(words, /never edit any file\s*\n\s*never open a network connection/, "a multi-line change keeps its line break in 'Your words'");
+    for (const how of ["Escape", "Cancel"]) {
+      await page.getByRole("button", { name: "Change Goal" }).click();
+      const box = page.getByRole("textbox", { name: /Goal/ });
+      await box.waitFor();
+      if (how === "Escape") await box.press("Escape");
+      else await page.getByRole("button", { name: "Cancel" }).click();
+      assert.equal(await page.getByRole("textbox").count(), 0, `${how} closes the box`);
+      assert.equal(await focusedLabel(), "Change Goal", `after ${how} the keyboard focus is on that item's Change button`);
+    }
+    assert.equal(await page.getByText("Changed by you").count(), 1, "closing a box without saving changed nothing");
   });
   await step("a change the checklist refuses shows the sentence, keeps what was typed and changes nothing", async () => {
     await page.getByRole("button", { name: "Change Goal" }).click();

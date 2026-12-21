@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 
 import yaml
 
+from ..build.architect import criteria_ids
 from ..build.checks import check_rendered, run_checks
 from ..build.models import RequirementSpec, SkillDefinition
 from ..build.quality import HEAVY_DESCRIPTION_TOKENS, HEAVY_SKILL_TOKENS, estimate_tokens, quality_checks, rendered_quality
@@ -139,7 +140,7 @@ def requirement_coverage(files: Mapping[str, bytes], sdm: SkillDefinition | None
     if sdm is not None:
         source, criteria = "definition", list(sdm.acceptance_criteria.items())
     elif spec is not None:
-        source, criteria = "spec", [(f"AC{i}", text) for i, text in enumerate(spec.acceptance_criteria, start=1)]
+        source, criteria = "spec", list(criteria_ids(spec).items())  # numbered as the builder numbers them (blanks and none words left out), so an id means the same criterion here
     else:
         source, criteria = "none", []
     tests, _ = tests_of(files)

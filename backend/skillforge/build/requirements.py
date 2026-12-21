@@ -108,7 +108,7 @@ def person_words(words: str) -> str:
 
 
 def is_none_word(text: str) -> bool:
-    """Is this, with capitals, spacing and a closing full stop ignored, only a plain 'none' (or n/a, nothing, no)?"""
+    """Is this, with capitals, spacing and any closing full stop, comma, exclamation mark, semicolon or colon ignored, only one of NONE_WORDS (none, n/a, nothing, no, nil, not applicable, n.a, n / a)?"""
     return normalise(text).strip(" .,!;:") in NONE_WORDS
 
 

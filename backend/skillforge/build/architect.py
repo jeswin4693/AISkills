@@ -40,7 +40,7 @@ DESIGN_SYSTEM_WITH_SCRIPTS = "\n".join(
 
 
 def criteria_ids(spec: RequirementSpec) -> dict[str, str]:
-    items = [c.strip() for c in spec.acceptance_criteria if c.strip() and not is_none_word(c)]  # the checklist's own test, so what it does not count is not numbered either
+    items = [c.strip() for c in spec.acceptance_criteria if c.strip() and not is_none_word(c)]  # blanks and every none word are left out (the checklist's own none test); a criterion that is too short or only punctuation is still numbered here, because the checklist needs only ONE good criterion
     return {f"AC{i}": text for i, text in enumerate(items, start=1)}
 
 

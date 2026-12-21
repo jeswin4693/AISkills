@@ -31,7 +31,10 @@ AGENT_QUESTIONS = {
         "What will it be given when it is called (for example a task description, file paths, a diff)? "
         'Say "none" if it is given nothing.'
     ),
-    "outputs": "What should it report back to the conversation (for example a summary, a list of findings, a proposed change)?",
+    "outputs": (
+        "What should it report back to the conversation (for example a summary, a list of findings, a proposed change)? "
+        'An agent has to report something back, so "none" is not an answer to this question.'
+    ),
     "constraints": (
         "What rules must it follow, including what it may touch: only read files, edit files, run commands, use the network? "
         'Say "none" if there are none.'

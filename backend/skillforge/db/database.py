@@ -28,13 +28,13 @@ MIGRATIONS = Path(__file__).parent / "migrations"
 # What a person reads when the data folder holds a database version this copy of the code does not know (docs quote these words).
 NEWER_DATABASE = (
     "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), "
-    "so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder."
+    "so your data was not changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder."
 )
 _UNKNOWN_REVISION = re.compile(r"Can't locate revision identified by '(.*)'")  # Alembic's own words for a version it has no migration for
 
 
 class NewerDatabaseError(ValueError):
-    """The database's stored version is one this code has no migration for: a newer copy wrote it. Nothing was changed. A ValueError, so the command line prints it as one line."""
+    """The database's stored version is one this code has no migration for: a newer copy wrote it. No table or row was changed. A ValueError, so the command line prints it as one line."""
 
 
 def default_url() -> str | URL:
@@ -76,7 +76,7 @@ class Database:
         config = Config()
         config.set_main_option("script_location", str(MIGRATIONS))
         try:
-            with self.engine.begin() as connection:  # one transaction: a refusal rolls back, so a database that is not understood is never touched
+            with self.engine.begin() as connection:  # Alembic fails at the lookup of the stored version, before it writes anything (a test compares every table and row); the transaction is only a safety net
                 config.attributes["connection"] = connection
                 command.upgrade(config, revision)
         except CommandError as exc:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import re
@@ -804,7 +805,7 @@ def _refuse_env_only_options() -> None:
     for raw_name, value in written.items():
         in_file.setdefault(raw_name.upper() if FOLD_CASE else raw_name, value)  # Windows treats a name without regard to case (settings.store.FOLD_CASE)
     for name in SERVER_ENV_ONLY:
-        if in_file.get(name) and name not in os.environ:  # an empty value is no setting; a name the real environment holds (even empty) is the real one
+        if in_file.get(name, "").strip() and name not in os.environ:  # an empty or blank value is no setting (the readers treat it so); a name the real environment holds (even empty) is the real one
             raise ValueError(
                 f"{name} is set in the .env file, but the server reads it only from a real environment variable, so the file's value would be used late or not at all. "
                 f'Set it as an environment variable (PowerShell: $env:{name} = "...") or remove the line from .env.'
@@ -815,14 +816,22 @@ def _check_port_free(host: str, port: int) -> None:
     """Refuse a port somebody else already holds, BEFORE the database is opened (a second `serve` must not mark the first one's running jobs interrupted).
 
     The socket is the web server's own kind and is closed at once. `create_server` sets SO_REUSEADDR only where that is safe (not on Windows, where it would let a bind
-    succeed on a port in use), so no reuse flag is set here. Port 0 means "any free port": there is nothing to check."""
+    succeed on a port in use), so no reuse flag is set here. Port 0 means "any free port": there is nothing to check. Only EADDRINUSE says another server may be running:
+    any other refusal (a port the system keeps back, an address this machine does not have, a host that cannot be found) is said as what it is."""
+    if not 0 <= port <= 65535:  # before the bind: it would raise a raw OverflowError
+        raise ValueError(f"Port {port} is not a port number: use a whole number from 0 to 65535.")
     if port == 0:
         return
     try:
         socket.create_server((host, port), family=socket.AF_INET6 if ":" in host else socket.AF_INET).close()
     except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise ValueError(
+                f"Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port."
+            ) from exc
+        reason = re.sub(r" \(while attempting to bind on address .*\)$", "", exc.strerror or "") or type(exc).__name__  # Python adds the address to the text: the sentence has it already
         raise ValueError(
-            f"Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port."
+            f"Port {port} on {host} cannot be opened ({reason}). Another program may be using it, or the system may keep that port for itself: choose another port with --port."
         ) from exc
 
 

@@ -21,10 +21,10 @@ from skillforge import cli
 from skillforge.db import Database
 from skillforge.db.users import UserStore
 
-# The exact words (the docs quote them): what happened, that nothing was changed, and the two ways out.
+# The exact words (the docs quote them): what happened, that the person's data was not changed (the file IS opened: SQLite's own journal setting runs on connect), and the two ways out.
 NEWER_SENTENCE = (
     "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), "
-    "so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder."
+    "so your data was not changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder."
 )
 FUTURE = "0000_from_the_future"
 

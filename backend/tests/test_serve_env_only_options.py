@@ -95,6 +95,26 @@ def test_an_empty_value_is_not_a_setting(env_file, started):
 
 
 @pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("quoted", ['"  "', "'  '", '"\t"'])
+def test_a_value_of_only_spaces_is_no_setting_either(name, quoted, env_file, started):
+    # The readers (graph/store.py, api/security.py, builder/retention.py, sandbox/docker.py) treat blank text as "not set", so refusing it would be a false alarm.
+    # Fails if: the value is no longer stripped before the "is there anything" test.
+    write_env(env_file, f"{name}={quoted}\n")
+    assert cli._run_serve(serve_args("--port", "0")) == 0
+    assert started.order == ["library", "builder", "app", "uvicorn"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("quoted", ['"  text  "', '" x"', "'x '"])
+def test_a_value_with_text_around_spaces_is_still_refused(name, quoted, env_file, started):
+    write_env(env_file, f"{name}={quoted}\n")
+    with pytest.raises(ValueError) as caught:
+        cli._run_serve(serve_args("--port", "0"))
+    assert str(caught.value) == refusal(name)
+    assert started.nothing
+
+
+@pytest.mark.parametrize("name", NAMES)
 def test_a_name_in_the_real_environment_wins_and_is_not_refused(name, env_file, started, monkeypatch):
     write_env(env_file, f"{name}={FILE_VALUE}\n")
     monkeypatch.setenv(name, "the-real-environment-value")

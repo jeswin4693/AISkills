@@ -133,6 +133,19 @@ export function elapsedSeconds(startIso: string | null | undefined, now: number)
   return Number.isNaN(start) ? 0 : Math.max(0, Math.round((now - start) / 1000));
 }
 
+// Mirrors backend `NONE_WORDS` (backend/skillforge/build/requirements.py): a guard test compares the two, so change both together.
+export const NONE_WORDS: readonly string[] = ["none", "n/a", "na", "nothing", "no", "nil", "not applicable", "n.a", "n / a"];
+
+/**
+ * Is this only a "none" word, the way the server judges it (`is_none_word`)? Curly quotes are made straight, capitals and spacing are ignored, and a closing
+ * space, full stop, comma, exclamation mark, semicolon or colon is taken off, so "None.", "N/A" and "  not   applicable! " are, while "none of the files" is not.
+ * An empty text is not a none word (traceability skips an empty item as its own rule).
+ */
+export function isNoneWord(text: string): boolean {
+  const normal = text.replace(/[\u2019\u2018]/g, "'").replace(/[\u201c\u201d]/g, '"').toLowerCase().split(/\s+/).filter(Boolean).join(" ");
+  return NONE_WORDS.includes(normal.replace(/^[ .,!;:]+|[ .,!;:]+$/g, ""));
+}
+
 export interface Trace {
   id: string;
   text: string;
@@ -141,10 +154,10 @@ export interface Trace {
 
 /**
  * Each acceptance criterion next to the tests that cover it. Ids are numbered the way the builder numbers them: from AC1,
- * skipping empty items and "none".
+ * skipping empty items and every "none" word (the server's `is_none_word`, see `isNoneWord`).
  */
 export function traceability(criteria: string[], tests: TestCase[]): Trace[] {
-  const items = criteria.map((c) => c.trim()).filter((c) => c && c.toLowerCase() !== "none");
+  const items = criteria.map((c) => c.trim()).filter((c) => c && !isNoneWord(c));
   return items.map((text, i) => {
     const id = `AC${i + 1}`;
     return { id, text, tests: tests.filter((t) => t.covers.includes(id)).map(({ name, kind }) => ({ name, kind })) };

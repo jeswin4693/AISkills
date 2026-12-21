@@ -26,7 +26,7 @@ export default function SessionPage() {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [discardError, setDiscardError] = useState<string | null>(null);
-  // A change the requirement card could not save because the build had already started: kept here, not in the card, because the card is gone once the session leaves "awaiting_approval". Only Dismiss clears it.
+  // A change the requirement card could not save because the build had already started: kept here, not in the card, because the card is gone once the session leaves "awaiting_approval". Dismiss clears it, and so does leaving or reloading the page: it is not stored anywhere.
   const [lostChange, setLostChange] = useState<{ label: string; text: string } | null>(null);
 
   if (error && !session) {

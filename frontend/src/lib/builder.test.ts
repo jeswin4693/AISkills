@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import {
-  CHANGE_HINT, CHANGE_MAX, DEFAULT_SLOTS, SLOT_ORDER, canSaveChange, changeText, isChanged,
+  CHANGE_HINT, CHANGE_MAX, DEFAULT_SLOTS, NONE_WORDS, SLOT_ORDER, canSaveChange, isNoneWord, changeText, isChanged,
   conversationalKinds, withArticle, activityText, answersToSend, canSendAnswers, elapsedSeconds, kindLabel, kindNoun, parseTests, progressSteps, showKindPicker, slotsOf,
   specRows, statusInfo, tokenLine, traceability, usageText,
 } from "./builder";
@@ -365,5 +365,46 @@ describe("changing one item of the requirement", () => {
     expect(String(f.mock.calls[0][0])).toMatch(/\/api\/builds\/s1\/requirement$/);
     expect(f.mock.calls[0][1].method).toBe("POST");
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ slot: "constraints", text: "never edit files\nalways ask first" });
+  });
+});
+
+describe("isNoneWord: the same 'none' test as the server (build/requirements.py is_none_word)", () => {
+  it("is true for every spelling of none, ignoring capitals, spacing and closing marks", () => {
+    for (const t of ["None.", "none", "N/A", "n/a", "  not   applicable! ", "n.a", "n.a.", "n / a", "NIL", "Nothing;", "no", "No!", "na"]) {
+      expect(isNoneWord(t), JSON.stringify(t)).toBe(true);
+    }
+  });
+  it("is false when the words only start with a none word, or hold more than one", () => {
+    for (const t of ["none of the files", "no connection", "nothing else", "n/a at all", "not applicable here", "lists every file"]) {
+      expect(isNoneWord(t), JSON.stringify(t)).toBe(false);
+    }
+  });
+  it("is false for an empty text (traceability skips an empty item as its own rule)", () => {
+    expect(isNoneWord("")).toBe(false);
+    expect(isNoneWord("   ")).toBe(false);
+  });
+  it("lists the same words as the server's NONE_WORDS", () => {
+    expect([...NONE_WORDS].sort()).toEqual(["n / a", "n.a", "n/a", "na", "nil", "no", "none", "not applicable", "nothing"]);
+  });
+});
+
+describe("traceability: every 'none' word is skipped, as the server's criteria_ids skips it", () => {
+  const tests: TestCase[] = [
+    { name: "lists them", kind: "positive", input_description: "", expected_result: "", covers: ["AC1"] },
+    { name: "bad path", kind: "negative", input_description: "", expected_result: "", covers: ["AC2"] },
+    { name: "too far", kind: "negative", input_description: "", expected_result: "", covers: ["AC3"] },
+  ];
+  it("numbers 'lists every file' AC1 and 'stops on a bad path' AC2 when N/A, an empty item and 'None.' are in the list", () => {
+    const t = traceability(["N/A", "lists every file", "", "None.", "stops on a bad path"], tests);
+    expect(t.map((x) => ({ id: x.id, text: x.text }))).toEqual([
+      { id: "AC1", text: "lists every file" },
+      { id: "AC2", text: "stops on a bad path" },
+    ]);
+    expect(t[0].tests.map((x) => x.name)).toEqual(["lists them"]); // the tests are matched by those ids
+    expect(t[1].tests.map((x) => x.name)).toEqual(["bad path"]);
+  });
+  it("skips each of the other spellings too, and keeps a criterion that only starts with one", () => {
+    const t = traceability(["not applicable", "nil", "n / a", "no connection", "  nothing. "], tests);
+    expect(t.map((x) => ({ id: x.id, text: x.text }))).toEqual([{ id: "AC1", text: "no connection" }]);
   });
 });

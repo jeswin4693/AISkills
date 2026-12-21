@@ -92,3 +92,92 @@ describe("LostChangeNotice", () => {
     expect(screen.queryByRole("alert") ?? screen.queryByRole("status")).not.toBeNull();
   });
 });
+
+// Slice CO, review fixes: the notice is mounted just after the box that had the keyboard focus was removed, so the focus is on the page body. It takes the focus itself
+// (an outer wrapper that is a named group, tabIndex -1), its live region speaks only the title and the short sentence (never the typed text, up to 5,000 characters),
+// and it says that the text is gone when the person leaves or reloads the page (the notice is page state, it is not stored).
+describe("LostChangeNotice: the keyboard focus", () => {
+  const group = () => screen.getByRole("group", { name: "Your change was not saved" }); // the accessible name of the wrapper is the title
+
+  it("takes the keyboard focus when it appears: the wrapper (a group named by the title) is the active element", () => {
+    render(<LostChangeNotice lost={lost()} onDismiss={vi.fn()} />);
+    expect(document.activeElement).toBe(group());
+  });
+
+  it("moves the focus again when a NEW lost change replaces the first one, even if the person moved the focus elsewhere", () => {
+    const { rerender } = render(
+      <>
+        <button type="button">Elsewhere</button>
+        <LostChangeNotice lost={lost({ text: "first change" })} onDismiss={vi.fn()} />
+      </>,
+    );
+    expect(document.activeElement).toBe(group());
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Elsewhere" }));
+    rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <LostChangeNotice lost={lost({ text: "second change" })} onDismiss={vi.fn()} />
+      </>,
+    );
+    expect(screen.getByText("second change")).toBeTruthy(); // the second one replaced the first without unmounting
+    expect(document.activeElement).toBe(group());
+  });
+
+  it("does not take the focus back on a re-render that gives the same lost change (the person moved it on purpose)", () => {
+    const same = lost();
+    const { rerender } = render(
+      <>
+        <button type="button">Elsewhere</button>
+        <LostChangeNotice lost={same} onDismiss={vi.fn()} />
+      </>,
+    );
+    screen.getByRole("button", { name: "Elsewhere" }).focus();
+    rerender(
+      <>
+        <button type="button">Elsewhere</button>
+        <LostChangeNotice lost={same} onDismiss={vi.fn()} />
+      </>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Elsewhere" }));
+  });
+});
+
+describe("LostChangeNotice: what the live region says", () => {
+  it("holds the title and the short explanation only: the typed text is in the document but not in the live region", () => {
+    const text = "a long thing I typed, line one\nline two of what I typed";
+    render(<LostChangeNotice lost={lost({ label: "What it produces", text })} onDismiss={vi.fn()} />);
+    const live = screen.getByRole("status");
+    expect(live.textContent).toContain("Your change was not saved");
+    expect(live.textContent).toContain("What it produces"); // the sentence names the item
+    expect(live.textContent).not.toContain("a long thing I typed"); // the typed text is not read out by the live region
+    expect(live.textContent).not.toContain("line two of what I typed");
+    expect(live.contains(screen.getByRole("button", { name: "Dismiss" }))).toBe(false); // nor is the button
+    expect(document.body.textContent ?? "").toContain("a long thing I typed"); // but it is in the document
+    expect(screen.getByText(/a long thing I typed/).className).toContain("whitespace-pre-line");
+  });
+
+  it("keeps the order in the box: the title, the sentence, the typed text, then Dismiss", () => {
+    render(<LostChangeNotice lost={lost({ text: "my typed words" })} onDismiss={vi.fn()} />);
+    const before = (a: Node, b: Node) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const title = screen.getByText("Your change was not saved");
+    const sentence = screen.getByText(/is kept here so you can copy it/);
+    const typed = screen.getByText("my typed words");
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    expect(before(title, sentence)).toBe(true);
+    expect(before(sentence, typed)).toBe(true);
+    expect(before(typed, dismiss)).toBe(true);
+    // all four are in the one box: the group
+    const box = screen.getByRole("group", { name: "Your change was not saved" });
+    for (const el of [title, sentence, typed, dismiss]) expect(box.contains(el)).toBe(true);
+  });
+});
+
+describe("LostChangeNotice: it says that it goes away", () => {
+  it("says the text is gone once the person leaves or reloads the page, and still says it is kept here to copy", () => {
+    render(<LostChangeNotice lost={lost()} onDismiss={vi.fn()} />);
+    expect(screen.getByText(/leave or reload this page/)).toBeTruthy();
+    expect(screen.getByText(/kept here/)).toBeTruthy();
+    expect(screen.getByText(/copy it/)).toBeTruthy();
+  });
+});

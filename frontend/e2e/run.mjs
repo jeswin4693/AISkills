@@ -463,6 +463,74 @@ try {
     await save.click();
     await page.getByText(/Saved to the library as 'todo-counter-e2e' v2/).waitFor();
   });
+  // Slice CM (docs/edit-requirement.md): one item of the requirement can be changed without starting over. The server judges the change (no model is asked), so the fake model is not involved after the first reading.
+  let changedPath = "";
+  await step("one item of the requirement can be changed: the box holds its present text, one box at a time, Approve waits, and the saved change says 'Changed by you'", async () => {
+    await page.goto(UI + "/builder");
+    await describe(
+      "A skill that counts TODO and FIXME comments in a folder. It should give a report of counts per file. It must never edit any file. " +
+        "It works when it lists every file with its counts. If the folder cannot be read it stops and says so.",
+    );
+    await startBtn().click();
+    await page.getByText("Check the requirement").waitFor(); // everything was in the first sentences: no questions
+    changedPath = new URL(page.url()).pathname;
+    assert.equal(await page.getByText("Changed by you").count(), 0, "nothing is changed yet");
+    assert.equal(await page.locator("dl").getByRole("button", { name: /^Change / }).count(), 6, "each of the six items has a Change button");
+    await page.getByRole("button", { name: "Change Rules it must respect" }).click();
+    const box = page.getByRole("textbox", { name: /Rules it must respect/ });
+    assert.equal(await box.inputValue(), "never edit any file", "the box holds the item's present text");
+    assert.ok(await page.getByRole("button", { name: "Change Goal" }).isDisabled(), "one box at a time");
+    assert.ok(await page.getByRole("button", { name: "Approve and build" }).isDisabled(), "Approve waits while a box is open");
+    await page.getByText("Save or cancel your change before you approve.").waitFor();
+    await box.fill("never edit any file\nnever open a network connection");
+    await shot(page, "20a-change-box");
+    await page.getByRole("button", { name: "Save change" }).click();
+    await page.getByText("Changed by you").waitFor();
+    assert.equal(await page.getByRole("textbox").count(), 0, "the box closes when the change is saved");
+    assert.equal(await page.getByText("Changed by you").count(), 1, "only the item that was changed says so");
+    const row = page.locator("dl > div").filter({ hasText: "Rules it must respect" }); // the item's own row of the requirement
+    await row.getByText("Changed by you").waitFor();
+    await row.getByText("never open a network connection").first().waitFor(); // the new rule is in the list...
+    await row.getByText(/never edit any file\s+never open a network connection/).waitFor(); // ...and the words behind it are the ones the person typed
+    assert.ok(await page.getByRole("button", { name: "Approve and build" }).isEnabled());
+    await shot(page, "20b-changed");
+  });
+  await step("a change the checklist refuses shows the sentence, keeps what was typed and changes nothing", async () => {
+    await page.getByRole("button", { name: "Change Goal" }).click();
+    const goal = page.getByRole("textbox", { name: /Goal/ });
+    await goal.fill("too short");
+    await page.getByRole("button", { name: "Save change" }).click();
+    await page.getByText("That change would leave the goal unanswered: it needs at least 10 characters.").waitFor();
+    assert.equal(await goal.inputValue(), "too short", "the box stays open with what was typed");
+    assert.ok(await page.getByRole("button", { name: "Approve and build" }).isDisabled());
+    await shot(page, "20c-change-refused");
+    await page.getByRole("button", { name: "Cancel" }).click();
+    assert.equal(await page.getByRole("textbox").count(), 0);
+    await page.getByText("Count TODO and FIXME comments in a folder").first().waitFor(); // the goal is as the model read it
+    assert.equal(await page.getByText("Changed by you").count(), 1, "the refused change was not kept");
+  });
+  await step("the change is still there after a reload, approving builds with it, and the built spec.json carries the new rule (what the model wrote from it is the backend tests' job: the fake model's skill is canned)", async () => {
+    await page.reload();
+    await page.getByText("Check the requirement").waitFor();
+    await page.getByText("Changed by you").waitFor(); // read from the server, not from the page's memory
+    await page.getByText("never open a network connection").first().waitFor();
+    await page.getByRole("button", { name: "Approve and build" }).click();
+    await page.getByRole("heading", { name: "todo-counter-e2e", level: 1 }).waitFor({ timeout: 30000 });
+    const sid = changedPath.split("/").pop();
+    const spec = JSON.parse((await (await fetch(`${API}/api/builds/${sid}/files/spec.json`)).json()).text);
+    assert.deepEqual(spec.constraints, ["never edit any file", "never open a network connection"]);
+    assert.equal(spec.quotes.constraints, "never edit any file\nnever open a network connection", "spec.json keeps the typed words next to the item");
+    assert.ok(!spec.user_words.includes("[change to"), "code's label is never part of the person's words");
+    await shot(page, "20d-built-with-change");
+  });
+  await step("a requirement that is already being built cannot be changed any more", async () => {
+    const sid = changedPath.split("/").pop();
+    const res = await fetch(`${API}/api/builds/${sid}/requirement`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ slot: "constraints", text: "never do anything" }),
+    });
+    assert.equal(res.status, 409);
+    assert.match((await res.json()).detail, /no requirement waiting for approval/);
+  });
   await step("past sessions are listed, and a discarded one disappears", async () => {
     await page.goto(UI + "/builder");
     const rows = page.locator('a[href^="/builder/"]');

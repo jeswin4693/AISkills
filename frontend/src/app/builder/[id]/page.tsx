@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useState } from "react";
 import { FailedCard } from "@/components/builder/FailedCard";
+import { LostChangeNotice } from "@/components/builder/LostChangeNotice";
 import { ProgressStrip } from "@/components/builder/ProgressStrip";
 import { QuestionsCard } from "@/components/builder/QuestionsCard";
 import { RequirementCard } from "@/components/builder/RequirementCard";
@@ -25,6 +26,8 @@ export default function SessionPage() {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const [discardError, setDiscardError] = useState<string | null>(null);
+  // A change the requirement card could not save because the build had already started: kept here, not in the card, because the card is gone once the session leaves "awaiting_approval". Only Dismiss clears it.
+  const [lostChange, setLostChange] = useState<{ label: string; text: string } | null>(null);
 
   if (error && !session) {
     return (
@@ -90,9 +93,11 @@ export default function SessionPage() {
           </Alert>
         )}
 
+        {lostChange && <LostChangeNotice lost={lostChange} onDismiss={() => setLostChange(null)} />}
+
         {session.status === "working" && <WorkingCard session={session} onSession={adopt} />}
         {session.status === "awaiting_answers" && <QuestionsCard key={session.round} session={session} onSession={adopt} />}
-        {session.status === "awaiting_approval" && <RequirementCard session={session} onSession={adopt} />}
+        {session.status === "awaiting_approval" && <RequirementCard session={session} onSession={adopt} onLost={setLostChange} />}
         {session.status === "failed" && <FailedCard session={session} onSession={adopt} />}
         {session.status === "stopped" && <StoppedCard session={session} onSession={adopt} />}
         {session.status === "done" && session.result && <ResultCard session={session} onSession={adopt} />}

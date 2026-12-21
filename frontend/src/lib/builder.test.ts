@@ -332,6 +332,23 @@ describe("changing one item of the requirement", () => {
     expect(canSaveChange("a rule", [])).toBe(true); // an item nothing was recorded for can be filled in
   });
 
+  // Slice CN (docs/superpowers/specs/2026-12-21-cleanup-after-cm-design.md, "Contract"): a text over the server's limit is not saved, even when it says something and differs.
+  it("does not let a text over the limit be saved, even when it says something and differs from the item", () => {
+    expect(canSaveChange("a".repeat(CHANGE_MAX + 1), ["a rule"])).toBe(false);
+    expect(canSaveChange("a".repeat(CHANGE_MAX + 1), [])).toBe(false); // an empty item is no different
+    expect(canSaveChange("a rule\n".repeat(1000), ["a rule"])).toBe(false); // 7,000 characters on 1,000 lines
+    expect(canSaveChange("a".repeat(CHANGE_MAX * 3), ["a rule"])).toBe(false);
+  });
+
+  it("control: a text of exactly the limit can be saved, and so can one character fewer", () => {
+    expect(canSaveChange("a".repeat(CHANGE_MAX), ["a rule"])).toBe(true);
+    expect(canSaveChange("a".repeat(CHANGE_MAX - 1), ["a rule"])).toBe(true);
+  });
+
+  it("control: a text over the limit that is already exactly what the item holds is not savable either", () => {
+    expect(canSaveChange("a".repeat(CHANGE_MAX + 1), ["a".repeat(CHANGE_MAX + 1)])).toBe(false); // already there, and too long
+  });
+
   it("says what to type for each of the six items, and offers none only where the server takes it", () => {
     for (const slot of SLOT_ORDER) expect(CHANGE_HINT[slot].length).toBeGreaterThan(10);
     expect(SLOT_ORDER.filter((slot) => /"none"/.test(CHANGE_HINT[slot]))).toEqual(["inputs", "constraints"]); // backend: NONE_SLOTS

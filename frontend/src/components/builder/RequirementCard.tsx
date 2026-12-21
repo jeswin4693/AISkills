@@ -1,7 +1,7 @@
 "use client";
 
-import { useId, useState } from "react";
-import { api } from "@/lib/api";
+import { useEffect, useId, useRef, useState } from "react";
+import { ApiError, api } from "@/lib/api";
 import { CHANGE_HINT, CHANGE_MAX, canSaveChange, changeText, isChanged, slotsOf, specRows } from "@/lib/builder";
 import type { BuildSession } from "@/lib/types";
 import { useKinds } from "@/lib/useKinds";
@@ -14,6 +14,8 @@ import { Alert, Badge, Button, ButtonLink, Card } from "../ui";
  * A person can change the ONE item that was read wrongly (slice CM, docs/edit-requirement.md) instead of starting over. No model is asked: the server
  * reads the text into the item, the text is the person's own words and so its own evidence, and the checklist still judges. One box is open at a
  * time, and Approve and build waits while it is, so nothing typed is lost without the person seeing it.
+ *
+ * Slice CN (docs/superpowers/specs/2026-12-21-cleanup-after-cm-design.md): the box as a keyboard user meets it (focus returns to the item's Change button, Escape cancels, read-only while it saves), a 409 loads the session as it is now, and a text over the limit says so.
  */
 export function RequirementCard({ session, onSession }: { session: BuildSession; onSession: (s: BuildSession) => void }) {
   const base = useId();
@@ -24,6 +26,19 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
   const [changeError, setChangeError] = useState<string | null>(null);
   const kinds = useKinds();
   const rows = session.spec ? specRows(session.spec, slotsOf(kinds.data, session.kind)) : [];
+  const openSlot = editing?.slot ?? null;
+  const changeSpots = useRef<Record<string, HTMLSpanElement | null>>({}); // the span around each item's Change button (the Button component takes no ref)
+  const lastOpen = useRef<string | null>(null); // the item whose box was open, so the focus can go back to its Change button when the box closes
+
+  // Runs after the render in which the box has closed: the Change button is disabled while a box is open, and a disabled button cannot take the focus.
+  useEffect(() => {
+    if (openSlot !== null) {
+      lastOpen.current = openSlot;
+    } else if (lastOpen.current !== null) {
+      changeSpots.current[lastOpen.current]?.querySelector("button")?.focus();
+      lastOpen.current = null;
+    }
+  }, [openSlot]);
 
   async function approve() {
     setBusy(true);
@@ -51,7 +66,19 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
     setSaving(true);
     setChangeError(null);
     try {
-      const next = await api.changeRequirement(session.id, editing.slot, editing.text);
+      let next: BuildSession;
+      try {
+        next = await api.changeRequirement(session.id, editing.slot, editing.text);
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 409)) throw e;
+        // 409: the session moved on (the build was started in another tab), so this card is no longer true. Show the session as it is now; if that cannot be loaded either, keep the box and the 409 sentence.
+        try {
+          next = await api.build(session.id);
+        } catch {
+          throw e;
+        }
+        if (next.status === "awaiting_approval") throw e; // still waiting: the 409 was about something else (the saved requirement cannot be read), so keep the box and its sentence
+      }
       setEditing(null);
       onSession(next);
     } catch (e) {
@@ -73,6 +100,7 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
         {rows.map((r) => {
           const open = editing?.slot === r.slot;
           const id = `${base}-${r.slot}`;
+          const tooLong = open && editing !== null && editing.text.length > CHANGE_MAX; // a prefilled text (a long model reading) can already be over the limit when the box opens
           return (
             <div key={r.slot} className="grid gap-1 border-t border-border pt-3 md:grid-cols-[12rem_1fr]">
               <dt className="text-sm">
@@ -84,7 +112,12 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
                     </Badge>
                   </span>
                 )}
-                <span className="mt-1.5 block">
+                <span
+                  ref={(el) => {
+                    changeSpots.current[r.slot] = el;
+                  }}
+                  className="mt-1.5 block"
+                >
                   <Button className="px-2 py-0.5 text-xs" aria-label={`Change ${r.label}`} disabled={editing !== null || busy} onClick={() => openBox(r.slot, r.values)}>
                     Change
                   </Button>
@@ -98,17 +131,26 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
                     </label>
                     <textarea
                       id={id}
-                      aria-describedby={`${id}-hint`}
+                      aria-describedby={tooLong ? `${id}-hint ${id}-limit` : `${id}-hint`}
                       rows={Math.min(10, Math.max(2, editing.text.split("\n").length))}
                       maxLength={CHANGE_MAX}
                       value={editing.text}
                       onChange={(e) => setEditing({ slot: r.slot, text: e.target.value })}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && !saving) cancel(); // like Cancel, and like it not while a save is in flight
+                      }}
+                      readOnly={saving}
                       autoFocus
                       className="block w-full rounded-md border border-border bg-bg px-3 py-2 text-sm"
                     />
                     <p id={`${id}-hint`} className="mt-1 text-xs text-muted">
                       {CHANGE_HINT[r.slot] ?? ""}
                     </p>
+                    {tooLong && (
+                      <p id={`${id}-limit`} className="mt-1 text-xs text-bad">
+                        {`This text has ${editing.text.length.toLocaleString("en-US")} characters; the limit is ${CHANGE_MAX.toLocaleString("en-US")}.`}
+                      </p>
+                    )}
                     {changeError && (
                       <div className="mt-2">
                         <Alert tone="bad" title="This change was not saved">
@@ -137,7 +179,7 @@ export function RequirementCard({ session, onSession }: { session: BuildSession;
                       </ul>
                     )}
                     {r.quote && (
-                      <blockquote className="mt-1.5 border-l-2 border-accent pl-3 text-muted">
+                      <blockquote className="mt-1.5 border-l-2 border-accent pl-3 text-muted whitespace-pre-line">
                         <span className="text-xs font-medium tracking-wide uppercase">Your words</span>
                         <br />
                         &ldquo;{r.quote}&rdquo;

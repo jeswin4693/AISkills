@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "@/lib/api";
+import { ApiError, api } from "@/lib/api";
 import type { BuildSession, RequirementSpec } from "@/lib/types";
 import { RequirementCard } from "./RequirementCard";
 
@@ -170,5 +170,280 @@ describe("RequirementCard: changing one item", () => {
     const { edited: _gone, ...older } = session();
     render(<RequirementCard session={older as BuildSession} onSession={vi.fn()} />);
     expect(screen.queryByText("Changed by you")).toBeNull();
+  });
+});
+
+// Slice CN (docs/superpowers/specs/2026-12-21-cleanup-after-cm-design.md, "Contract"): the Change box as a keyboard user meets it (focus goes back, Escape, read-only while it saves), a 409 on Save, a multi-line
+// "Your words", and a text over the 5,000-character limit. A test whose name starts with "control:" passes on the code as it was before the slice: it pins a behaviour the slice must not break.
+
+const MOVED_ON = "This session just moved on. Reload it.";
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const changeButton = (label: string) => screen.getByRole("button", { name: `Change ${label}` }) as HTMLButtonElement;
+const expectFocusOnChangeButton = (label: string) => waitFor(() => expect(document.activeElement).toBe(changeButton(label)));
+const pressEscape = (el: Element) => fireEvent.keyDown(el, { key: "Escape", code: "Escape" });
+const clickSave = () => fireEvent.click(screen.getByRole("button", { name: /Save change/ }));
+const saveButton = () => screen.getByRole("button", { name: /Save change/ }) as HTMLButtonElement;
+const box = () => screen.getByRole("textbox") as HTMLTextAreaElement;
+
+describe("RequirementCard: focus goes back to the Change button when the box closes", () => {
+  it("after Save change worked, the focus is on that item's Change button", async () => {
+    const changed = session({ edited: ["constraints"], spec: { ...spec, constraints: ["never touch the network"], quotes: { ...spec.quotes, constraints: "never touch the network" } } });
+    vi.spyOn(api, "changeRequirement").mockResolvedValue(changed);
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Rules it must respect");
+    typeInto(/Rules it must respect/, "never touch the network");
+    clickSave();
+    await waitFor(() => expect(onSession).toHaveBeenCalledWith(changed));
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+    await expectFocusOnChangeButton("Rules it must respect");
+  });
+
+  it("after Cancel, the focus is on that item's Change button", async () => {
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("How we will know it works");
+    typeInto(/How we will know it works/, "half a thought");
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("textbox")).toBeNull();
+    await expectFocusOnChangeButton("How we will know it works");
+  });
+
+  it("after Escape, the focus is on that item's Change button", async () => {
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("What it produces");
+    pressEscape(box());
+    await expectFocusOnChangeButton("What it produces");
+  });
+});
+
+describe("RequirementCard: Escape and the box while it saves", () => {
+  it("Escape in the open box closes it, changes nothing and asks the server nothing", () => {
+    const change = vi.spyOn(api, "changeRequirement");
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Rules it must respect");
+    typeInto(/Rules it must respect/, "something else");
+    pressEscape(box());
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByText("never edit files")).toBeTruthy(); // the requirement is as it was
+    expect(change).not.toHaveBeenCalled();
+    expect(onSession).not.toHaveBeenCalled();
+    open("Rules it must respect"); // and opening it again starts from the requirement, not from what was typed
+    expect(box().value).toBe("never edit files\nalways ask first");
+  });
+
+  it("the textarea is read-only while a save is in flight, and is editable again when the server refuses", async () => {
+    const d = deferred<BuildSession>();
+    vi.spyOn(api, "changeRequirement").mockReturnValue(d.promise);
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("Goal");
+    expect(box().readOnly).toBe(false);
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    expect(box().readOnly).toBe(true);
+    d.reject(new Error("No."));
+    await screen.findByText("No.");
+    expect(box().readOnly).toBe(false); // the box is still open with the typing, and it can be fixed and sent again
+    expect(box().value).toBe("Find the same function written twice");
+  });
+
+  it("control: Escape does not close the box while a save is in flight", async () => {
+    const d = deferred<BuildSession>();
+    const changed = session({ edited: ["goal"] });
+    vi.spyOn(api, "changeRequirement").mockReturnValue(d.promise);
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    pressEscape(box());
+    expect(screen.queryByRole("textbox")).not.toBeNull();
+    expect(box().value).toBe("Find the same function written twice");
+    d.resolve(changed); // let the save finish, so nothing is left hanging
+    await waitFor(() => expect(onSession).toHaveBeenCalledWith(changed));
+  });
+
+  it("control: Save change is disabled while the save is in flight, so one change cannot be sent twice", async () => {
+    const d = deferred<BuildSession>();
+    const change = vi.spyOn(api, "changeRequirement").mockReturnValue(d.promise);
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    expect(saveButton().disabled).toBe(true);
+    clickSave();
+    expect(change).toHaveBeenCalledTimes(1);
+    d.resolve(session({ edited: ["goal"] }));
+    await waitFor(() => expect(onSession).toHaveBeenCalled());
+  });
+
+  it("control: every Change button is disabled while Approve and build is busy", () => {
+    const approve = vi.spyOn(api, "approve").mockReturnValue(new Promise<BuildSession>(() => {}));
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Approve and build" }));
+    expect(approve).toHaveBeenCalledWith("s1");
+    const buttons = screen.getAllByRole("button", { name: /^Change / }) as HTMLButtonElement[];
+    expect(buttons).toHaveLength(6);
+    for (const b of buttons) expect(b.disabled).toBe(true);
+  });
+});
+
+describe("RequirementCard: a save refused because the session moved on", () => {
+  it("a 409 loads the session as it is now and hands it to the page", async () => {
+    const moved = session({ id: "s77", status: "working" });
+    const change = vi.spyOn(api, "changeRequirement").mockRejectedValue(new ApiError(409, MOVED_ON));
+    const build = vi.spyOn(api, "build").mockResolvedValue(moved);
+    const onSession = vi.fn();
+    render(<RequirementCard session={session({ id: "s77" })} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    await waitFor(() => expect(onSession).toHaveBeenCalledWith(moved));
+    expect(change).toHaveBeenCalledWith("s77", "goal", "Find the same function written twice");
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(build).toHaveBeenCalledWith("s77"); // the session's own id
+    expect(onSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("when loading the session fails too, the box stays open with what was typed and the 409 sentence", async () => {
+    vi.spyOn(api, "changeRequirement").mockRejectedValue(new ApiError(409, MOVED_ON));
+    const build = vi.spyOn(api, "build").mockRejectedValue(new Error("Could not reach the server."));
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    await waitFor(() => expect(build).toHaveBeenCalledWith("s1"));
+    await screen.findByText(MOVED_ON);
+    expect(box().value).toBe("Find the same function written twice");
+    expect(saveButton().disabled).toBe(false); // not stuck busy
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
+  it("a 409 after which the session still waits for approval is about something else (the saved requirement cannot be read): the box and the sentence stay, nothing is handed over", async () => {
+    const sentence = "The saved requirement cannot be read, so it cannot be changed. Start over."; // the server also answers 409 for this, and the session is then still awaiting approval
+    vi.spyOn(api, "changeRequirement").mockRejectedValue(new ApiError(409, sentence));
+    const build = vi.spyOn(api, "build").mockResolvedValue(session());
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    await screen.findByText(sentence);
+    expect(build).toHaveBeenCalledTimes(1);
+    expect(box().value).toBe("Find the same function written twice"); // what was typed is not thrown away without a word
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
+  const otherFailures: [string, Error][] = [
+    ["404 (the session is gone)", new ApiError(404, "That session was not found.")],
+    ["plain error (no status)", new Error("Something broke.")],
+  ];
+  it.each(otherFailures)("control: a %s keeps the box open with the sentence and does not load the session", async (_name, failure) => {
+    vi.spyOn(api, "changeRequirement").mockRejectedValue(failure);
+    const build = vi.spyOn(api, "build").mockResolvedValue(session());
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    clickSave();
+    await screen.findByText(failure.message);
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(box().value).toBe("Find the same function written twice");
+    expect(build).not.toHaveBeenCalled();
+    expect(onSession).not.toHaveBeenCalled();
+  });
+});
+
+describe("RequirementCard: a multi-line 'Your words' keeps its line break", () => {
+  it("the element that holds the quote has whitespace-pre-line, and both lines are there", () => {
+    const quote = "It must never edit files.\nIt must always ask first.";
+    render(<RequirementCard session={session({ spec: { ...spec, quotes: { ...spec.quotes, constraints: quote } } })} onSession={vi.fn()} />);
+    const holder = screen.getByText(/It must never edit files\./);
+    expect(holder.textContent).toContain(quote); // the stored line break is in the text
+    expect(document.body.textContent ?? "").toContain("It must always ask first.");
+    expect(holder.className).toContain("whitespace-pre-line"); // and it is shown, not collapsed into one line
+  });
+});
+
+describe("RequirementCard: a text over the 5,000-character limit", () => {
+  const LIMIT_LINE = (n: string) => `This text has ${n} characters; the limit is 5,000.`;
+  const tooLong = /This text has .* characters; the limit is 5,000\./;
+
+  it("a typed text of 5,001 characters keeps Save change off and says how many characters it has", () => {
+    const change = vi.spyOn(api, "changeRequirement");
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("Goal");
+    typeInto(/Goal/, "x".repeat(5001));
+    expect(box().value).toHaveLength(5001);
+    expect(screen.getByText(LIMIT_LINE("5,001"))).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    clickSave();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it("the line counts the real length, with a thousands separator", () => {
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("Goal");
+    typeInto(/Goal/, "y".repeat(12345));
+    expect(screen.getByText(LIMIT_LINE("12,345"))).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("a prefilled item that is already over the limit (a long model reading) says so when its box opens", () => {
+    const half = "a".repeat(2500);
+    const longSpec: RequirementSpec = { ...spec, constraints: [half, half.replace(/a/g, "b")] }; // two entries: 2,500 + a line break + 2,500 = 5,001
+    render(<RequirementCard session={session({ spec: longSpec })} onSession={vi.fn()} />);
+    expect(screen.queryByText(tooLong)).toBeNull(); // nothing is said before a box is open
+    open("Rules it must respect");
+    expect(box().value).toHaveLength(5001);
+    expect(screen.getByText(LIMIT_LINE("5,001"))).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+    typeInto(/Rules it must respect/, box().value + "z"); // still over, and now it is different: the limit alone keeps Save off
+    expect(screen.getByText(LIMIT_LINE("5,002"))).toBeTruthy();
+    expect(saveButton().disabled).toBe(true);
+  });
+
+  it("cutting the text down to exactly 5,000 characters turns Save change on and takes the line away", () => {
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("Goal");
+    typeInto(/Goal/, "x".repeat(5001));
+    expect(saveButton().disabled).toBe(true);
+    typeInto(/Goal/, "x".repeat(5000));
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.queryByText(tooLong)).toBeNull();
+  });
+
+  it("control: a text of exactly 5,000 characters can be saved and no line is shown", async () => {
+    const text = "x".repeat(5000);
+    const changed = session({ edited: ["goal"] });
+    const change = vi.spyOn(api, "changeRequirement").mockResolvedValue(changed);
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Goal");
+    typeInto(/Goal/, text);
+    expect(saveButton().disabled).toBe(false);
+    expect(screen.queryByText(tooLong)).toBeNull();
+    clickSave();
+    await waitFor(() => expect(onSession).toHaveBeenCalledWith(changed));
+    expect(change).toHaveBeenCalledWith("s1", "goal", text);
+  });
+
+  it("control: a short text shows no limit line", () => {
+    render(<RequirementCard session={session()} onSession={vi.fn()} />);
+    open("Goal");
+    typeInto(/Goal/, "Find the same function written twice");
+    expect(screen.queryByText(tooLong)).toBeNull();
   });
 });

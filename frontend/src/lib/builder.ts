@@ -88,8 +88,9 @@ export function isChanged(session: { edited?: string[] }, slot: string): boolean
   return session.edited?.includes(slot) ?? false;
 }
 
-/** A change can be saved when it says something and is not what the item already holds (only the spaces differing is not a change). */
+/** A change can be saved when it says something, is not what the item already holds (only the spaces differing is not a change) and is not over the server's limit (a prefilled text can be: the server would only answer 422). */
 export function canSaveChange(text: string, values: string[]): boolean {
+  if (text.length > CHANGE_MAX) return false;
   const typed = text.trim();
   return typed !== "" && typed !== changeText(values).trim();
 }

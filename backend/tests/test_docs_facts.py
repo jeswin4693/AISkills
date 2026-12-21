@@ -542,8 +542,10 @@ def test_runner_md_quotes_the_sentences_and_numbers_the_runner_uses_for_the_answ
     runner_md = " ".join(_read("docs", "runner.md").split())
     for sentence in (runner.ANSWERS_INTRO, runner.ANSWERS_EARLIER, runner.ANSWERS_CUT):
         assert sentence in runner_md, f"docs/runner.md does not quote the runner's own sentence: {sentence}"
-    for number in (runner.ANSWERS_CHARS, runner.ANSWER_MAX, runner.ASK_MAX):
-        assert f"{number:,}" in runner_md, f"docs/runner.md does not state the limit {number:,}"
+    assert f"limited to {runner.ANSWERS_CHARS:,} characters" in runner_md, "docs/runner.md does not state the limit of all the answers in a prompt"
+    assert f"One answer is at most {runner.ANSWER_MAX:,} characters and one question {runner.ASK_MAX:,}" in runner_md, "docs/runner.md does not state the limit of one answer and one question"
+    assert runner.ASK_MAX + runner.ANSWER_MAX + 200 < runner.ANSWERS_CHARS, "the doc says one pair never reaches the limit: that is no longer true of the numbers"
+    assert runner.LESS_THAN_SHOWN in runner_md and "A question is shown on one line" in runner_md, "docs/runner.md does not say how a begun tag at the end of a text and a question are shown"
     assert "A run with no answer has no such tag and no such line." in runner_md
 
 
@@ -562,4 +564,5 @@ def test_suite_md_quotes_the_sentence_the_plan_says_for_a_file_no_run_can_be_all
     assert "two or more names: `A and B are ... change them ...`" in suite_md, "docs/suite.md lost the plural form of the sentence"
     assert two[0] == "README.md and CONTRIBUTING.md are not source code that SkillForge reads, so the plan cannot allow a run to change them: a run will be refused if it tries."
     assert named_files.MAX_SHOWN == 5 and "more than five: five names and `and N more`" in suite_md
+    assert f"first {named_files.MAX_LOOKED_AT} different file-like names" in suite_md, "docs/suite.md does not state how many names are looked at"
     assert "**the allowed list is a safety list and was not widened**" in suite_md

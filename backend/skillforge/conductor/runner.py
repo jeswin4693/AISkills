@@ -40,6 +40,7 @@ ANSWERS_CHARS = 8_000  # of ALL the person's answers shown in every prompt of a 
 ANSWERS_INTRO = "The person has already answered these questions. Do not ask them again:"
 ANSWERS_EARLIER = "(earlier answers are not shown)"
 ANSWERS_CUT = "(this answer is cut: the rest is not shown)"
+LESS_THAN_SHOWN = "\N{FULLWIDTH LESS-THAN SIGN}"  # what a `<` that would begin one of our tags at the end of a text is shown as; the only character of a person's words that is ever changed, and it is said in docs/runner.md
 SUMMARY_MAX = 4_000  # characters of the model's summary
 RESULT_KEPT = 600  # characters of a step's result kept in the saved record
 WARN = 0.8  # a budget this far used pauses the run for the person
@@ -265,10 +266,15 @@ def _clean(text: str) -> str:
 
 def _clean_to_the_end(text: str) -> str:
     """`_clean`, and also a tag of ours that is begun and not finished at the very END of the text (a text that was cut, or one that simply stops there): whatever is written after it (our own closing
-    tag, the next answer) would finish it. A `>` put after the text finishes such a tag, so `_clean` takes it out; a text that does not end in one comes back as it was."""
+    tag, the next answer) would finish it. A `>` put after the text would finish such a tag, so its `<` is shown as `＜` (LESS_THAN_SHOWN), which no reader takes for a tag. The words are NOT taken out: a person
+    who writes "stop if the cost < budget" has not made a tag, and (found by the independent review) taking everything from the `<` on out of a text joined with the next one wiped a whole answer. A text that
+    does not end in a begun tag comes back as `_clean` left it."""
     text = _clean(text)
-    closed = _clean(text + ">")
-    return text if closed == text + ">" else closed
+    while True:  # after `_clean` no complete tag is left, so a tag-shaped piece found with the `>` put after the text is one that is begun and not finished: only its `<` is changed, every word stays
+        found = _OWN_TAGS.search(text + ">")
+        if found is None:
+            return text
+        text = text[: found.start()] + LESS_THAN_SHOWN + text[found.start() + 1 :]
 
 
 def _cut(text: str, limit: int) -> str:
@@ -312,7 +318,8 @@ def _answers(state: RunState) -> str:
     Nothing at all when there is no answer. Bounded by ANSWERS_CHARS: the newest answers whole, an older one dropped whole (never cut), and said so."""
     if not state.answers:
         return ""
-    blocks = [_clean_to_the_end(f"Your question: {a['question']}\nTheir answer: {a['answer']}") for a in state.answers]
+    # the question and the answer are made safe EACH ON ITS OWN (a begun tag in the question must not reach into the answer), and a question goes on one line: its own line break could fake a second answer
+    blocks = [f"Your question: {_clean_to_the_end(' '.join(str(a['question']).split()))}\nTheir answer: {_clean_to_the_end(str(a['answer']))}" for a in state.answers]
     kept: list[str] = []  # newest first
     size = 0
     for block in reversed(blocks):

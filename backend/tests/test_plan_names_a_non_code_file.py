@@ -219,3 +219,37 @@ def test_the_sentence_is_in_the_api_answer(make, repo):
     doc = env.client.post("/api/plan", json={"task": TASK, "repo": str(readme_repo(repo)), "no_ai": True}).json()
     assert ONE in doc["not_checked"]
     assert f"- {ONE}" in doc["markdown"]
+
+
+# ---- the limit of 100 names, and its cost (the independent review of slice CO) ------------------------------------------------------------------------------------------------
+
+
+def test_the_names_are_collected_only_up_to_the_limit_and_in_the_order_they_are_written():
+    # Fails if: every name of the text is collected before the limit is applied: 66,000 different names took 34 seconds (the list was searched for each one), and a request is text anybody can make long.
+    from skillforge.conductor import named_files
+
+    text = " ".join(f"f{n}.md" for n in range(5_000))
+    found = named_files._candidates(text)
+    assert found == [f"f{n}.md" for n in range(named_files.MAX_LOOKED_AT)]
+
+
+def test_a_long_request_of_different_names_is_answered_at_once():
+    # Fails if: the names are collected in a list that is searched for each new one (quadratic): this text of 60,000 names took half a minute. The bound is generous on purpose (a busy computer); the old code was 50 times over it.
+    import time
+
+    from skillforge.conductor import named_files
+
+    text = " ".join(f"file{n}.md" for n in range(60_000))
+    started = time.monotonic()
+    named_files._candidates(text)
+    assert time.monotonic() - started < 3.0
+
+
+def test_the_hundredth_name_is_looked_at_and_the_hundred_and_first_is_not(repo):
+    # Fails if: the limit moves without the docs (docs/suite.md names it): a README written after 100 other file-like words gets no sentence, one written 100th does.
+    from skillforge.conductor import named_files
+
+    root = repo({"README.md": "# x\n", "hello.py": "print(1)\n"})
+    others = [f"other{n}.txt" for n in range(named_files.MAX_LOOKED_AT - 1)]
+    assert named_files.statements(root, {"hello.py"}, " ".join([*others, "README.md"])) != []
+    assert named_files.statements(root, {"hello.py"}, " ".join([*others, "x.txt", "README.md"])) == []

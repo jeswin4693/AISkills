@@ -26,12 +26,16 @@ def _candidates(text: str) -> list[str]:
     """The relative paths the text may name, in the order they are written, without repeats: forward slashes, no leading `./`, and only plain characters
     (so no absolute path, no `..` part, no space and no control character)."""
     found: list[str] = []
+    seen: set[str] = set()  # a set, not a search of the list: a request is text anybody can make long (a list searched for each of 66,000 names took 34 seconds)
     for run in _RUN.finditer(text):
         rel = run.group(0).rstrip(".").replace("\\", "/")  # a full stop at the end of a sentence is not part of the name
         while rel.startswith("./"):
             rel = rel[2:]
-        if plain_name(rel) and _HAS_EXTENSION.fullmatch(rel.rsplit("/", 1)[-1]) and rel not in found:
+        if rel not in seen and plain_name(rel) and _HAS_EXTENSION.fullmatch(rel.rsplit("/", 1)[-1]):
+            seen.add(rel)
             found.append(rel)
+            if len(found) == MAX_LOOKED_AT:  # the first 100 different names, in the order written: the rest is not looked at (docs/suite.md says so)
+                break
     return found
 
 

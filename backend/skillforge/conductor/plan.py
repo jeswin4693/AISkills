@@ -16,7 +16,7 @@ from ..ai.answered import answering_label
 from ..graph import query
 from ..graph.build import build_graph
 from ..providers.base import LLMProvider
-from . import intake, process, rules, settle, sizing, tokens
+from . import intake, named_files, process, rules, settle, sizing, tokens
 from .mentions import find_mentions
 from .models import EarlierAnswer, Mention, Reach, Reading, TaskPlan
 
@@ -152,6 +152,7 @@ def make_plan(
     ]
     if g is not None:
         not_checked.append("The size reflects only the code your request names. If the work turns out to touch other code, that was not measured.")
+        not_checked += named_files.statements(root, g.files, heard, {c.path for c in token_plan.create})  # a file named that no run could be allowed to change (it is not source code SkillForge reads)
     if provider is not None:
         not_checked.append(
             "The model saw your words, the names and places of what you mentioned, file and language counts, the names of up to 10 files that hold tests, and the lines of your rule files. It saw no file contents."

@@ -545,3 +545,21 @@ def test_runner_md_quotes_the_sentences_and_numbers_the_runner_uses_for_the_answ
     for number in (runner.ANSWERS_CHARS, runner.ANSWER_MAX, runner.ASK_MAX):
         assert f"{number:,}" in runner_md, f"docs/runner.md does not state the limit {number:,}"
     assert "A run with no answer has no such tag and no such line." in runner_md
+
+
+def test_suite_md_quotes_the_sentence_the_plan_says_for_a_file_no_run_can_be_allowed_to_change(tmp_path):
+    """docs/suite.md quotes the sentence `conductor/named_files.py` writes (made by the real function on a real file, so the words are the code's own) and the number of names it shows."""
+    from conftest import write_files
+
+    from skillforge.conductor import named_files
+
+    root = write_files(tmp_path, {"README.md": "# x\n", "CONTRIBUTING.md": "# y\n"}).resolve()
+    one = named_files.statements(root, set(), "add a note to README.md")
+    two = named_files.statements(root, set(), "add a note to README.md and CONTRIBUTING.md")
+    assert len(one) == 1 and len(two) == 1, (one, two)
+    suite_md = " ".join(_read("docs", "suite.md").split())
+    assert one[0] in suite_md, "docs/suite.md does not quote the sentence the plan says for one file that is not source code"
+    assert "two or more names: `A and B are ... change them ...`" in suite_md, "docs/suite.md lost the plural form of the sentence"
+    assert two[0] == "README.md and CONTRIBUTING.md are not source code that SkillForge reads, so the plan cannot allow a run to change them: a run will be refused if it tries."
+    assert named_files.MAX_SHOWN == 5 and "more than five: five names and `and N more`" in suite_md
+    assert "**the allowed list is a safety list and was not widened**" in suite_md

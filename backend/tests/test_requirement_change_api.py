@@ -7,6 +7,7 @@ no job and costs no allowance; it is one conditional write, so a change and an a
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 from sqlalchemy import func, select, update
@@ -16,7 +17,7 @@ from test_builder import FULL, make  # noqa: F401  (make is a pytest fixture)
 from test_skill_build import ANSWERS, draft, round_one, round_two
 
 import skillforge.builder.service as service
-from skillforge.build.requirements import normalise, person_words, quote_is_theirs
+from skillforge.build.requirements import changes_made, normalise, person_words, quote_is_theirs
 from skillforge.db import BuildSession, Job, ModelCall
 
 NEW = "- never touch the network\n- show amounts with two decimals"
@@ -190,6 +191,40 @@ def test_a_change_that_meets_an_approval_in_the_middle_writes_nothing(make, monk
     assert after["status"] == "working"  # and the approval's own state was left as it was
 
 
+def test_two_changes_at_once_both_survive_because_the_second_waits_for_the_first(make, monkeypatch):
+    """Review finding 2. Two tabs press Save at the same moment: the status check does not tell them apart (both see `awaiting_approval`), so only the lock keeps the second from reading
+    the words BEFORE the first one's change is written and then writing them back without it. The first change is held between its read and its write, the second one is started, and a
+    lock that is not there lets the second one get as far as the rule at once (the first one sees that and goes on; the second one then overwrites the first)."""
+    env = make([round_two(), draft()])
+    sid = env.start(FULL)["id"]
+    real = service.apply_change
+    second_reached_the_rule = threading.Event()
+    state: dict = {"calls": 0}
+
+    def second_change():
+        state["second"] = env.builder.change_requirement(sid, "goal", "finds duplicate functions and lists each pair in a table")
+
+    def first_is_held_after_it_read_the_requirement(*args, **kwargs):
+        state["calls"] += 1
+        if state["calls"] == 1:
+            state["thread"] = threading.Thread(target=second_change)
+            state["thread"].start()
+            second_reached_the_rule.wait(1.5)  # a second change that is waiting for the lock does not get here: this is a pause, not a condition
+        else:
+            second_reached_the_rule.set()
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(service, "apply_change", first_is_held_after_it_read_the_requirement)
+    env.builder.change_requirement(sid, "constraints", NEW)
+    state["thread"].join(15)
+    assert not state["thread"].is_alive() and "second" in state
+    after = stored(env, sid)
+    assert changes_made(after["words"]) == ["constraints", "goal"]  # both labels, in the order they were made: neither change was written over
+    assert after["spec"]["constraints"] == ["never touch the network", "show amounts with two decimals"]
+    assert after["spec"]["goal"] == "finds duplicate functions and lists each pair in a table"
+    assert env.get(sid)["edited"] == ["goal", "constraints"]
+
+
 def test_a_requirement_that_cannot_be_read_cannot_be_changed(make):
     env = make([round_two(), draft()])
     sid = env.start(FULL)["id"]
@@ -206,6 +241,8 @@ def test_a_requirement_that_cannot_be_read_cannot_be_changed(make):
     ("goal", "too short", "goal unanswered"),
     ("failure_behavior", "stop", "5 characters"),
     ("outputs", "none", '"none"'),
+    ("outputs", "none\nnone.", '"none"'),  # review finding 1: two lines of none are as empty as one
+    ("goal", "finds duplicate functions\u200b in a repository", "hidden"),  # review finding 3: the build's own hidden-character check would refuse it
     ("outputs", "ab", "too short"),
     ("constraints", "", "Write the new text"),
     ("constraints", "never edit files\n[answer to inputs] none", "cannot start with"),

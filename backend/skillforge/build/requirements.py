@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from ..providers.base import LLMProvider
 from ..providers.retry import generate_with_retry
 from ..ai.tasks import Task
+from ..validate.static import is_hidden_at
 from .models import SLOTS, BuildError, Extraction, RequirementSpec
 
 QUESTIONS = {
@@ -275,6 +276,8 @@ def read_change(slot: str, text: str) -> list[str] | str:
         raise BuildError(f'"{slot[:40]}" is not one of the items of the requirement.')
     if any(unicodedata.category(c) == "Cc" and c not in _LINE_BREAKS for c in text):
         raise BuildError("The text has a control character in it (an invisible character that is not a space or a line break). Remove it and try again.")
+    if any(is_hidden_at(text, i) for i in range(len(text))):  # the rule the build's own check uses: your rules are carried into SKILL.md word for word, and a skill with one is refused
+        raise BuildError("The text has a hidden or direction-changing character in it (such as a zero-width space), which the checks on a built skill refuse. Remove it and try again.")
     lines = [line.strip() for line in text.splitlines()]
     if any(_LABEL_START.match(line) for line in lines):
         # code's labels are never the person's: a line they wrote must not be able to pose as the answer to, or the change of, another item
@@ -297,7 +300,7 @@ def read_change(slot: str, text: str) -> list[str] | str:
     longest = max(len(entry) for entry in entries)
     if longest > MAX_ENTRY:
         raise BuildError(f"One entry can have at most {MAX_ENTRY:,} characters; the longest has {longest:,}. Put one rule on each line.")
-    if len(entries) == 1 and is_none_word(entries[0]):
+    if all(is_none_word(entry) for entry in entries):  # one "none" or several lines of it: the checklist's own test is narrower (three words, no full stop), so this is judged here
         if slot in NONE_SLOTS:
             return ["none"]
         raise BuildError(_no_none())

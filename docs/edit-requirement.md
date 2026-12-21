@@ -25,7 +25,7 @@ Design: [specs/2026-12-18-edit-requirement-design.md](superpowers/specs/2026-12-
 ## How it works
 
 1. **Where it is allowed.** Only while the session is **awaiting approval**. Anything else is a 409 with the sentence "There is no requirement waiting for approval in this session, so there is nothing to change." (a build that works or ended, questions still waiting for answers). Another person's or an unknown session is a 404, like every route.
-2. **The text is read into the item** (`read_change`, `build/requirements.py`, pure: nothing is stored). A **list** item is one entry for each non-blank line; a leading `- `, `* ` or `• ` is dropped (a dash is a bullet only with a space after it, so `-5 degrees` is a rule). A **single** item (goal, failure behavior) is the lines joined into one sentence. A plain "none" (`none`, `n/a`, `nothing`, `no`) is the entry `none` for the **inputs and the rules** only; for the other four it is refused.
+2. **The text is read into the item** (`read_change`, `build/requirements.py`, pure: nothing is stored). A **list** item is one entry for each non-blank line; a leading `- `, `* ` or `• ` is dropped (a dash is a bullet only with a space after it, so `-5 degrees` is a rule). A **single** item (goal, failure behavior) is the lines joined into one sentence. A plain "none" (`none`, `n/a`, `na`, `nothing`, `no`, `nil`, `not applicable`; capitals and a closing full stop do not matter), on one line **or on several** (`none` and `None.` on two lines is still only "none"), is the entry `none` for the **inputs and the rules** only; for the other four it is refused (the checklist's own test of an empty item is narrower, so this is judged here, before it).
 3. **The text is its own evidence.** It is added to the session's words behind a label code writes, `[change to constraints] ...` (like `[answer to constraints] ...` in [build.md](build.md)). The label is **never** your words: `person_words` takes it off, so a quote, `spec.json` and the library only ever hold what you typed. The item's quote becomes the text, and the **same** `quote_is_theirs` rule that judges every model quote must accept it. (A lone "none" is its own quote, as in `settle_none_answers`.)
 4. **Completeness stays a checklist in code.** The whole requirement goes through `check_completeness` again. A change that would leave the item unanswered is refused in words, naming the rule (`CHANGE_RULES`):
 
@@ -53,6 +53,7 @@ Design: [specs/2026-12-18-edit-requirement-design.md](superpowers/specs/2026-12-
 | Changes in one session | 20 | 400: "You have changed this requirement 20 times already. Approve it, or start over." |
 | Control characters | none except tab and line breaks | 400, in words |
 | A line that starts like a code label (`[answer to ...]`, `[change to ...]`) | refused | 400: such a line could pose as the answer to, or the change of, another item |
+| A hidden or direction-changing character (a zero-width space, a right-to-left override, a tag character, a byte-order mark inside the text) | refused | 400, in words: your rules are carried into `SKILL.md` word for word, and the checks on a built skill refuse such a character. It is the same rule (`is_hidden_at`, `validate/static.py`), so a change is never approved that the build would then refuse. A joiner between two non-ASCII characters (an emoji sequence) is ordinary text |
 
 The 20-changes limit is counted from the labels in the words, and it bounds how large one session's words and notes can grow.
 
@@ -61,8 +62,9 @@ The 20-changes limit is counted from the labels in the words, and it bounds how 
 - It does **not** ask the model to read the change again or to check it against the other items. A change can contradict another item: that is yours; the builder never judged contradictions between items, and a changed item says **Changed by you**, never "understood".
 - It does not edit the first description ("You asked for"), add a seventh item, or edit after approval (**Start over** and **Try again** remain).
 - It is not in the command line's approval prompt (`skillforge build`): that is a terminal question, not a page.
-- There is no Undo: change the item again.
-- One label-looking line in the **first description** or in an **answer** is not refused (only change text is); it can be read as a change label. It is your own text and nothing is trusted from it: the worst it can do is make the page say **Changed by you** for an item you did not change, and count toward the 20 changes.
+- There is no Undo: change the item again. `spec.json` keeps every text you typed in `user_words`, also one you later replaced; `quotes` says which text backs each item now.
+- A refused change of the outputs says "a skill has to produce something" for an agent too (the rule is the same for both kinds, only the word is not).
+- One label-looking line in the **first description** or in an **answer** is not refused (only change text is); it can be read as a change label. It is your own text and nothing is trusted from it, but it can: make the page say **Changed by you** for an item you did not change; drop that label's text from the words `spec.json` keeps (`person_words` takes it off); and, with 20 such lines, make every real change answer "You have changed this requirement 20 times already".
 - Skill and agent requirements both work; the other kinds have no items and are never awaiting approval. The hosted version gets the same route (no model call, nothing written on the server's disk), untried on a real host.
 
 ## Code and tests

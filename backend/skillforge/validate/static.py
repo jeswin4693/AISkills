@@ -170,6 +170,19 @@ def _is_hidden(cp: int) -> bool:
     return any(lo <= cp <= hi for lo, hi in _HIDDEN_RANGES)
 
 
+def is_hidden_at(text: str, i: int) -> bool:
+    """True when `text[i]` hides or reorders text: a zero-width, direction-changing or tag character, or a byte-order mark anywhere but the very start. A zero-width joiner or non-joiner
+    between two non-ASCII characters is ordinary text (emoji, Indic scripts). The check on a skill folder below and a change a person makes to a requirement (slice CM, `build/requirements.py`)
+    use this one rule, so a change is never approved that the build would then refuse."""
+    cp = ord(text[i])
+    if cp in _JOINERS:
+        before = ord(text[i - 1]) if i > 0 else 0
+        after = ord(text[i + 1]) if i + 1 < len(text) else 0
+        if before > 127 and after > 127:
+            return False
+    return _is_hidden(cp) or (cp == 0xFEFF and i > 0)
+
+
 def _check_hidden_characters(files: Mapping[str, bytes]) -> CheckResult:
     name = "no hidden or direction-changing characters in text files"
     found: list[str] = []
@@ -178,14 +191,8 @@ def _check_hidden_characters(files: Mapping[str, bytes]) -> CheckResult:
             continue
         text = _text(data)
         for i, ch in enumerate(text):
-            cp = ord(ch)
-            if cp in _JOINERS:
-                before = ord(text[i - 1]) if i > 0 else 0
-                after = ord(text[i + 1]) if i + 1 < len(text) else 0
-                if before > 127 and after > 127:
-                    continue
-            if _is_hidden(cp) or (cp == 0xFEFF and i > 0):
-                found.append(f"{rel}:{_loc(text, i)} (U+{cp:04X})")
+            if is_hidden_at(text, i):
+                found.append(f"{rel}:{_loc(text, i)} (U+{ord(ch):04X})")
     return CheckResult(name, FAILED, "found at " + ", ".join(found[:5]) + (f" and {len(found) - 5} more" if len(found) > 5 else "")) if found else CheckResult(name, PASSED)
 
 

@@ -131,6 +131,10 @@ def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_t
         assert _limit_in_doc(doc, label) == value, f"docs/edit-requirement.md states a different limit than the code for: {label}"
     for slot, rule in req.CHANGE_RULES.items():
         assert rule in doc, f"docs/edit-requirement.md does not hold the refusal sentence of {slot} word for word"
+    for word in req.NONE_WORDS:  # the words a plain "none" can be written with (the review of slice CM found three of seven missing from the doc)
+        assert f"`{word}`" in doc, f"docs/edit-requirement.md does not name the none-word {word!r}"
+    get_row = next(line for line in (ROOT / "docs" / "api.md").read_text(encoding="utf-8").splitlines() if line.startswith("| `GET /api/builds/{id}` |"))
+    assert "`edited`" in get_row, "the GET row of a session in docs/api.md does not list `edited` among its fields"  # the POST row says it too, so the row itself is read
     service_source = (ROOT / "backend" / "skillforge" / "builder" / "service.py").read_text(encoding="utf-8")
     for in_code, in_doc in (  # what service.py writes (the last one is a template: the number comes from MAX_CHANGES) and what the doc must hold
         ("There is no requirement waiting for approval in this session, so there is nothing to change.",) * 2,

@@ -130,6 +130,71 @@ def test_a_plain_none_is_refused_for_an_item_that_does_not_take_one(slot_name):
         req.read_change(slot_name, "none")
 
 
+# Review of slice CM, finding 1: several lines that are all "none" are as empty as one "none". The checklist's own none test is narrower (three exact words, no full stop), so
+# `none` on one line and `none.` on the next used to get past it for an item that must hold something.
+@pytest.mark.parametrize("slot_name, text", [
+    ("outputs", "none\nnone."),
+    ("outputs", "none\nn/a"),
+    ("outputs", "no\nno"),
+    ("outputs", "- None.\n- N/A"),
+    ("outputs", "nil\nnil\nnil"),
+    ("acceptance_criteria", "not applicable\nnot applicable"),
+])
+def test_several_lines_that_are_all_none_are_refused_for_an_item_that_does_not_take_one(slot_name, text):
+    with pytest.raises(BuildError, match='"none"'):
+        req.read_change(slot_name, text)
+
+
+@pytest.mark.parametrize("text", ["none\nnone", "n/a\nnil", "None.\n- no"])
+@pytest.mark.parametrize("slot_name", ["inputs", "constraints"])
+def test_several_lines_that_are_all_none_are_the_one_answer_none_for_the_two_items_that_take_one(slot_name, text):
+    assert req.read_change(slot_name, text) == ["none"]  # not ['none', 'none']: the requirement says "none" once
+
+
+def test_the_whole_change_is_refused_when_outputs_are_only_none_on_two_lines():
+    with pytest.raises(BuildError, match='"none"'):
+        req.apply_change(make_spec(), WORDS, "outputs", "none\nnone.")
+
+
+# Review of slice CM, finding 3: a text with a hidden character in it (a zero-width space, a right-to-left override) would be approved and then fail the build's own check
+# "no hidden or direction-changing characters in text files", because the rules are carried into SKILL.md word for word. It is refused up front, by the rule that check uses.
+HIDDEN = ["\u200b", "\u200e", "\u202e", "\u2060", "\u2066", "\U000e0041", "\ufeff"]
+
+
+@pytest.mark.parametrize("char", HIDDEN)
+@pytest.mark.parametrize("slot_name, text", [
+    ("goal", "finds duplicate functions{c} in a repository"),
+    ("constraints", "never edit files{c}"),
+    ("constraints", "none{c}"),
+])
+def test_a_hidden_or_direction_changing_character_is_refused(slot_name, text, char):
+    with pytest.raises(BuildError, match="hidden"):
+        req.read_change(slot_name, text.format(c=char))
+
+
+def test_ten_invisible_characters_are_not_a_goal():
+    with pytest.raises(BuildError, match="hidden"):
+        req.read_change("goal", "\u200b" * 10)
+
+
+def test_a_joiner_between_two_non_ascii_characters_is_ordinary_text():
+    text = "never use \U0001f468\u200d\U0001f469 as a name"  # an emoji sequence: the build's own check lets this through, so does the change
+    assert req.read_change("constraints", text) == [text]
+
+
+@pytest.mark.parametrize("sample", ["a\u200bb", "a\u200eb", "a\u202eb", "a\u2060b", "a\ufeffb", "\ufeffa", "a\u200db", "\u00e9\u200d\u00e9", "\u00e9\u200c\u00e9", "plain", "tab\there", "\u00ad", "caf\u00e9"])
+def test_the_change_refuses_exactly_what_the_builds_hidden_character_check_refuses(sample):
+    from skillforge.validate.static import FAILED, _check_hidden_characters
+
+    refused_by_build = _check_hidden_characters({"SKILL.md": sample.encode("utf-8")}).status == FAILED
+    try:
+        req.read_change("constraints", sample)
+        refused_by_change = False
+    except BuildError as exc:
+        refused_by_change = "hidden" in str(exc)
+    assert refused_by_change == refused_by_build, sample  # one rule: a change is never approved that the build would then refuse
+
+
 def test_an_unknown_item_is_refused():
     with pytest.raises(BuildError, match="colour"):
         req.read_change("colour", "red")
@@ -280,7 +345,6 @@ def test_an_agent_requirement_can_be_changed_too():
 
 @pytest.mark.parametrize("slot_name, text, rule", [
     ("goal", "too short", "10 characters"),
-    ("outputs", "none\nn/a", "produce"),
     ("acceptance_criteria", "- short\n- tiny", "10 characters"),
     ("failure_behavior", "stop", "5 characters"),
 ])

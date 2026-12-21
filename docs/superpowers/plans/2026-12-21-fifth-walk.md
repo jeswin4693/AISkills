@@ -45,7 +45,20 @@ Since the fourth walk, slice CO was built: the 409 "not saved" notice, the closi
 
 ## Gates
 
-**Not measured yet when this record was first pushed.** The one full run of every gate with the live tests (`python scripts\gates.py --live`, in the clean clone, on commit `2ab1cfe`) was still running; its numbers are added to this section in the next commit. The earlier run on `4a3e331` (stopped on purpose, before the fixes of this slice) had passed web 1,243, backend 10,237 passed and 48 skipped, and browser 230 of 230.
+One full run of every gate with the live tests (`python scripts\gates.py --live`, in the clean clone `C:\dev\walk5`, on commit `2ab1cfe`), started 17:14:46 and ended 18:06:25 on 2026-12-21. The tool printed `ALL GATES passed` and exited 0.
+
+| Gate | Result | Time |
+|---|---|---|
+| web typecheck | passed | 0:14 |
+| web unit tests | passed, 1,243 | 0:27 |
+| backend tests | passed, 10,433 passed and 51 skipped | 12:42 |
+| browser (Edge) | passed, 230 of 230 | 4:57 |
+| Linux git | passed, 10,354 passed and 130 skipped | 5:11 |
+| live tests (real Docker sandbox, real network) | passed, 63 passed | 28:09 |
+
+The tool printed the reasons for the 51 skipped backend tests: 21 need the internet, 10 need a Windows file name this system cannot hold (a trailing space, a tab, a quote, a backslash or a line break), 3 need symbolic links this account cannot create. `npm run e2e:phone` (the hosted sign-in at phone size) is in no mode and was not run: the hosted version is out of the owner's local scope.
+
+Only documentation changed after `2ab1cfe` (this record, the README line and the roadmap row). An earlier run on `4a3e331` (stopped on purpose when the closing audits found defects, before the fixes of this slice) had passed web 1,243, backend 10,237 passed and 48 skipped, and browser 230 of 230.
 
 ## What this walk did not cover
 

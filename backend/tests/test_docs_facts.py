@@ -74,6 +74,19 @@ def test_no_document_holds_an_unfilled_template_placeholder():
     assert len(DOCS) > 150  # the guard is reading the docs folder and its sub-folders, not a short glob
 
 
+def test_the_fifth_walk_gate_numbers_are_filled_in_all_three_places_and_no_interim_sentence_is_left():
+    # The README line, the roadmap row and the walk record each said "the numbers are added in the next commit" while the
+    # one full run was going. The measured numbers are the tool's own printout (`ALL GATES passed on commit 2ab1cfe`).
+    files = [ROOT / "README.md", ROOT / "docs" / "roadmap.md", ROOT / "docs" / "superpowers" / "plans" / "2026-12-21-fifth-walk.md"]
+    interim = ["was still running when this was pushed", "numbers are added in the next commit", "Not measured yet when this record"]
+    measured = ["10,433 passed and 51 skipped", "10,354 passed and 130 skipped", "63 passed", "230 of 230", "1,243"]
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        name = path.name
+        assert not [s for s in interim if s in text], f"{name} still holds an interim sentence"
+        assert not [s for s in measured if s not in text], f"{name} lacks a measured number: {[s for s in measured if s not in text]}"
+
+
 def test_the_stop_a_job_doc_names_the_routes_and_the_server_sentences():
     """Slice CK (docs/stop-a-job.md): the doc names the three stop routes the API really declares and the three sentences the server writes, WORD FOR WORD. The sentences are read from the code, so
     changing one there without the doc fails here; the roadmap must link to the doc."""

@@ -60,6 +60,10 @@ all in code (`build/requirements.py`, `tests/test_answer_labels.py`):
   it, still counts.
 - The extraction prompt (skill and agent) tells the model what a label is and that it is not to be quoted. That is a request, not a guarantee: the rules above are what hold.
 
+**A change you make yourself has its own label (slice CM, [edit-requirement.md](edit-requirement.md)).** On **Check the requirement** you can replace one item. The text is stored behind `[change to <item>] ...`, written by code, never
+your words (`person_words` takes both kinds of label off), and never read as the answer to a question (`settle_none_answers` reads `[answer to ...]` lines only). The text is its own quote, and the same `quote_is_theirs` rule and the same
+`check_completeness` that judge the model's reading must accept it, or nothing is saved.
+
 Both the command line (`--answers`) and the web builder store the same labelled text, so there is no new column or migration.
 
 Up to three rounds of questions, then it stops and names what is still missing. Nothing is built until you

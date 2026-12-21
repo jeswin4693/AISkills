@@ -648,6 +648,17 @@ A **build** (Builder), a **suggestion run** (Repository page) and a **behaviour 
 - **Tests and review:** backend 9,792 passed / 48 skipped (one after another), web 1,145 with a clean typecheck, browser 224 of 224, Linux git 9,711 passed, live 63; 14 deliberate breaks, all caught; one independent review found one Important defect (a Stop pressed as the job finishes could overwrite its finished result), fixed test-first. **Not a clean all-gates run:** one older timing test failed twice in the 6-worker backend gate on a slow machine and passes alone and in the one-after-another run ([the doc](docs/stop-a-job.md) has the numbers).
 - **Limits, plainly:** a stop is not instant (a model request already sent finishes first, then its answer is thrown away); a build looks at the flag only at its start and its model calls, not before its scripts run; the Testing Lab's runs cannot be stopped yet; the hosted version gets the same routes, untried on a real host.
 
+## Change one item of the requirement (slice CM)
+
+On **Check the requirement** each of the six items the Builder read from your words has a **Change** button, so one wrong item no longer means **Start over**
+([doc](docs/edit-requirement.md), [design](docs/superpowers/specs/2026-12-18-edit-requirement-design.md)).
+
+- **What it does:** **Change** opens a box holding the item's present text (a list item is one entry on each line). **Save change** replaces that one item. The item then says **Changed by you** and shows your text as "Your words". **Approve and build** waits while a box is open, so what you typed is never left out of what you approve.
+- **No model, no job, no allowance:** `POST /api/builds/{id}/requirement` with `{slot, text}`, only while the session awaits approval. Your text is its own evidence: code reads it into the item, stores it behind a label it writes (`[change to constraints] ...`, never counted as your words), and the same `quote_is_theirs` rule and `check_completeness` that judge the model's reading must accept it, or nothing is saved. A refusal says which rule ("That change would leave the goal unanswered: it needs at least 10 characters.").
+- **Safe against a race:** the change is one conditional write under the lock that answer and approve share, so a change and an approval cannot both win (409). `spec.json` keeps your text next to the item. No new column and no migration: "Changed by you" is read from the labels in your words.
+- **Limits:** 20 entries of at most 500 characters; the goal and the failure behavior at most 1,000; at most 20 changes in a session; a plain "none" only for the inputs and the rules.
+- **Not done, on purpose:** a model does not re-read your change, so it can contradict another item (that is yours to see); the first description, a requirement already being built and the command line's prompt cannot be changed; there is no Undo (change the item again).
+
 ## Keep a suite in the plugin library (slice BH)
 
 A built suite can be **kept in the plugin library** instead of only downloaded ([doc](docs/suite-to-library.md), [the design](docs/superpowers/specs/2026-12-09-suite-to-library-design.md), [the record](docs/superpowers/plans/2026-12-09-suite-to-library-slice-bh.md)). Section 7 of the Task Plan page has a second button, **Save to the plugin library**, beside Download zip.

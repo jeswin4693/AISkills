@@ -102,3 +102,45 @@ def test_the_web_falls_back_to_the_same_three_sentences_the_server_writes():
     web = (ROOT / "frontend" / "src" / "lib" / "stopJob.ts").read_text(encoding="utf-8")
     for sentence in (STOPPED_BUILD, STOPPED_RUN, STOPPED_SCAN):
         assert f'"{sentence}"' in web, f"frontend/src/lib/stopJob.ts has no copy of: {sentence}"
+
+
+def _limit_in_doc(doc: str, label: str) -> int:
+    """The number in the first cell after `label` in a row of the limits table (`| One entry | 500 characters | ...`)."""
+    row = re.search(rf"^\| {re.escape(label)} \| ([\d,]+)", doc, re.MULTILINE)
+    assert row, f"docs/edit-requirement.md has no row for: {label}"
+    return int(row.group(1).replace(",", ""))
+
+
+def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_the_code_has():
+    """Slice CM (docs/edit-requirement.md): the route the API really declares, every limit as a number the code holds, the per-item refusal sentences of `CHANGE_RULES` and the server's own sentences, WORD FOR WORD.
+    The numbers and sentences are read from the code, so changing one there without the doc fails here; the other pages that talk about it must link to the doc and no longer say the Builder cannot edit."""
+    from skillforge.api import builds as api
+    from skillforge.build import requirements as req
+    from skillforge.builder import service
+
+    doc = (ROOT / "docs" / "edit-requirement.md").read_text(encoding="utf-8")
+    assert "/api/builds/{id}/requirement" in doc
+    assert '@r.post("/builds/{sid}/requirement")' in (ROOT / "backend" / "skillforge" / "api" / "builds.py").read_text(encoding="utf-8"), "builds.py no longer declares the route the doc names"
+    for label, value in (
+        ("Text sent in one change", api.MAX_CHANGE),
+        ("Entries in a list item", req.MAX_ENTRIES),
+        ("One entry", req.MAX_ENTRY),
+        ("The goal or the failure behavior", req.MAX_SINGLE),
+        ("Changes in one session", service.MAX_CHANGES),
+    ):
+        assert _limit_in_doc(doc, label) == value, f"docs/edit-requirement.md states a different limit than the code for: {label}"
+    for slot, rule in req.CHANGE_RULES.items():
+        assert rule in doc, f"docs/edit-requirement.md does not hold the refusal sentence of {slot} word for word"
+    service_source = (ROOT / "backend" / "skillforge" / "builder" / "service.py").read_text(encoding="utf-8")
+    for in_code, in_doc in (  # what service.py writes (the last one is a template: the number comes from MAX_CHANGES) and what the doc must hold
+        ("There is no requirement waiting for approval in this session, so there is nothing to change.",) * 2,
+        ("This session just moved on. Reload it.",) * 2,
+        ("You have changed this requirement {MAX_CHANGES} times already. Approve it, or start over.", f"You have changed this requirement {service.MAX_CHANGES} times already. Approve it, or start over."),
+    ):
+        assert in_code in service_source, f"service.py no longer says: {in_code}"  # read from the code too, so a doc cannot drift from a sentence nobody writes any more
+        assert in_doc in doc, f"docs/edit-requirement.md does not hold the sentence word for word: {in_doc}"
+    web = (ROOT / "frontend" / "src" / "components" / "builder" / "RequirementCard.tsx").read_text(encoding="utf-8")
+    assert "Save or cancel your change before you approve." in web and "Save or cancel your change before you approve." in doc
+    for page in ("api.md", "ui.md", "roadmap.md", "build.md"):
+        assert "edit-requirement.md" in (ROOT / "docs" / page).read_text(encoding="utf-8"), f"docs/{page} does not link to docs/edit-requirement.md"
+    assert "The Builder cannot edit a requirement" not in (ROOT / "docs" / "ui.md").read_text(encoding="utf-8"), "docs/ui.md still says the Builder cannot edit a requirement"

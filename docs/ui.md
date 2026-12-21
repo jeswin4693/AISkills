@@ -96,8 +96,9 @@ Choices worth knowing:
   already in the library, open its Compare page to see what got riskier.
 - **The browser test of the risk screens uses synthetic skills**, written for the test. Nobody has looked at how the
   risk box reads on a long list of changes (dozens of lines), or at how often it raises a false alarm.
-- **The Builder cannot edit a requirement.** If the reading of your words is wrong you start over with a clearer
-  description. Editing in place would need an API change.
+- **The Builder can change one item of a requirement, but not the first description or a requirement that is already being built** (slice CM, [edit-requirement.md](edit-requirement.md)): on **Check the requirement** each of the six
+  items has a **Change** button; **Save change** replaces that item with your text (no model is asked), the item says **Changed by you**, and **Approve and build** waits while a box is open. A change the checklist refuses (a goal
+  under 10 characters, outputs that are only "none") is explained and nothing is saved. A model does not re-read your change, so it can contradict another item: that is yours to see. After approval, **Start over** or **Try again**.
 - **A running build, suggestion run or behaviour scan can be stopped from its page** (**Stop this build**, **Stop**, **Stop this scan**; [stop-a-job.md](stop-a-job.md)), but not at once: the model call already sent finishes first, and the button says "Stopping…" until then. A stopped item is amber and never says "failed", keeps nothing half-done, and is run again with **Try again** / **Run it again**. The Testing Lab's runs have no Stop yet. You can also leave the page and come back: a job keeps going.
 - **Scripts in the builder** (the checkbox) have been tested over the API with a fake sandbox runner only, not through
   this page with a real sandbox.

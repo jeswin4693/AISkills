@@ -95,6 +95,21 @@ def test_a_lone_surrogate_in_one_answer_is_a_422_and_the_session_is_unchanged(ma
     assert env.get(sid)["status"] == "awaiting_answers"
 
 
+@LONE
+def test_a_lone_surrogate_in_an_answer_KEY_is_a_422_too(make, lone):
+    """Review of slice CN (A, Important 1): the check reads the keys as well as the values. A key reaches the service's own 400 sentence ("Not a question that was asked: <key>"), which cannot be
+    written out with half an emoji in it: reading only the values answered a 500 here and every other test stayed green."""
+    env = make([round_one()])
+    sid = env.start()["id"]
+    assert env.get(sid)["status"] == "awaiting_answers"
+    before, calls = stored(env, sid), len(env.mock.calls)
+    answers = {f"{TELL}{lone}": "a clean value of more than ten characters"}  # the value is clean: only the key is bad
+    r = send(env, f"/api/builds/{sid}/answers", body_of(answers=answers))
+    assert_clean_422(r, env, calls_before=calls)
+    assert stored(env, sid) == before
+    assert env.get(sid)["status"] == "awaiting_answers"
+
+
 @EMOJI_FORMS
 def test_control_a_normal_emoji_in_an_answer_is_accepted(make, escaped):
     env = make([round_one(), round_two(), draft()])

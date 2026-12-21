@@ -153,6 +153,17 @@ def test_the_edit_requirement_doc_names_the_route_the_limits_and_the_sentences_t
     assert over in doc, "docs/edit-requirement.md does not quote the sentence the page says over the limit"
     assert "This text has" in web and "the limit is" in web, "RequirementCard.tsx no longer says the over-the-limit sentence the doc quotes"
     assert "lone surrogate" in doc and "Escape" in doc and "whitespace-pre-line" not in doc  # the keyboard and the lone surrogate are in the doc; a CSS class is not a thing a person reads
+    # review of slice CN, three sentences of the doc were not true:
+    # 1. the box itself stops a paste at the limit (maxLength), so the over-the-limit line is for a text already in the box, never for "a paste"
+    assert "maxLength={CHANGE_MAX}" in web, "the box no longer stops typing at the limit, so the doc's sentence about a paste is no longer true"
+    assert "or a paste" not in doc and "a paste is cut at 5,000 characters" in doc, "docs/edit-requirement.md must say a paste is cut at the limit, not that it can show the over-the-limit line"
+    # 2. the page reloads on ANY 409 (it never reads the sentence) and keeps the box only when the reloaded session still awaits approval; the doc says so with the sentence the server gives in that case
+    assert "The saved requirement cannot be read, so it cannot be changed." in service_source and "The saved requirement cannot be read, so it cannot be changed." in doc
+    assert "if the server says *This session just moved on. Reload it.*" not in doc, "the page reloads on any 409, not only on one sentence"
+    assert "keeps the box open" in doc and "still waiting for approval" in doc, "the doc does not say the box stays when the reloaded session is still awaiting approval"
+    # 3. for the outputs and the acceptance criteria the checklist's none test IS the one the change uses now (slice CN), so the doc may not call it narrower
+    assert "is narrower" not in doc, "docs/edit-requirement.md still says the checklist's none test is narrower"
+    assert "the goal and the failure behavior" in doc.split("A plain \"none\"")[1].split("3. **The text is its own evidence.**")[0], "docs/edit-requirement.md does not say which two items the checklist leaves to this check"
     for page in ("api.md", "ui.md", "roadmap.md", "build.md"):
         assert "edit-requirement.md" in (ROOT / "docs" / page).read_text(encoding="utf-8"), f"docs/{page} does not link to docs/edit-requirement.md"
     assert "The Builder cannot edit a requirement" not in (ROOT / "docs" / "ui.md").read_text(encoding="utf-8"), "docs/ui.md still says the Builder cannot edit a requirement"

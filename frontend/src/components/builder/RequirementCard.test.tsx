@@ -242,6 +242,17 @@ describe("RequirementCard: Escape and the box while it saves", () => {
     expect(box().value).toBe("never edit files\nalways ask first");
   });
 
+  it("only Escape closes the box: any other key typed in it leaves the box open with its text (review of slice CN, A, Important 2)", () => {
+    const onSession = vi.fn();
+    render(<RequirementCard session={session()} onSession={onSession} />);
+    open("Rules it must respect");
+    typeInto(/Rules it must respect/, "something else");
+    for (const key of ["a", "Enter", "Tab", "ArrowDown", " "]) fireEvent.keyDown(box(), { key, code: key });
+    expect(screen.queryByRole("textbox")).not.toBeNull(); // the first letter a person types must never throw their text away
+    expect(box().value).toBe("something else");
+    expect(onSession).not.toHaveBeenCalled();
+  });
+
   it("the textarea is read-only while a save is in flight, and is editable again when the server refuses", async () => {
     const d = deferred<BuildSession>();
     vi.spyOn(api, "changeRequirement").mockReturnValue(d.promise);

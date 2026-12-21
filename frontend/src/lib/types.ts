@@ -501,6 +501,8 @@ export interface BuildSession {
   with_scripts: boolean;
   questions: Question[];
   spec: RequirementSpec | null;
+  /** The items of the requirement the person changed themselves (slice CM), in the checklist's order. Absent from servers that do not record it. */
+  edited?: string[];
   result: BuildResultInfo | null;
   error: string;
   retryable: boolean;

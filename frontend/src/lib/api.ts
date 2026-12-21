@@ -348,6 +348,8 @@ export const api = {
     }),
   answer: (id: string, answers: Record<string, string>) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/answers`, { answers }),
   approve: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/approve`, {}),
+  /** Change ONE item of the requirement that waits for approval (slice CM). No model is asked: the server reads the text into the item, and the checklist still judges. It answers with the session; a refusal (400) says which rule. */
+  changeRequirement: (id: string, slot: string, text: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/requirement`, { slot, text }),
   retry: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/retry`, {}),
   /** Ask a working build to stop (slice CK). It answers with the session as it is now, still `working`; it ends as `stopped` when the model call in flight returns, so keep polling. 409 when it is not working. */
   stopBuild: (id: string) => post<BuildSession>(`/api/builds/${encodeURIComponent(id)}/stop`, {}),

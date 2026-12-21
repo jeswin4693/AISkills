@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
 import {
-  DEFAULT_SLOTS, conversationalKinds, withArticle, activityText, answersToSend, canSendAnswers, elapsedSeconds, kindLabel, kindNoun, parseTests, progressSteps, showKindPicker, slotsOf,
+  CHANGE_HINT, CHANGE_MAX, DEFAULT_SLOTS, SLOT_ORDER, canSaveChange, changeText, isChanged,
+  conversationalKinds, withArticle, activityText, answersToSend, canSendAnswers, elapsedSeconds, kindLabel, kindNoun, parseTests, progressSteps, showKindPicker, slotsOf,
   specRows, statusInfo, tokenLine, traceability, usageText,
 } from "./builder";
 import type { KindInfo, RequirementSpec, TestCase } from "./types";
@@ -304,5 +305,48 @@ describe("kinds that are composed and not described", () => {
   it("shows the builder's picker only when there is a real choice between described kinds", () => {
     expect(showKindPicker([skill, plugin])).toBe(false); // a plugin is never an option there
     expect(showKindPicker([skill, agent, plugin])).toBe(true);
+  });
+});
+
+// Slice CM (docs/edit-requirement.md): change one item of the requirement on "Check the requirement".
+describe("changing one item of the requirement", () => {
+  it("puts an item into the box with one entry on each line", () => {
+    expect(changeText(["never edit files", "show amounts with two decimals"])).toBe("never edit files\nshow amounts with two decimals");
+    expect(changeText(["one sentence"])).toBe("one sentence");
+    expect(changeText([])).toBe("");
+  });
+
+  it("knows which items the person changed, and says none changed when the server does not say", () => {
+    expect(isChanged({ edited: ["constraints"] }, "constraints")).toBe(true);
+    expect(isChanged({ edited: ["constraints"] }, "goal")).toBe(false);
+    expect(isChanged({ edited: [] }, "goal")).toBe(false);
+    expect(isChanged({}, "goal")).toBe(false); // a server that does not record it
+  });
+
+  it("lets a change be saved only when it says something and is not what is already there", () => {
+    expect(canSaveChange("", ["a rule"])).toBe(false);
+    expect(canSaveChange("  \n ", ["a rule"])).toBe(false);
+    expect(canSaveChange("a rule", ["a rule"])).toBe(false);
+    expect(canSaveChange("  a rule \n", ["a rule"])).toBe(false); // the same words, only the spaces differ
+    expect(canSaveChange("a better rule", ["a rule"])).toBe(true);
+    expect(canSaveChange("a rule", [])).toBe(true); // an item nothing was recorded for can be filled in
+  });
+
+  it("says what to type for each of the six items, and offers none only where the server takes it", () => {
+    for (const slot of SLOT_ORDER) expect(CHANGE_HINT[slot].length).toBeGreaterThan(10);
+    expect(SLOT_ORDER.filter((slot) => /"none"/.test(CHANGE_HINT[slot]))).toEqual(["inputs", "constraints"]); // backend: NONE_SLOTS
+  });
+
+  it("stops a text at the server's limit", () => {
+    expect(CHANGE_MAX).toBe(5000); // backend/skillforge/api/builds.py MAX_CHANGE
+  });
+
+  it("sends the item and the text with the names the API expects, to the session's own address", async () => {
+    const f = vi.fn().mockResolvedValue(new Response(JSON.stringify({ id: "s1" }), { status: 200 }));
+    vi.stubGlobal("fetch", f);
+    await api.changeRequirement("s1", "constraints", "never edit files\nalways ask first");
+    expect(String(f.mock.calls[0][0])).toMatch(/\/api\/builds\/s1\/requirement$/);
+    expect(f.mock.calls[0][1].method).toBe("POST");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ slot: "constraints", text: "never edit files\nalways ask first" });
   });
 });

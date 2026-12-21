@@ -63,6 +63,37 @@ export function specRows(spec: RequirementSpec, slots: SlotInfo[] = DEFAULT_SLOT
   });
 }
 
+// ---- changing one item of the requirement (slice CM, docs/edit-requirement.md) ----
+
+/** What the person is told to type for each item. "none" is offered only for the two items the server takes it for (the inputs and the constraints: backend NONE_SLOTS). */
+export const CHANGE_HINT: Record<string, string> = {
+  goal: "One or two sentences: what it should do.",
+  inputs: 'One input on each line. Say "none" if it receives nothing.',
+  outputs: "One thing it produces on each line.",
+  constraints: 'One rule on each line. Say "none" if there are none.',
+  acceptance_criteria: "One checkable result on each line, for example how a report must look.",
+  failure_behavior: "What it should do when something goes wrong, in a sentence.",
+};
+
+/** The longest text the server takes for one change (backend MAX_CHANGE). */
+export const CHANGE_MAX = 5000;
+
+/** An item as the box holds it: one entry on each line (a single text is one line). */
+export function changeText(values: string[]): string {
+  return values.join("\n");
+}
+
+/** Did the person change this item themselves? A server that does not say which items were changed is read as none. */
+export function isChanged(session: { edited?: string[] }, slot: string): boolean {
+  return session.edited?.includes(slot) ?? false;
+}
+
+/** A change can be saved when it says something and is not what the item already holds (only the spaces differing is not a change). */
+export function canSaveChange(text: string, values: string[]): boolean {
+  const typed = text.trim();
+  return typed !== "" && typed !== changeText(values).trim();
+}
+
 type Tone = "info" | "ok" | "warn" | "bad" | "neutral";
 
 export function statusInfo(status: BuildStatus): { label: string; tone: Tone } {

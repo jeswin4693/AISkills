@@ -19,6 +19,13 @@ TestKind = Literal["positive", "negative", "edge"]
 SLOTS = ("goal", "inputs", "outputs", "constraints", "acceptance_criteria", "failure_behavior")
 
 
+class BuildError(Exception):
+    """The build stopped for a reason the user can act on. Nothing misleading was written.
+
+    It is defined here, the lowest layer of the build code, so the requirement rules (`requirements.py`) can raise it without a circular import;
+    `pipeline.py` imports it from here, so `from ...pipeline import BuildError` still works everywhere."""
+
+
 # ---- extraction: what the model returns while reading the person's words -----------------------------
 
 

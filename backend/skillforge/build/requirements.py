@@ -7,13 +7,14 @@ answered only if the person's own words (verified as a quote) support it.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 
 from ..providers.base import LLMProvider
 from ..providers.retry import generate_with_retry
 from ..ai.tasks import Task
-from .models import SLOTS, Extraction, RequirementSpec
+from .models import SLOTS, BuildError, Extraction, RequirementSpec
 
 QUESTIONS = {
     "goal": "In one or two sentences, what should this skill do?",
@@ -84,16 +85,22 @@ def normalise(text: str) -> str:
 
 NONE_WORDS = frozenset({"none", "n/a", "na", "nothing", "no", "nil", "not applicable"})
 NONE_SLOTS = ("inputs", "constraints")  # the two questions that tell the person to say "none"
-_LABELLED_LINE = re.compile(r"(?m)^\[answer to (" + "|".join(SLOTS) + r")\] (.*)$")
+_LABELLED_LINE = re.compile(r"(?m)^\[answer to (" + "|".join(SLOTS) + r")\] (.*)$")  # an ANSWER only: a change is never read as the answer to a question
+_ANY_LABEL = re.compile(r"(?m)^\[(?:answer|change) to (?:" + "|".join(SLOTS) + r")\] ")  # both labels code writes (a change: slice CM, below)
 
 
 def label_answer(slot: str, text: str) -> str:
     return f"[answer to {slot}] {text}"
 
 
+def label_change(slot: str, text: str) -> str:
+    """The person's own change to one item, stored behind a label code writes (never the person's words, like the label of an answer)."""
+    return f"[change to {slot}] {text}"
+
+
 def person_words(words: str) -> str:
-    """The person's own words: the labels code put in front of their answers are taken away, and nothing else is touched."""
-    return re.sub(r"(?m)^\[answer to (?:" + "|".join(SLOTS) + r")\] ", "", words)
+    """The person's own words: the labels code put in front of their answers and changes are taken away, and nothing else is touched."""
+    return _ANY_LABEL.sub("", words)
 
 
 def is_none_word(text: str) -> bool:
@@ -232,3 +239,95 @@ def check_completeness(spec: RequirementSpec, *, skill_only: bool = True) -> Com
 def questions_for(missing: list[str], questions: Mapping[str, str] | None = None) -> list[Question]:
     wording = questions or QUESTIONS
     return [Question(slot, wording[slot]) for slot in SLOTS if slot in missing]
+
+
+# ---- the person changes one item themselves (slice CM) --------------------------------------------------------------------------------------------
+# On "Check the requirement" a person can replace the one item that was read wrongly. No model is asked. Code reads the text into the item (`read_change`); the text is the
+# person's own words, so it is its own evidence (the same `quote_is_theirs` rule that judges every model quote must accept it); and completeness is still the checklist
+# above (`check_completeness`): a change that would leave the item unanswered is refused, in words, and nothing is saved. It is stored behind a label code writes
+# (`[change to constraints] ...`), like an answer, so it is never counted as the person's words and is never mistaken for the answer to a question.
+
+MAX_ENTRIES = 20  # entries in a list item, one on each line
+MAX_ENTRY = 500  # characters in one entry
+MAX_SINGLE = 1000  # characters in the goal or the failure behaviour
+SINGLE_SLOTS = ("goal", "failure_behavior")  # one sentence each; the other four items are lists
+_BULLET = re.compile(r"^[-*•](?:\s+|$)")  # a dash, star or dot is a bullet only with a space after it: "-5 degrees" is a rule, not a bullet
+_LABEL_START = re.compile(r"^\[(?:answer|change) to (?:" + "|".join(SLOTS) + r")\]")
+_LINE_BREAKS = "\t\r\n"  # the only control characters that are ordinary text
+
+# What `check_completeness` asks of each item, in words, for the refusal of a change that would leave it unanswered.
+CHANGE_RULES = {
+    "goal": "it needs at least 10 characters.",
+    "inputs": 'it cannot be empty (write "none" if it receives nothing).',
+    "outputs": 'a skill has to produce something, and "none" is not an output.',
+    "constraints": 'it cannot be empty (write "none" if there are no rules).',
+    "acceptance_criteria": 'at least one criterion needs 10 characters or more, and "none" does not count.',
+    "failure_behavior": "it needs at least 5 characters.",
+}
+
+
+def read_change(slot: str, text: str) -> list[str] | str:
+    """Read the text a person typed for one item into that item's values: a list for the four list items (one entry for each non-blank line, a leading `- `, `* ` or
+    `• ` dropped), one sentence (the lines joined) for the goal and the failure behaviour. Pure: nothing is stored. Raises `BuildError`, in words, for an unknown item, no
+    text, a control character, a line that starts like one of code's labels, more entries or longer entries than the limits, and a plain "none" for an item that does not
+    take one (only the inputs and the constraints do)."""
+    if slot not in SLOTS:
+        raise BuildError(f'"{slot[:40]}" is not one of the items of the requirement.')
+    if any(unicodedata.category(c) == "Cc" and c not in _LINE_BREAKS for c in text):
+        raise BuildError("The text has a control character in it (an invisible character that is not a space or a line break). Remove it and try again.")
+    lines = [line.strip() for line in text.splitlines()]
+    if any(_LABEL_START.match(line) for line in lines):
+        # code's labels are never the person's: a line they wrote must not be able to pose as the answer to, or the change of, another item
+        raise BuildError('A line cannot start with "[answer to ...]" or "[change to ...]": the program writes those labels itself. Start the line another way.')
+    lines = [line for line in lines if line]
+    if slot in SINGLE_SLOTS:
+        sentence = " ".join(lines)
+        if not sentence:
+            raise BuildError("Write the new text for this item.")
+        if len(sentence) > MAX_SINGLE:
+            raise BuildError(f"This item can have at most {MAX_SINGLE:,} characters; the text has {len(sentence):,}.")
+        if is_none_word(sentence):
+            raise BuildError(_no_none())
+        return sentence
+    entries = [entry for entry in (_BULLET.sub("", line) for line in lines) if entry]
+    if not entries:
+        raise BuildError("Write the new text for this item.")
+    if len(entries) > MAX_ENTRIES:
+        raise BuildError(f"This item can have at most {MAX_ENTRIES} entries, one on each line; the text has {len(entries)}.")
+    longest = max(len(entry) for entry in entries)
+    if longest > MAX_ENTRY:
+        raise BuildError(f"One entry can have at most {MAX_ENTRY:,} characters; the longest has {longest:,}. Put one rule on each line.")
+    if len(entries) == 1 and is_none_word(entries[0]):
+        if slot in NONE_SLOTS:
+            return ["none"]
+        raise BuildError(_no_none())
+    return entries
+
+
+def _no_none() -> str:
+    return 'This item needs a real answer: "none" is not one for it (only the inputs and the constraints can be "none").'
+
+
+def apply_change(spec: RequirementSpec, words: str, slot: str, text: str) -> tuple[RequirementSpec, str, str]:
+    """Replace one item with the person's own text. Returns `(new requirement, new words, a note)`; `spec` and `words` are never touched.
+
+    The item's values are read from the text (`read_change`), its quote becomes the text itself, and the person's words grow by the change behind its label, so
+    `user_words` holds the person's words with the change in them (and never the label). Two things are then judged by code, and either one refusing raises
+    `BuildError` with nothing returned: the checklist (`check_completeness` must not name this item as missing) and the quote (`quote_is_theirs`, the rule for every
+    model quote, must accept it; a plain "none" is its own quote, as in `settle_none_answers`: the three-letter floor is for a model's quote, which can match anywhere).
+    Only the kind is not asked about: the person already chose what to build."""
+    values = read_change(slot, text)
+    typed = text.strip()
+    new_words = words + "\n" + label_change(slot, typed)
+    new_spec = spec.model_copy(deep=True)
+    setattr(new_spec, slot, values)
+    new_spec.quotes[slot] = typed  # nothing the model wrote stands behind a changed item
+    new_spec.user_words = person_words(new_words)
+    name = slot.replace("_", " ")
+    if slot in check_completeness(new_spec).missing:  # only `.missing` is read: the kind (a blocker) is not asked about here, the person already chose what to build
+        raise BuildError(f"That change would leave the {name} unanswered: {CHANGE_RULES[slot]}")
+    source = normalise(new_spec.user_words)
+    backed = normalise(typed) in source if values == ["none"] else quote_is_theirs(typed, source)
+    if not backed:
+        raise BuildError("That text is too short to count as your own words (at least 3 characters). Write a little more.")
+    return new_spec, new_words, f"{slot}: you changed this item yourself; your words now back it (no model was asked)."

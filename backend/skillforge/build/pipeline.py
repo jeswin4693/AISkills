@@ -12,7 +12,7 @@ from ..evaluate import EvalReport, LoadedSkill, eval_checks, needs_tools_reason,
 from ..providers.base import LLMProvider, ProviderError
 from .architect import criteria_ids, design
 from .checks import FAILED, NOT_RUN, SLUG, CheckResult, check_rendered, not_run_checks, run_checks
-from .models import Provenance, RequirementSpec, Script, ScriptCase, SkillDefinition, SkillDraft
+from .models import BuildError, Provenance, RequirementSpec, Script, ScriptCase, SkillDefinition, SkillDraft
 from .quality import TokenCost, clean_triggers, compose_description, quality_checks, quality_warnings, rendered_quality, token_cost
 from ..sandbox import probe_sandbox
 from ..validate import validate_files
@@ -28,10 +28,6 @@ def sandbox_note(probe: Callable[[], object] | None = None) -> str:
     except Exception as exc:  # noqa: BLE001
         return f"unknown ({type(exc).__name__})"
     return f"{'available' if s.available else 'unavailable'}. {s.reason}"
-
-
-class BuildError(Exception):
-    """The build stopped for a reason the user can act on. Nothing misleading was written."""
 
 
 class NeedAnswers(BuildError):

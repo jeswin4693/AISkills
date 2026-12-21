@@ -10,7 +10,7 @@ Repository page  --path-->  analyze (graph, no model)  --> numbers a person can 
       +--> "Ask for ideas" --> a suggestion run (the model, in the background, polled; kept in the database)
                                    |  every idea cites graph nodes that exist (checked by code)
                                    v
-                          "Build this skill"  (the requirement is the model's wording; the person can change it)
+                          "Build this as a skill"  (the requirement is the model's wording; the person can change it)
                                    |
                                    v   Builder session with a seed {repo, focus, cited places}
                           questions, approval, build   ...as always

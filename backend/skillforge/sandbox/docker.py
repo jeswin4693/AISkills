@@ -14,6 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PureWindowsPath
 
 from ..cancelled import Cancelled  # noqa: F401  (the one class lives in its own module since slice CK, so `ai/` can raise it too; `skillforge.sandbox.Cancelled` is the same object)
@@ -540,3 +541,76 @@ def run_install(
     out, t1 = _clip(proc.stdout, limits.max_output_bytes)
     err, t2 = _clip(proc.stderr, limits.max_output_bytes)
     return InstallRun(RunResult(proc.returncode, out, err, False, t1 or t2), killed_for)
+
+
+# ---- containers a stopped server left behind (slice CP, docs/sandbox-wsl.md) -----------------------------------------------------------------------
+
+# Both kinds of container run with `--rm` and are killed BY NAME when their time is up or a person presses Stop. If the server dies first (a crash, a closed window, a power cut) nobody kills
+# them, and a runaway script in one runs on. `serve` looks for them at start (`sweep_leftover_containers`, in a daemon thread: it never holds up the start).
+LONGEST_RUN_S = max(Limits().timeout_s, INSTALL_LIMITS.timeout_s)  # the longest any sandbox run is given: a test guards that no other `Limits(timeout_s=...)` in the code is longer
+LEFTOVER_MARGIN_S = 300  # on top: a slow start of a container, a busy machine
+LEFTOVER_AFTER_S = LONGEST_RUN_S + LEFTOVER_MARGIN_S  # a younger container may belong to a live server of ANOTHER data folder: it is never touched
+LEFTOVER_NAME = re.compile(r"^skillforge-(?:install-)?[0-9a-f]{12}\Z")  # exactly the two names made above; a person's own container called `skillforge-something` is not matched
+SWEEP_CALL_TIMEOUT_S = 10  # every docker command the sweep runs
+_DOCKER_TIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\Z")  # RFC 3339, the way Docker writes a time
+
+
+def _docker_time(text: str) -> datetime | None:
+    """A time as Docker writes it (`Z` or an offset, up to nine digits after the second) as an instant, or None when it is not one. A time before the year 2000 is "never started": None too."""
+    found = _DOCKER_TIME.match(text.strip())
+    if found is None:
+        return None
+    try:
+        offset = found.group(7)
+        zone = timezone.utc if offset == "Z" else timezone(timedelta(hours=int(offset[1:3]), minutes=int(offset[4:6])) * (1 if offset[0] == "+" else -1))
+        when = datetime(*(int(found.group(i)) for i in range(1, 7)), tzinfo=zone)
+    except ValueError:
+        return None
+    return when if when.year >= 2000 else None
+
+
+def sweep_leftover_containers(*, probe: Callable[[], SandboxStatus] = probe_sandbox, runner: Callable = subprocess.run) -> list[str]:
+    """Kill, by name, the running containers a stopped server left: names with EXACTLY the shape of `skillforge-<12 hex>` or `skillforge-install-<12 hex>` that started more than
+    `LEFTOVER_AFTER_S` seconds ago. Returns the names it killed. Never raises, and every command has a short time limit.
+
+    It goes through the same probe and runner as a sandbox run, so with no Linux container engine it runs nothing at all (never anything on this computer). The age is worked out from the
+    engine's own clock (`docker info`), because the clock of a WSL machine can be hours off after the computer slept. A time it cannot read kills nothing."""
+    killed: list[str] = []
+    try:
+        status = probe()
+        if not status.available:
+            return killed
+
+        def ask(*args: str):
+            return runner([*status.prefix, *args], capture_output=True, timeout=SWEEP_CALL_TIMEOUT_S)
+
+        listed = ask("ps", "--filter", "name=skillforge-", "--format", "{{.Names}}")  # Docker matches the name as a pattern, so it can list more than we want: the exact shape is checked here
+        if listed.returncode != 0:
+            return killed
+        names = list(dict.fromkeys(line.strip() for line in _decode(listed.stdout).splitlines() if LEFTOVER_NAME.match(line.strip())))
+        if not names:
+            return killed
+        inspected = ask("inspect", "--format", "{{.Name}} {{.State.StartedAt}}", *names)
+        started: dict[str, datetime] = {}
+        for line in _decode(inspected.stdout).splitlines():
+            name, _, text = line.strip().partition(" ")
+            when = _docker_time(text)
+            if name.lstrip("/") in names and when is not None:  # only a name we asked about: what the engine prints is never trusted to add one
+                started[name.lstrip("/")] = when
+        if not started:
+            return killed
+        clock = ask("info", "--format", "{{.SystemTime}}")
+        now = _docker_time(_decode(clock.stdout)) if clock.returncode == 0 else None
+        if now is None:
+            return killed
+        for name in names:
+            if name in started and (now - started[name]).total_seconds() > LEFTOVER_AFTER_S:
+                try:
+                    done = ask("kill", name)
+                except (OSError, subprocess.SubprocessError):
+                    continue  # this one could not be killed (the engine did not answer in time): try the next
+                if done.returncode == 0:
+                    killed.append(name)
+    except Exception:  # noqa: BLE001 - a clean-up that must never stop a server from starting, whatever the engine or the system does
+        pass
+    return killed

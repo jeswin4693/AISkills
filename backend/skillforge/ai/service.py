@@ -23,7 +23,7 @@ from pydantic import BaseModel, ValidationError
 
 from ..cancelled import Cancelled
 from ..graph.store import data_dir
-from ..providers.base import CallOptions, Generation, LLMProvider, ProviderError, T, Usage
+from ..providers.base import TEMPORARY_KINDS, CallOptions, Generation, LLMProvider, ProviderError, T, Usage
 from .cache import FileCache, ResponseCache, cache_key
 from .policy import FALLBACK_KINDS, NO_WAIT, Decision, Policy, decide
 from .profiles import Profile, ProfileSet, load_profiles, positive_number
@@ -72,10 +72,19 @@ class _Counters:
         self.last: tuple[str, str] | None = None  # the model that gave the most recent answer
 
 
-def _clone(exc: ProviderError, message: str, secrets: tuple[str, ...]) -> ProviderError:
+def _clone(exc: ProviderError, message: str, secrets: tuple[str, ...], *, busy_before: bool = False) -> ProviderError:
     return ProviderError(
         redact(message, secrets), retryable=exc.retryable, kind=exc.kind, retry_after_s=exc.retry_after_s,
-        detail=redact(exc.detail, secrets),
+        detail=redact(exc.detail, secrets), busy_before=exc.busy_before or busy_before,
+    )
+
+
+def busy_note(names: list[str]) -> str:
+    """The sentence that ends an "No model could answer" message when an EARLIER model failed only for now (busy, limited, out of quota, no connection) and the LAST one
+    failed for a reason of its own: the first failure may pass, the last one will not, and a person must be told both (slice CP)."""
+    return (
+        f"{' and '.join(names)} could not answer only for now (busy, limited or out of quota), so waiting a little and trying again can help. "
+        "The other problem named above is separate and needs its own fix."
     )
 
 
@@ -212,17 +221,23 @@ class AIService:
                 return hit, 0
         made = [0]
         failures: list[str] = []
+        busy: list[str] = []  # the models that failed only for now (see TEMPORARY_KINDS): a wait can cure them, whatever a model after them says
         for position, candidate in enumerate(chain):
             more = position < len(chain) - 1
             who = f"{candidate.provider.name}/{candidate.provider.model}"
             try:
                 generation = self._run(candidate, task, self._tier_name(candidate, tier), schema, prompt, system, attempts, secrets, more, made)
             except ProviderError as exc:
+                if exc.kind in TEMPORARY_KINDS:
+                    busy.append(who)
                 if more and exc.kind in FALLBACK_KINDS:
                     failures.append(f"{who}: {exc}")
                     continue
                 if failures:
-                    raise _clone(exc, "No model could answer. " + " | ".join([*failures, f"{who}: {exc}"]), secrets) from exc
+                    text = "No model could answer. " + " | ".join([*failures, f"{who}: {exc}"])
+                    if busy and exc.kind not in TEMPORARY_KINDS:  # the last model's own problem would otherwise hide that the first one was only busy (and hide Retry)
+                        text += " " + busy_note(busy)
+                    raise _clone(exc, text, secrets, busy_before=bool(busy)) from exc
                 raise
             if key is not None:
                 self._store(key, generation.value)

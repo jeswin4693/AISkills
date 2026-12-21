@@ -366,10 +366,10 @@ def test_database_md_has_the_backup_section_and_names_every_folder_the_code_make
     # the version rule and the two server rules, in the words the server uses
     for sentence in (
         "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so your data was not changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.",
-        "Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.",
+        "Port {port} on {host} is already in use. If it is another SkillForge server, close that one (two servers must not use one data folder). If it is another program, pick another port with --port.",
     ):
         assert sentence in section, f"docs/database.md does not hold the sentence word for word: {sentence}"
-    assert "upgraded **in place**" in section and "forward only" in section and "no way back" in section
+    assert "upgraded **in place**" in section and "forward only" in section and "The upgrade itself cannot be undone" in section
     for option in ("SKILLFORGE_DATA_DIR", "SKILLFORGE_UI_ORIGINS", "SKILLFORGE_USAGE_KEEP_DAYS", "SKILLFORGE_WSL_DISTRO"):
         assert f"`{option}`" in section
     assert "docs/database.md#back-up-restore-move" in _read("README.md"), "README.md does not point at the section"

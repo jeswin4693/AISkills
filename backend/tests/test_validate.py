@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 
+import grammarkit
 import pytest
 
 from conftest import write_files
@@ -169,9 +170,7 @@ def test_script_syntax_is_checked_without_running_anything():
 def test_scripts_in_other_languages_are_syntax_checked_by_their_grammar(ext, good_src, bad_src):
     from skillforge.graph import languages
 
-    parser, why = languages.get_parser(languages.language_of_path(f"x.{ext}") or "")
-    if parser is None:
-        pytest.skip(f"no grammar here: {why}")
+    grammarkit.need(languages.language_of_path(f"x.{ext}") or "")  # skips with one explicit reason when the grammar cannot be loaded; fails when the grammar pack is not installed
     assert status(run(good(**{f"scripts__s_dot_{ext}": good_src})), N_PARSE) == PASSED
     assert status(run(good(**{f"scripts__s_dot_{ext}": bad_src})), N_PARSE) == FAILED
 

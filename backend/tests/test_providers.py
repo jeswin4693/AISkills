@@ -128,10 +128,10 @@ def test_adapter_sends_system_prompt_and_schema_and_parses_the_answer():
 @pytest.mark.parametrize(
     "status, body, message, retryable",
     [
-        (401, {"error": {"message": "bad key"}}, "rejected .401.. Check MY_KEY", False),
-        (404, {"error": {"message": "model retired"}}, "model retired", False),
-        (429, {"error": {"message": "no credits"}}, "no credits", False),
-        (503, {"error": {"message": "overloaded"}}, "API error 503", True),
+        (401, {"error": {"message": "bad key"}}, "rejected .HTTP 401.. Trying again will not help. Check MY_KEY in .env.", False),
+        (404, {"error": {"message": "model retired"}}, "is not available to this key .HTTP 404.. Trying again will not help. Check LLM_MODEL in .env.", False),
+        (429, {"error": {"message": "no credits"}}, "quota or credit for this key is used up .HTTP 429.", False),
+        (503, {"error": {"message": "overloaded"}}, "busy or having trouble on its side .HTTP 503.", True),
     ],
 )
 def test_adapter_maps_http_errors_to_actionable_messages(status, body, message, retryable):

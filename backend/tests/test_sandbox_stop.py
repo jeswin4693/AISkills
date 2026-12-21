@@ -47,7 +47,7 @@ def test_bounded_run_ends_the_program_when_told_to_stop(tmp_path: Path):
     started = time.monotonic()
     with pytest.raises(Cancelled):
         bounded_run([sys.executable, "-c", BEAT, str(beat)], timeout=120, cancel=stop_after(0.8))
-    assert time.monotonic() - started < 6, "a stop must not wait for the program or its time limit"
+    assert time.monotonic() - started < 30, "a stop must not wait for the program or its time limit (120 s)"  # the stop comes at 0.8 s and the run measures about 1.5 s: a bound of 30 s is slack for a busy computer
     assert beat.exists(), "the program was started and was working when the stop came"
     seen = beat.read_text()
     time.sleep(0.5)
@@ -83,7 +83,7 @@ def test_bounded_run_with_a_stop_that_never_comes_runs_as_before_and_still_times
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
         bounded_run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=1, cancel=stop)
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started < 30, "the time limit (1 s) must end the program, not wait for its 60 s"  # measured about 1.1 s
 
 
 # ---- DockerRunner ----------------------------------------------------------------------------------------------------------------------------

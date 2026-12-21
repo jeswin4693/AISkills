@@ -12,6 +12,7 @@ import time
 import pytest
 from test_ai_service import Answer, Fake, Recorder, boom, gen, service
 
+from skillforge.ai.policy import Policy
 from skillforge.ai.service import AIService, stoppable
 from skillforge.ai.tasks import Task
 from skillforge.cancelled import Cancelled
@@ -64,7 +65,7 @@ def test_a_stop_set_during_a_failing_call_ends_with_cancelled_and_is_not_retried
 def test_a_stop_ends_a_backoff_wait_at_once():
     event = threading.Event()
     provider = Fake([boom("overloaded"), boom("overloaded"), gen()])
-    svc = service(provider, sleep=time.sleep, rng=lambda: 0.0).with_stop(event)  # the default policy waits 1.5 s before the second attempt
+    svc = service(provider, sleep=time.sleep, rng=lambda: 0.0, policy=Policy(base_delay_s=20.0, jitter=0.0)).with_stop(event)  # a wait of 20 s before the second attempt (the default is 1.5 s): slack for a busy computer
     timer = threading.Timer(0.3, event.set)
     started = time.monotonic()
     timer.start()
@@ -73,7 +74,7 @@ def test_a_stop_ends_a_backoff_wait_at_once():
             svc.generate(Task.DESIGN, Answer, "q")
     finally:
         timer.cancel()
-    assert time.monotonic() - started < 1.2, "the wait ended when the stop came, not after its 1.5 s"
+    assert time.monotonic() - started < 10, "the wait ended when the stop came (0.3 s), not after its 20 s"  # 33 times the stop's own delay, and half of the wait it must not sit out
     assert len(provider.calls) == 1
 
 

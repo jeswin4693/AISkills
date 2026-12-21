@@ -3,17 +3,11 @@ a test is skipped when its grammar cannot be loaded, e.g. offline."""
 
 from __future__ import annotations
 
-import pytest
+import grammarkit
+from grammarkit import need  # a missing grammar skips with one explicit reason; a missing grammar PACK fails (tests/grammarkit.py)
 
 from skillforge.graph import languages, query
 from skillforge.graph.build import build_graph
-
-
-def need(*names: str) -> None:
-    for name in names:
-        parser, why = languages.get_parser(name)
-        if parser is None:
-            pytest.skip(f"no {name} grammar here: {why}")
 
 
 def calls(g, conf=None):
@@ -39,9 +33,7 @@ def test_levels_and_extensions_are_declared_honestly():
 
 
 def test_every_language_in_the_table_has_a_grammar_in_the_pack():
-    pack = languages._pack()
-    if pack is None:
-        pytest.skip("grammar pack not installed")
+    grammarkit.require_pack()
     missing = [n for n in set(languages.EXTENSIONS.values()) if n not in languages.BUILT_IN and n != "python"
                and n not in languages._manifest()]
     assert missing == []
@@ -217,9 +209,7 @@ def test_a_file_that_could_not_be_parsed_is_retried_after_the_grammar_arrives(re
 
 
 def test_offline_mode_refuses_downloads(monkeypatch):
-    pack = languages._pack()
-    if pack is None:
-        pytest.skip("grammar pack not installed")
+    pack = grammarkit.require_pack()
     languages._parsers.pop("zig", None)
     languages._failures.pop("zig", None)
     monkeypatch.setenv("SKILLFORGE_OFFLINE", "1")

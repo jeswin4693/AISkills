@@ -35,7 +35,7 @@ Scenario: "I want to change `compose_plugin`. What would that touch?" Use this r
 & $py -m skillforge graph duplicates ..
 & $py -m skillforge languages
 ```
-You should see: about 194 files (Python, TypeScript, TSX at "full"); `compose_plugin` called from `compose_for_keeping` and the API;
+You should see: every Python, TypeScript and TSX file of this repository (at "full"); `compose_plugin` called from `compose_for_keeping` and the API;
 `impact` says risk LOW and lists the dependents; hotspots lists `cli.py` as the riskiest file; the duplicates list shows copies
 such as `RepoGraph.callers_of` and its three neighbours. Every answer says whether a link is proven or a guess.
 
@@ -89,8 +89,8 @@ interesting part is empty; the full plan is in Part 3.
 
 ### 7. The automatic tests
 ```powershell
-& $py -m pytest -q                                                       # backend, offline (about 958; a few skip without Docker)
-cd ..\frontend; npm run typecheck; npm test                              # UI helpers (77 unit tests)
+& $py -m pytest -q                                                       # backend, offline (a few tests skip without Docker; every gate in one run: scripts\gates.py, docs/run-every-gate.md)
+cd ..\frontend; npm run typecheck; npm test                              # the web pages' unit tests
 ```
 For the real-browser suite (`npm run build` then `npm run e2e`) first stop your dev servers and make sure ports 3000 and 8000 are
 free, and set `$env:SKILLFORGE_PYTHON = $py`. The suite starts its own app with its own scratch data folder, but if something is
@@ -111,7 +111,7 @@ cd frontend; npm run dev                                                       #
 **Sanity check:** open http://127.0.0.1:3000/library. It must be empty. If you see your real skills you are looking at the normal
 app: stop everything and start again with the practice setting.
 
-The pages: **Builder**, **Library** (tabs: Skills, Agents, Plugins, MCP servers) and **Plugins**.
+The pages in the left-hand menu: Dashboard, Builder, Repository, Task Plan, Library (a tab for each kind: skills, agents, plugins and MCP servers), Testing Lab, Behaviour Scan, Quality Report, Plugins and Settings (the Repository, Task Plan, Testing Lab, Behaviour Scan and Quality Report pages are described in [ui.md](ui.md), not walked through here).
 
 ### A. Import, refuse, and the risk diff
 1. Library, Skills tab: drop `C:\dev\skillforge-try\samples\zips\try-skill-v1.zip`. You should see it kept as v1 with its checks.
@@ -166,7 +166,7 @@ This app does not make MCP servers, but it reads one before you add it to Claude
 
 ## Part 3. Needs a model key (a handful of model calls)
 
-Your `.env` already has Gemini (main) and Groq (backup). Each of these is a few calls. Check first:
+Each of these is a few model calls. Set up a model on the Settings page first, then check it:
 `& $py -m skillforge models --test` asks each model one tiny question.
 
 | What | How | You should see |
@@ -183,8 +183,7 @@ The web **Builder** history keeps past builds with a kind badge. A built skill o
 library, so you can send it through Part 2 as well.
 
 ## Not testable yet (say so, do not hunt for it)
-- Plugins that carry hooks or MCP servers (Phase 4).
-- The web pages for the graph, suggestions and Settings. Use the terminal commands in Part 1.
+- A walk through the Repository, Task Plan, Testing Lab, Behaviour Scan and Quality Report pages: this guide does not have one yet (what each page does is in [ui.md](ui.md)).
 - `eval` for agents, and a live-model run of the agent builder's own test cases.
 - The hosted version needs a Docker deploy: see [hosting.md](hosting.md). Local use is unchanged.
 

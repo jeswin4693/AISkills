@@ -5,7 +5,8 @@ reusable AI skills** from plain-English requirements.
 
 Status: **Understand, Suggest, Build (with a test harness, `eval`), Safety (static checks and a sandbox), Scripts, the skill Library (versions, risk diff, rescan), the read-only Task Plan, a local API with a database, the web UI (Builder, Library, Plugins, Repository with a drawn architecture map, and Settings), one model service with backup models, the hosted version, and the foundation for more kinds of builder (the kind registry), the Agent Builder and the Plugin Builder are built and tested (the MCP builders were built and then removed in slice AY: this app reads and checks MCP servers, it does not make them). The main paths were run live with Gemini (Groq as a backup, the hosted image in Docker).** The behavioural canary scan is built too (slice AG, below), and so is **Sign in with Google with one library per person** for the hosted version (slice AH, below), with **each person's own model key and a daily allowance on the server's model** (slice AI, below) and **limits per person with an owner's People page** (slice AJ, below), and then **a completion batch** (slice AK, below): deleting and erasing, the behaviour scan on a web page, and four smaller things. The function-level graph ("Who calls what"), the Task Plan page and the runner that proposes, checks, applies and commits a change are built too (slices AL to AZ, below). Not built, on purpose: any real host (this project is used on one computer; the hosted version was run only in Docker on this machine), and Node servers inside plugins (they went with the MCP builders in slice AY).
 See [docs/roadmap.md](docs/roadmap.md). To try every feature yourself, step by step, with sample files and a practice library that leaves
-your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
+your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md). To work on the code (the layout, the tests, the rules, how to add a provider, a language or a kind):
+[docs/developer-guide.md](docs/developer-guide.md).
 
 ```
  Repo --> UNDERSTAND --graph facts--> SUGGEST --ideas with evidence--> BUILD --> skill packages
@@ -16,7 +17,28 @@ your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
 
 The shortest way from a fresh clone to the app on your own screen. The graph and the facts-only ideas need **no key**; a model key is only for the parts that ask a model (Suggest, the Builder, the Testing Lab, the behaviour scan, the Task Plan). The steps below were done on a fresh clone in the first end-to-end walk ([the record](docs/superpowers/plans/2026-12-08-first-walk-slice-bb-task-4.md)).
 
-You need: **Python 3.13** (`uv` installs it; where `uv` comes from is under "Good to know" below), **Node 22 or newer** (Next.js 16, the web UI's framework, needs at least 20.9; the Docker image uses 22 and the owner's machine runs 24), and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
+### What a new Windows computer needs
+
+Install these first. The table says what each one is for and what happens when it is missing, because a missing tool does not stop the whole app: only the parts that use it.
+
+| Tool | Which version | What uses it | If it is missing |
+|---|---|---|---|
+| **Git** | Any recent version. An old git ignores some protections of the graph's guarded reads ([docs/guarded-git-reads.md](docs/guarded-git-reads.md) says which versions). | Getting the code (`git clone`, `git pull`); the graph's history facts; the Task Conductor's patch check and its **Put it on a new branch** step. | The graph still reads a folder (it walks the files itself) and says: "No git history, so files that change together are unknown." **Check the change** says: "git was not found on this computer, so the patch could not be tried." **Put it on a new branch** says: "git was not found on this computer." Apply, Undo and Keep use no git. Reading a public GitHub link downloads a zip and needs no git. |
+| **Python** | **Python 3.13**: everything was built and tested on it, and the Docker image uses it. The pinned packages ask for at least Python 3.11, so 3.11 and 3.12 may work, but nobody has tried them. `pyproject.toml` names no version. | The whole backend: the commands, the API, the tests. | You do not need Python on your `PATH`: `uv` installs it (Python 3.13) into the venv, and every command here uses the full path of the venv's Python. A bare `python` is the computer's own Python, which does not have this project's packages. |
+| **uv** | Any recent version. It is a Python installer from Astral, not part of Python and not part of this repository ("Good to know" below says where it comes from). | Making the venv and installing the packages (steps 1 and 2 below). | Step 1 cannot run. Install `uv` first. |
+| **Node.js** (it brings `npm`) | **Node 22.12 or newer.** Next.js, the web UI's framework, needs at least 20.9; the unit tests (vitest) need 22.12; the Docker image uses 22. | The web pages and their tests (`npm run dev`, `npm test`, `npm run e2e`). | The commands, the API and the graph work without it. Only the pages and the web tests need Node. |
+| **Docker inside WSL** | Linux containers only. Native Windows containers are refused on purpose. Setup and checks: [docs/sandbox-wsl.md](docs/sandbox-wsl.md). | Running a skill's own scripts (`build --scripts`, a script test on import), a project's own tests in **Check the change**, and installing its packages for a check. | `python -m skillforge sandbox-status` prints `UNAVAILABLE:` and says why. Those steps do not run, and never run on your computer directly. A skill whose scripts never ran is marked DRAFT. The Task Plan page says: "This server has no sandbox to check a change in." Everything else works. |
+| **A model key** | A key for one provider (Gemini has a free one with limits). | Everything that asks a model. | The pages and the commands say so plainly and say what to do. |
+
+**PowerShell says it cannot run a script.** Windows may be set to run no scripts. A `.ps1` file from this repository then stops with a message like this one:
+
+```
+File C:\path\to\AISkills\scripts\frontend-node-modules.ps1 cannot be loaded because running scripts is disabled on this system.
+```
+
+The one fix, for this single run and with no change to your settings: put `-ExecutionPolicy Bypass` in front of `-File`, for example `powershell -ExecutionPolicy Bypass -File ..\scripts\frontend-node-modules.ps1`. The only `.ps1` scripts are `scripts\frontend-node-modules.ps1` (below), `scripts\linux-tests.ps1` ([docs/linux-tests.md](docs/linux-tests.md)) and `scripts\make-try-samples.ps1` ([docs/try-it-yourself.md](docs/try-it-yourself.md)); every other command here is plain Python, `npm` or `git`.
+
+### The steps
 
 ```powershell
 # 1. Get the code and the Python side
@@ -42,16 +64,30 @@ npm install                                                          # once
 npm run dev                                                          # http://127.0.0.1:3000
 ```
 
-Good to know:
+Later sections write `python -m skillforge ...` for short: run those with the same full path as above.
+
+### Good to know
 
 - **The very first command** after installing is slower than later ones, because Python builds its caches; wait it out once.
 - **Where `uv` comes from.** `uv` is a Python installer from Astral. It is not part of Python and not part of this repository. To get it, follow the "Installation" page of the official uv documentation (docs.astral.sh/uv).
+- **Two ports, and no start script.** There is no start script for local use: you start two programs by hand (step 4). The API listens on port 8000 and only on `127.0.0.1` (`serve --port N` changes it); the pages are on port 3000 (`npm run dev` fixes `--port 3000` and `--hostname 127.0.0.1`). `deploy/start.sh` belongs to the hosted Docker image and is not used here.
 - **After every `npm install` in `frontend/`, run `powershell -File ..\scripts\frontend-node-modules.ps1`** (from `frontend/`). It matters when your copy of the repository is inside a synced folder such as OneDrive: `node_modules` is about 12,000 files and the web build keeps a cache that changes all the time, and npm puts both back as real folders on every install, so OneDrive would sync all of it. The script moves them to `C:\dev\frontend` and leaves a link (a "junction": a folder shortcut that needs no admin rights) in their place. It is safe to run at any time ([frontend/README.md](frontend/README.md)).
-- **One server at a time.** `serve` refuses to start when its port is busy ("Port 8000 on 127.0.0.1 is already in use ..."): close the other server first, or choose another port with `--port`. A second server on the same data would mark the first one's running jobs as "interrupted", which is why it refuses.
+- **One server at a time.** `serve` refuses to start when its port is busy ("Port 8000 on 127.0.0.1 is already in use ..."): close the other server first, or choose another port with `--port` if another program holds the port. A second SkillForge server on the same data folder is refused, even on another port (it would mark the first one's running jobs as "interrupted"): close the other one, or point `SKILLFORGE_DATA_DIR` at another folder.
 - **Four server options are real environment variables only:** `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` are read by `serve` only from a real environment variable (the other commands read `.env` first, so a line there would send them to another folder than the server), and `serve` stops if one is written there. In PowerShell: `$env:SKILLFORGE_UI_ORIGINS = "http://127.0.0.1:<port>"` before `serve` (you need this when you open the pages on another port than 3000; the cross-origin rule is strict on purpose). Details: [docs/settings.md](docs/settings.md).
 - **The server's log is in its window only.** `serve` prints what it logs in the window and writes no log file. To keep the log, redirect that window's output to a file in your shell.
-- **Your data is in one folder** (by default `%LOCALAPPDATA%\skillforge`): the database, your library, the builds and some caches. It only grows: sessions, builds and library versions stay until you delete them, and model-call records are kept 90 days by default. What is inside, how to back it up, restore it and move it, and how big it can get: [Back up, restore, move](docs/database.md#back-up-restore-move). The `.env` file with your keys is **not** in that folder.
-- With no model set up, the pages and the commands say so plainly and say what to do. The full setup, with the tests, is under [Setup](#setup) below.
+- **Your data is in one folder** (by default `%LOCALAPPDATA%\skillforge`): the database, your library, the builds and some caches. It only grows: what you make stays until you delete it. You can discard a build session, delete a kept plan, a Task Plan run and its checks, and a whole library entry (with every version: one version cannot be deleted alone). Testing Lab runs, behaviour scans and suggestion runs have no Delete: Testing Lab runs and scans go when you delete their library entry, suggestion runs stay. Model-call records are kept 90 days by default. What is inside, how to back it up, restore it and move it, and how big it can get: [Back up, restore, move](docs/database.md#back-up-restore-move). The `.env` file with your keys is **not** in that folder.
+- With no model set up, the pages and the commands say so plainly and say what to do. The full setup, with the tests, is under [Setup](#setup) below, and the guide for working on the code is [docs/developer-guide.md](docs/developer-guide.md).
+
+### Update to a newer version
+
+When the repository has new commits, update like this. Your `.env` (your keys) is not in git, so a pull leaves it alone.
+
+1. **Stop** the two programs: Ctrl+C in the `serve` window (it says "Ctrl+C stops it") and in the `npm run dev` window.
+2. **Back up the data folder first** (`%LOCALAPPDATA%\skillforge`, or the folder `SKILLFORGE_DATA_DIR` names): [Back up, restore, move](docs/database.md#back-up-restore-move).
+3. `git pull`
+4. Install the packages again; this only changes what the new commits changed: `uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt`
+5. In `frontend/`: `npm install`, then `powershell -File ..\scripts\frontend-node-modules.ps1` (npm puts `node_modules` back as a real folder; the script moves it out of OneDrive again). If you run the production build (`npm run build`, then `npm start`), build again.
+6. Start `serve` and `npm run dev` as in step 4 above. **The database upgrades itself when `serve` starts** (the new tables and columns are added in place, forward only, with no way back: that is why step 2 comes first). If the data folder was written by a newer version than your code, `serve` refuses to start and says so, and your data is not changed.
 
 ## Where it is going: more than skills (the Component Factory)
 
@@ -119,30 +155,46 @@ The live list, with what was verified, is [docs/roadmap.md](docs/roadmap.md).
 
 ```
 AISkills/
-├── backend/
+├── backend/                  # the Python program, its tests and its package lists
 │   ├── skillforge/graph/     # repository graph: parse, resolve, query (no AI)
 │   ├── skillforge/suggest/   # review and ideas over graph facts (AI), every suggestion cites real graph nodes
 │   ├── skillforge/build/     # requirement checklist, skill design, rendering, quality checks, scripts
 │   ├── skillforge/evaluate/  # the test harness: a skill's test cases run against a model, graded by code
 │   ├── skillforge/validate/  # static checks on any skill folder (run nothing)
 │   ├── skillforge/sandbox/   # the Linux Docker sandbox that generated scripts run in (fails closed)
+│   ├── skillforge/canary/    # the behaviour scan: what a model DOES with a skill or agent, on fake tools and planted fake secrets (docs/canary-scan.md)
 │   ├── skillforge/kinds/     # the kind registry: what the app builds (skill, agent, plugin and, library-only, MCP server) and each one's checklist
 │   ├── skillforge/hookcatalog/ # the only hooks a plugin may carry: three fixed scripts, typed options, pinned hashes
 │   ├── skillforge/library/   # versions per kind: import (checked), diff + risk diff, rescan, rollback, export, install, cite/recheck/refresh (no AI)
 │   ├── skillforge/evidence/  # the places a skill cites + the graph's facts about them, and the recheck (docs/evidence.md; no AI)
+│   ├── skillforge/guide/     # "how it works": reads a repository's README and docs and checks every quote (docs/how-it-works.md)
 │   ├── skillforge/ai/        # the one model service: model by task, retries, usage, redaction, backup models
 │   ├── skillforge/providers/ # the model adapters (Gemini, OpenAI-compatible, Anthropic) and a mock for tests
+│   ├── skillforge/settings/  # the Settings page: the list of settings, the rules for a value, the writer of .env
 │   ├── skillforge/api/       # local HTTP API (FastAPI), localhost only; the hosted mode adds a sign-in
 │   ├── skillforge/builder/   # the builder as a database-backed conversation with background jobs
 │   ├── skillforge/db/        # SQLAlchemy models + Alembic migrations (SQLite first)
-│   ├── skillforge/conductor/ # the read-only Task Plan: scope, size, process, rules, token plan
+│   ├── skillforge/conductor/ # the Task Conductor: plan, answers, approval, suite, runner, check, apply, branch commit
 │   ├── skillforge/cli.py     # `python -m skillforge ...`
 │   ├── tests/                # offline tests, no key or network needed
-│   └── scripts/              # Step 0 smoke test for the LLM provider
+│   ├── scripts/              # Step 0 smoke test for the LLM provider
+│   ├── requirements.txt      # the packages the program uses, each pinned to an exact version
+│   └── requirements-dev.txt  # the same, plus the test tools
 ├── frontend/                 # web UI: Next.js + React + TypeScript + Tailwind (talks to the API)
+│   ├── src/app/              # one folder for each page; the folder's name is the page's address
+│   ├── src/components/       # the parts the pages are made of
+│   ├── src/lib/              # plain functions: the API client and the rules (unit tested)
+│   ├── e2e/                  # the browser test: real Edge, real API, a scripted fake model
+│   └── package.json          # the scripts: dev, build, typecheck, test, e2e
 ├── docs/                     # roadmap, component factory plan, design docs per slice, decisions, environment notes
-├── Dockerfile, deploy/       # the hosted version: one image with the pages and the API
+│   └── superpowers/          # the design and the plan of each slice, and the records of the end-to-end walks
+├── scripts/                  # `gates.py` (every check in one run), the Windows .ps1 helpers, the WSL setup
+├── deploy/                   # the hosted version's web-server settings and start script (not used locally)
+├── Dockerfile                # the hosted version: one image with the pages and the API
+├── docker-compose.yml
+├── docker-compose.https.yml
 ├── .env.example
+├── CLAUDE.md                 # the rules for working here
 └── README.md
 ```
 
@@ -301,7 +353,7 @@ python -m skillforge library install my-skill --project          # or --personal
 
 Until now the main pipeline worked only from the command line. On the **Repository** page you type the full path of a folder on your computer and the page
 reads it into the code graph (no model, nothing is run), shows what the graph says, and can ask a model for **ideas that must cite code that really exists**.
-A skill or automation idea has a **Build this skill** button (its wording is the model's, and you can change it first): it starts a Builder session that remembers the
+A skill or automation idea has a **Build this as a skill** button (its wording is the model's, and you can change it first): it starts a Builder session that remembers the
 repository, and when the build ends the skill carries `evidence.json` for the places the idea cited. Saved, its library page lists that code and can **recheck** it.
 Everything that reads a folder is off in the hosted version, and the page is shown the folder's name, never its path. Details, the API and what a real run with the
 configured model showed (including a skill idea the builder refused as "an agent", which is why the wording is editable): [docs/repository-page.md](docs/repository-page.md).
@@ -693,6 +745,19 @@ Closes the items slice CN left open, and fixes what an independent audit of the 
 - **Tests and review:** the full run of every gate with the live tests (`python scripts\gates.py --live`, in a clean clone, on `2ab1cfe`) passed on 2026-12-21 (the tool printed `ALL GATES passed`, exit code 0, 51:39 in all): web typecheck, web unit tests 1,243, backend 10,433 passed and 51 skipped, browser (Edge) 230 of 230, Linux git 10,354 passed and 130 skipped, live tests 63 passed. Only documentation changed after that commit.
 - **Left:** what is still not done, and why, is in one place: the "Left after slice CO" list of [edit-requirement.md](docs/edit-requirement.md#what-it-does-not-do-on-purpose).
 
+## Robustness and honest gates (slice CP)
+
+The Important items of the closing evaluation of the app for local use. **Part is built and pushed; part is held** for a free hour ([the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md) lists both).
+
+- **One server for each data folder.** A second `serve` on the same data folder is refused, even on another port, in plain words ([database.md](docs/database.md)).
+- **Leftover sandbox containers** that a stopped server left running are killed when `serve` starts, in the background ([sandbox-wsl.md](docs/sandbox-wsl.md)).
+- **A copy of the database before an upgrade** (`skillforge.db.before-<revision>-<time>.bak`, the newest 3 are kept); if the copy cannot be made, nothing is upgraded ([database.md](docs/database.md)).
+- **When the models have a bad day:** Retry stays when the main model was only busy, a person reads one plain sentence for each kind of error (no provider text), and an expired Gemini key says to check the key ([ai-engine.md](docs/ai-engine.md)).
+- **Honest gates:** the gates tool says `unclear` for a skip reason nobody listed and shows every skip reason ([run-every-gate.md](docs/run-every-gate.md)).
+- **True documents:** a fresh-machine setup and update guide above, `api.md` with all 108 routes, a [developer guide](docs/developer-guide.md).
+- **Tests and review:** the whole backend suite ran once on the combined work of the four helpers (10,700 passed, 49 skipped, 2 expected failures, 11:10; its one failure was an older doc guard that pinned a sentence this slice made untrue, now updated) and the files edited while it ran were run again. An independent review and the one full run of every gate with the live tests are not done yet.
+- **Held:** see [the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md).
+
 ## Keep a suite in the plugin library (slice BH)
 
 A built suite can be **kept in the plugin library** instead of only downloaded ([doc](docs/suite-to-library.md), [the design](docs/superpowers/specs/2026-12-09-suite-to-library-design.md), [the record](docs/superpowers/plans/2026-12-09-suite-to-library-slice-bh.md)). Section 7 of the Task Plan page has a second button, **Save to the plugin library**, beside Download zip.
@@ -842,13 +907,14 @@ cd backend;  python -m skillforge serve     # terminal 1: the API
 cd frontend; npm run dev                    # terminal 2: the UI, at http://127.0.0.1:3000
 ```
 
-The **Repository** page reads a folder into a graph, asks for grounded ideas and starts a build from one. The **Builder** is the front door: describe a skill or an agent in a sentence (a picker at the top chooses which; nothing here builds an MCP server since slice AY), answer only
+The app opens on the **Dashboard** (what needs you, what you have, where to start). The **Repository** page reads a folder into a graph, asks for grounded ideas and starts a build from one. In the **Builder**, describe a skill or an agent in a sentence (a picker at the top chooses which; nothing here builds an MCP server since slice AY), answer only
 what is missing, approve the requirement (each line shown beside the words of yours that back it), watch it build, see which
 tests cover each way you said you would know it works, and save it. The **Plugins** page combines skills, agents, MCP servers and hooks you
 already have into one plugin, with no model. The **Library** manages what you keep, with a tab for each kind: skills, agents, plugins and MCP servers
 (the MCP servers tab only keeps and checks a server somebody else wrote): versions, files, compare, export, install, restore, all with the safety checks shown in plain words. The Builder
 needs a model: set it up on the **Settings** page (it writes `.env` for you: [docs/settings.md](docs/settings.md)) or by editing `.env` yourself. First-time setup and
-what was checked: [frontend/README.md](frontend/README.md) and [docs/ui.md](docs/ui.md). Where this project can be
+what was checked: [frontend/README.md](frontend/README.md) and [docs/ui.md](docs/ui.md). The menu has ten pages: Dashboard, Builder, Repository, Task Plan, Library, Testing Lab,
+Behaviour Scan, Quality Report, Plugins and Settings (and, on a hosted server, People for the owner); [docs/ui.md](docs/ui.md) says what each one does. Where this project can be
 genuinely different from other skill tools: [docs/differentiators.md](docs/differentiators.md).
 
 ## Use it from your phone or any computer (the hosted version)

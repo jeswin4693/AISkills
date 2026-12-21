@@ -17,6 +17,8 @@ from .redact import redact
 from .service import AIService
 
 PROMPT = "Reply with the single word ok."
+# Said by `skillforge models --test` and in docs/settings.md (a guard pins the words): a pass is a small proof. Long prompts and many calls in a row are what hit limits.
+TEST_NOTE = "One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit."
 
 
 class Ping(BaseModel):

@@ -256,7 +256,8 @@ def test_a_gate_that_exits_zero_but_wrote_no_report_is_unclear(tmp_path):
 
 
 def test_skip_reasons_of_a_passed_gate_are_kept_as_notes(tmp_path):
-    runner = FakeRunner(backend__tests_log=with_report("--junitxml=", gateskit.JUNIT_SKIPS.replace('errors="1" failures="1"', 'errors="0" failures="0"')))
+    sample = gateskit.JUNIT_SKIPS.replace('errors="1" failures="1"', 'errors="0" failures="0"').replace("no docker here", "Windows has no execute bit")  # both reasons are on the list of known ones
+    runner = FakeRunner(backend__tests_log=with_report("--junitxml=", sample))
     results, _, _ = run_all(tmp_path, runner)
     backend = next(r for r in results if r.id == "backend")
     assert backend.state == core.PASSED and backend.skip_notes[0] == "2 x needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it"

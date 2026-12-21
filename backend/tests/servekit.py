@@ -3,6 +3,9 @@
 `stub_server` swaps the four things `_run_serve` ends up starting for recorders: the folder handle (`Library`), the database and its sweeps
 (`Builder.default`), the web app (`create_app`) and the listener (`uvicorn.run`). A test then asks what was called, and in what order.
 Nothing here listens on a port, and the data folder is whatever the conftest's autouse fixture made in `tmp_path_factory`.
+
+Slice CP: `serve` also takes a lock on `<data folder>/server.lock` (serverlock.py). Some tests that use this kit clear SKILLFORGE_DATA_DIR, and the folder is then the REAL one
+of the person's computer, which no test may touch: so the lock is a recorder too (`Started.locks`), unless a test asks for the real one with `real_lock=True` (tests/test_server_lock.py).
 """
 
 from __future__ import annotations
@@ -27,16 +30,25 @@ class Started:
     libraries: int = 0
     builders: list[dict] = field(default_factory=list)
     servers: list[dict] = field(default_factory=list)
+    locks: list[tuple] = field(default_factory=list)  # (folder, port) of every lock `serve` asked for while the lock is a recorder
 
     @property
     def nothing(self) -> bool:
         return not self.order
 
 
-def stub_server(monkeypatch) -> Started:
+class _NoLock:
+    """What the recorder hands back in place of a held lock: nothing on disk, and `release` does nothing."""
+
+    def release(self) -> None:
+        pass
+
+
+def stub_server(monkeypatch, *, real_lock: bool = False) -> Started:
     import uvicorn
 
     import skillforge.api
+    from skillforge import serverlock
     from skillforge.builder import Builder
 
     for name in HOSTED_NAMES:
@@ -61,6 +73,12 @@ def stub_server(monkeypatch) -> Started:
         started.order.append("uvicorn")
         started.servers.append({"app": the_app, **options})
 
+    def lock(folder, **options):
+        started.locks.append((folder, options.get("port")))
+        return _NoLock()
+
+    if not real_lock:
+        monkeypatch.setattr(serverlock, "hold", lock)
     monkeypatch.setattr(cli, "Library", library)
     monkeypatch.setattr(Builder, "default", builder)
     monkeypatch.setattr(skillforge.api, "create_app", app)

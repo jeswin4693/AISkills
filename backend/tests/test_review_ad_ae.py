@@ -55,28 +55,39 @@ def test_a_pattern_the_guard_cannot_see_is_stopped_by_a_time_limit_and_fails_ins
     started = time.time()
     result = check_assertion(slow, "a" * 3000)
     assert not result.passed and "too long" in result.detail and "write it more simply" in result.detail
-    assert time.time() - started < 5
+    assert time.time() - started < 30  # the limit is 0.5 s and this measures about 0.5 s; without the limit the pattern never finishes, so 30 s loses nothing and a busy computer cannot trip it
 
 
 def test_the_server_keeps_working_while_a_pattern_is_being_stopped(monkeypatch):
-    monkeypatch.setattr(grade_module, "REGEX_TIMEOUT", 0.5)
-    ticks = []
-    stop = threading.Event()
+    monkeypatch.setattr(grade_module, "REGEX_TIMEOUT", 2.0)  # (slice CP: 2 s, not 0.5 s, so that a hold shows as a gap of 2 s against a bound of 1 s, not 0.5 s against 0.4 s)
 
-    def ticker():
-        while not stop.is_set():
-            ticks.append(time.time())
-            time.sleep(0.02)
+    def longest_gap_while_a_pattern_is_stopped() -> float:
+        ticks = []
+        stop = threading.Event()
 
-    t = threading.Thread(target=ticker)
-    t.start()
-    try:
-        check_assertion(regex(r"\w*\w*\w*\w*\w*\w*x"), "a" * 3000)
-    finally:
-        stop.set()
-        t.join()
-    gaps = [b - a_ for a_, b in zip(ticks, ticks[1:])]
-    assert len(ticks) > 5 and max(gaps) < 0.4  # the process was never held while the pattern ran (it ran in a child that was killed)
+        def ticker():
+            while not stop.is_set():
+                ticks.append(time.time())
+                time.sleep(0.02)
+
+        t = threading.Thread(target=ticker)
+        t.start()
+        try:
+            check_assertion(regex(r"\w*\w*\w*\w*\w*\w*x"), "a" * 3000)
+        finally:
+            stop.set()
+            t.join()
+        assert len(ticks) > 5
+        return max(b - a_ for a_, b in zip(ticks, ticks[1:]))
+
+    # A process held by the pattern shows a gap as long as the pattern ran (here 2 s), in every try. A busy computer can stall ONE try for a moment (a gap of 4.9 s was seen with 16 busy
+    # programs on 14 cores, while a quiet one measures 0.03 s), so the best of up to three tries is judged: the process was never held while the pattern ran (it ran in a child that was killed).
+    gaps: list[float] = []
+    for _ in range(3):
+        gaps.append(longest_gap_while_a_pattern_is_stopped())
+        if gaps[-1] < 1.0:
+            break
+    assert min(gaps) < 1.0, gaps
 
 
 def test_ordinary_patterns_still_judge_replies_correctly_through_the_child_process():

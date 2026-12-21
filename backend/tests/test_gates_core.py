@@ -30,10 +30,13 @@ def test_junit_groups_skip_reasons_most_common_first_and_alphabetically_among_eq
     assert core.read_junit(gateskit.JUNIT_SKIPS).skip_reasons == (("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 2), ("no docker here", 1))
 
 
-def test_junit_keeps_at_most_five_skip_reasons():
-    cases = "".join(f'<testcase classname="t" name="n{i}"><skipped type="pytest.skip" message="reason {i}">x</skipped></testcase>' for i in range(9))
-    xml = f'<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="9" tests="9">{cases}</testsuite></testsuites>'
-    assert len(core.read_junit(xml).skip_reasons) == 5
+def test_junit_keeps_every_skip_reason_up_to_a_bound_and_folds_the_rest_into_one_bucket():
+    # Slice CP: the old bound of FIVE hid 12 of the 51 skips of a real run; a reason that is not looked at cannot be judged, so every reason is kept (up to 200 different ones).
+    cases = "".join(f'<testcase classname="t" name="n{i}"><skipped type="pytest.skip" message="reason {i}">x</skipped></testcase>' for i in range(250))
+    xml = f'<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="250" tests="250">{cases}</testsuite></testsuites>'
+    counts = core.read_junit(xml)
+    assert len(counts.skip_reasons) == 201 and counts.skip_reasons[-1] == (core.OTHER_SKIP_REASONS, 50)
+    assert sum(number for _, number in counts.skip_reasons) == 250  # no skipped test is lost on the way
 
 
 def test_junit_of_a_collection_error_counts_the_error_as_failed():
@@ -201,7 +204,7 @@ def test_a_live_skip_that_names_the_switch_or_the_sandbox_is_unclear(reason):
 
 
 def test_a_live_skip_for_another_reason_is_only_shown():
-    assert core.judge(0, C(10, 0, 1, skip_reasons=(("Windows only", 1),)), live=True).state == core.PASSED
+    assert core.judge(0, C(10, 0, 1, skip_reasons=(("Windows has no execute bit", 1),)), live=True).state == core.PASSED  # a reason the project knows (gates_skips.py) and that is not the switch or the sandbox
 
 
 def test_the_same_skip_in_the_backend_gate_is_only_shown():

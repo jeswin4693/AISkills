@@ -26,8 +26,8 @@ LOCAL = "127.0.0.1"
 
 def busy_sentence(port: int, host: str = LOCAL) -> str:
     return (
-        f"Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), "
-        "or pick another port with --port."
+        f"Port {port} on {host} is already in use. If it is another SkillForge server, close that one (two servers must not use one data folder). "
+        "If it is another program, pick another port with --port."
     )
 
 

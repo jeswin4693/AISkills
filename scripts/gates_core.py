@@ -13,9 +13,12 @@ from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import gates_skips
+
 MAX_REPORT_BYTES = 50_000_000  # a report bigger than this is not read (it is "unclear"), so a runaway tool cannot fill the memory
 TAIL_BYTES = 65_536  # the last part of a log: the line a reader wants is at the end, and a log can be many megabytes
-MAX_SKIP_REASONS = 5
+MAX_SKIP_REASONS = 200  # different skip reasons kept; every one is judged against the list of known reasons (gates_skips.py), so none may be dropped. The rest are one bucket, OTHER_SKIP_REASONS
+OTHER_SKIP_REASONS = "(more different reasons than this report lists)"  # never a known reason, so a report with this many is "unclear"
 MAX_REASON_CHARS = 200
 
 
@@ -26,7 +29,7 @@ class Counts:
     total: int
     failed: int
     skipped: int
-    skip_reasons: tuple[tuple[str, int], ...] = ()  # (the reason a test gave, how many), most common first
+    skip_reasons: tuple[tuple[str, int], ...] = ()  # (the reason a test gave, how many), most common first: EVERY reason a report lists (not the top few), because judge checks each one
     claims_success: bool | None = None  # vitest's own `success` flag; None when a tool has none
 
     @property
@@ -86,8 +89,11 @@ def read_junit(text: str) -> Counts | None:
         for skip in case.findall("skipped"):
             reason = (skip.get("message") or (skip.text or "").strip() or "no reason given")[:MAX_REASON_CHARS]
             reasons[reason] += 1
-    ranked = tuple(sorted(reasons.items(), key=lambda item: (-item[1], item[0]))[:MAX_SKIP_REASONS])
-    return Counts(total=total, failed=failed, skipped=skipped, skip_reasons=ranked)
+    ranked = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
+    kept, rest = ranked[:MAX_SKIP_REASONS], ranked[MAX_SKIP_REASONS:]
+    if rest:
+        kept.append((OTHER_SKIP_REASONS, sum(number for _, number in rest)))
+    return Counts(total=total, failed=failed, skipped=skipped, skip_reasons=tuple(kept))
 
 
 _VITEST_KEYS = ("numTotalTests", "numFailedTests", "numPendingTests", "numTodoTests", "numFailedTestSuites")
@@ -184,9 +190,20 @@ def _numbers(counts: Counts) -> str:
     return text
 
 
+def _unknown_skips_sentence(strangers: list[tuple[str, int]]) -> str:
+    """What the gate says when tests were skipped for a reason the project has not accepted: the most common one is named, and how many more there are."""
+    reason, number = strangers[0]
+    hint = "If it is expected, add it to scripts/gates_skips.py."
+    if len(strangers) == 1:
+        return f'{number:,} skipped test(s) give a reason this project does not know: "{reason}". {hint}'
+    total = sum(count for _, count in strangers)
+    return f'{total:,} skipped test(s) give {len(strangers):,} reasons this project does not know; the most common is "{reason}" ({number:,}), and {len(strangers) - 1:,} other(s). {hint}'
+
+
 def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = False, expects_counts: bool = True, live: bool = False) -> Verdict:
     """The state of one gate from how its tool ended (`exit_code`, None after a timeout) and what its report said. The first rule that fits wins, in this order, and only the last gives `passed`.
-    `expects_counts=False` is for a tool that reports nothing but its exit code (the type check); `live=True` makes a skip that names the live switch or the sandbox a reason to doubt the run."""
+    `expects_counts=False` is for a tool that reports nothing but its exit code (the type check); `live=True` makes a skip that names the live switch or the sandbox a reason to doubt the run.
+    A skip whose reason is not on the project's list (gates_skips.py) is "unclear" in every gate whose report gives reasons (the pytest ones): a new unexplained skip must not hide in a pass."""
     if timed_out:
         return Verdict(FAILED, "timed out")
     if not expects_counts:
@@ -211,6 +228,9 @@ def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = Fal
         for reason, number in counts.skip_reasons:
             if _LIVE_SKIP.search(reason):
                 return Verdict(UNCLEAR, f"{number:,} live test(s) skipped, so they did not run live: {reason}")
+    strangers = gates_skips.unknown(counts.skip_reasons)
+    if strangers:
+        return Verdict(UNCLEAR, _unknown_skips_sentence(strangers))
     return Verdict(PASSED, _numbers(counts))
 
 

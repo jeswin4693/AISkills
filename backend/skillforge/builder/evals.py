@@ -42,6 +42,14 @@ CHECK_TEXT_CAP = 300  # a check's value, reason and detail: a skill saved before
 NOT_RETRYABLE = {"refused", "bad_request", "invalid_output", "too_long", "input_too_large", "budget"}  # asking again cannot help; fixing a key or a setting can
 
 
+def can_try_again(exc: ProviderError) -> bool:
+    """Is a run that failed with this error worth offering "run it again" for? Not when asking again cannot help (a refusal, a bad request, a size) and nothing was only busy.
+
+    The error's own `kind` is the LAST model's. When the main model was only busy and a backup then said "bad request" (a retired model name, say), waiting still helps the
+    main model, so `busy_before` keeps Retry open (slice CP)."""
+    return exc.busy_before or exc.kind not in NOT_RETRYABLE
+
+
 def _short(text: str) -> str:
     """A check's text for a view, with a mark where it was cut."""
     return text if len(text) <= CHECK_TEXT_CAP else text[:CHECK_TEXT_CAP] + "…"
@@ -258,7 +266,7 @@ class EvalRuns:
             report = run_eval(provider, skill, baseline=baseline, runs=runs, on_case=lambda done, total: self._progress(rid, done, total))
             self._finish(rid, "done", result=report_view(report))
         except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and running again can help; a refusal cannot
-            self._finish(rid, "failed", error=str(exc), retryable=exc.kind not in NOT_RETRYABLE)
+            self._finish(rid, "failed", error=str(exc), retryable=can_try_again(exc))
         except (BuilderError, LibraryError, NotFound) as exc:  # the version is gone or was changed on disk: said as the library says it
             self._finish(rid, "failed", error=str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server

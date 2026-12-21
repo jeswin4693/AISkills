@@ -69,6 +69,41 @@ def vitest_json(total: int = 28, passed: int | None = None, failed: int = 0, pen
 
 VITEST_OK = vitest_json()
 
+# Every skip reason of the backend run of 2026-12-21 (the commit 2ab1cfe: 10,433 passed, 51 skipped), read from that run's JUnit file, one line each. The gate's table showed only the five most common of these 16
+# (and so hid 12 skips), which is why the readers now keep every reason. Each one is a fact about this Windows machine or an opt-in switch, so the list of known reasons (scripts/gates_skips.py) must know all of them.
+REAL_BACKEND_SKIP_REASONS = (
+    ("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 21),
+    ("Windows file names cannot hold a trailing space, a tab, a quote, a backslash or a line break", 10),
+    ("this account cannot create symbolic links", 3),
+    ("this account cannot make a symbolic link", 3),
+    ("this account cannot make symbolic links", 2),
+    ("no Linux sandbox on this machine: Docker is in Windows-container mode; the sandbox needs Linux containers. WSL: WSL did not answer in time.", 2),
+    ("Windows has no execute bit", 1),
+    ("this machine cannot make a symbolic link", 1),
+    ("a case-sensitive file system treats a different spelling as a different file", 1),
+    ("this account may not create symbolic links", 1),
+    ("this system does not allow a link to be made here", 1),
+    ("libc is judged only on Linux, as npm does", 1),
+    ("this account cannot make file links here; the real container run proves it", 1),
+    ("this account may not create a link here", 1),
+    ("this account cannot make a symbolic link (the test below makes the same decision with a pretend answer)", 1),
+    ("this machine cannot create symbolic links", 1),
+)
+
+
+def junit_with_skips(reasons: list[tuple[str, int]], passed: int = 10) -> str:
+    """The JUnit file of a run that passed `passed` tests and skipped each reason the given number of times (the shape pytest writes; a reason is put in the `message`, as pytest does)."""
+    from xml.sax.saxutils import quoteattr
+
+    cases = "".join(f'<testcase classname="tests.t" name="ok{i}" time="0.1" />' for i in range(passed))
+    skipped = 0
+    for index, (reason, number) in enumerate(reasons):
+        for repeat in range(number):
+            cases += f'<testcase classname="tests.t" name="s{index}_{repeat}" time="0.0"><skipped type="pytest.skip" message={quoteattr(reason)}>x</skipped></testcase>'
+            skipped += 1
+    return (f'<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="0" skipped="{skipped}" tests="{passed + skipped}" time="1.0">'
+            f"{cases}</testsuite></testsuites>")
+
 # The first lines of `scripts/linux-tests.ps1` (the second shape adds what it prints while it builds its image for the first time) and the last line of the pytest inside the container.
 LINUX_LOG_OK = (
     "Linux tests of commit 65a9a39 on aiskills-linux-tests:d9b1d9c15892a74f : pytest -n 6\n"

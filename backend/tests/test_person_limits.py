@@ -503,7 +503,7 @@ def test_one_persons_slow_disk_walk_never_makes_another_person_wait(lw, monkeypa
         first.start()
         assert walking.wait(timeout=10), "Ada's disk walk never began"
         second.start()
-        second.join(timeout=4)
+        second.join(timeout=15)  # Bob's start takes about 0.1 s; Ada's walk is held until the `finally` below, so a start held up behind it would sit out the whole 15 s
         assert not second.is_alive(), "Bob's build start was held up behind Ada's disk walk"
     finally:
         release.set()

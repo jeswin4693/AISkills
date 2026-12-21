@@ -1,0 +1,73 @@
+"""Slice CP: guards on docs/run-every-gate.md ("Skips: a reason nobody listed is unclear").
+
+Each one reads the sentence or the number from the CODE (the gates tool, the grammar helper, the command line) and checks that the document says the same, so a change in the code that the document
+does not follow fails a test. Read-only: they open files under the repository and nothing else.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import gateskit
+import grammarkit
+
+core = gateskit.load("gates_core")
+skips = gateskit.load("gates_skips")
+
+DOC = (Path(__file__).resolve().parents[2] / "docs" / "run-every-gate.md").read_text(encoding="utf-8")
+TEXT = " ".join(DOC.split())  # the document with every line break and run of spaces made one space: a sentence broken over two lines is still found
+
+
+def test_the_doc_quotes_the_sentence_the_gate_says_for_an_unknown_skip():
+    sentence = core._unknown_skips_sentence([("<the reason>", 3)])
+    assert sentence in TEXT, "docs/run-every-gate.md must show the sentence the gate says (core._unknown_skips_sentence)"
+    assert "scripts/gates_skips.py" in sentence  # the sentence points at the file the document names
+
+
+def test_the_doc_says_how_many_different_reasons_are_read():
+    assert f"up to {core.MAX_SKIP_REASONS} different ones per report" in TEXT
+
+
+def test_the_doc_names_the_command_that_fixes_a_missing_grammar_and_the_command_exists():
+    sentence = grammarkit.explain("java", "x")
+    command = sentence.split("run: ", 1)[1]
+    assert f"`{command}`" in TEXT, "the document must name the command the skip reason names"
+    from skillforge import cli
+
+    args = cli._parser().parse_args(command.removeprefix("python -m skillforge ").split())
+    assert args.download_all is True  # the flag is real, so the advice cannot be stale
+
+
+def test_what_the_doc_says_is_not_on_the_list_really_is_not():
+    # "a missing program (git, node), a missing package, an image that was not pulled, a grammar that could not be downloaded, a git older than a test needs"
+    for claim in ("a missing program (git, node)", "an image that was not pulled", "a grammar that could not be downloaded", "a git older than a test needs", "a missing package"):
+        assert claim in TEXT, claim
+    for reason in ("git is not on this machine", "node is not installed here", "pre-pull the image first: docker pull python:3.13-slim", grammarkit.explain("java", "offline"),
+                   "GIT_NO_LAZY_FETCH needs git 2.45 or newer", "could not import 'yaml': No module named 'yaml'"):
+        assert not skips.is_known(reason), reason
+
+
+def test_what_the_doc_says_is_on_the_list_really_is():
+    for claim in ("symbolic link", "Windows file-name rules", "the opt-in switch of the real-network tests", "no Linux sandbox", "an IPv6 address the machine does not have"):
+        assert claim in TEXT, claim
+    for reason in ("this account cannot create symbolic links", "Windows file names cannot hold a trailing space, a tab, a quote, a backslash or a line break",
+                   "needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", "no Linux sandbox on this machine: Docker is not running", "this machine has no IPv6"):
+        assert skips.is_known(reason), reason
+
+
+def test_the_limit_the_doc_states_about_the_web_and_linux_gates_is_true():
+    assert "Only the gates that write a JUnit report (backend and live)" in TEXT
+    assert core.read_junit(gateskit.junit_with_skips([("Windows has no execute bit", 2)])).skip_reasons == (("Windows has no execute bit", 2),)  # a JUnit report gives reasons
+    assert core.read_vitest_json(gateskit.vitest_json(pending=2)).skip_reasons == ()  # vitest gives none
+    assert core.read_pytest_summary("5 passed, 2 skipped in 1.0s").skip_reasons == ()  # the Linux run's last line gives none
+    assert "needs `-rs` in that script" in TEXT
+
+
+def test_the_doc_puts_the_new_rule_in_the_order_of_the_judge_and_in_the_states_table():
+    assert "0 tests; all skipped; a live skip; a skip for a reason the project does not know; passed." in TEXT
+    assert "a test was skipped for a reason the project does not know" in TEXT
+    # the order is true in the code: a live skip is judged before an unknown one, and a failure before both
+    switch = "needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it"
+    both = core.Counts(total=10, failed=0, skipped=2, skip_reasons=((switch, 1), ("node is not installed here", 1)))
+    assert "did not run live" in core.judge(0, both, live=True).detail
+    assert "does not know" in core.judge(0, both).detail

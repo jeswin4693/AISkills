@@ -28,7 +28,7 @@ from .graph.build import build_graph
 from .library import Library, LibraryError, compare_with_risk, export_skill, import_skill, install_skill, rescan, rollback
 from .library.evidence import CiteReport, RefreshReport, cite, evidence_focus, recheck_version, refresh
 from .ai import service_from_env
-from .ai.doctor import check_models, describe
+from .ai.doctor import TEST_NOTE, check_models, describe
 from .providers import LLMProvider, NoModelError, ProviderError
 from .sandbox import probe_sandbox
 from .suggest.facts import collect_facts
@@ -827,7 +827,8 @@ def _check_port_free(host: str, port: int) -> None:
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             raise ValueError(
-                f"Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port."
+                f"Port {port} on {host} is already in use. If it is another SkillForge server, close that one (two servers must not use one data folder). "
+                "If it is another program, pick another port with --port."
             ) from exc
         reason = re.sub(r" \(while attempting to bind on address .*\)$", "", exc.strerror or "") or type(exc).__name__  # Python adds the address to the text: the sentence has it already
         raise ValueError(
@@ -835,13 +836,26 @@ def _check_port_free(host: str, port: int) -> None:
         ) from exc
 
 
+def _start_container_sweep() -> None:
+    """Look for sandbox containers a stopped server left running and kill the old ones (slice CP, docs/sandbox-wsl.md). In a daemon thread, so it never holds up the start (the look at
+    Docker can take seconds) and never keeps the process alive. It never raises, and with no Linux container engine it runs nothing."""
+    import threading
+
+    from .sandbox import docker
+
+    threading.Thread(target=docker.sweep_leftover_containers, name="container-sweep", daemon=True).start()  # looked up when started, so a test can put its own in its place
+
+
 def _run_serve(args: argparse.Namespace) -> int:
     import uvicorn  # only needed here, so the other commands never import the web server
 
     from .api import create_app
     from .api.builds import builder_options
+    from . import serverlock
     from .api.hosted import Hosted, HostedConfigError
     from .builder import Builder
+    from .db.database import backup_note
+    from .graph.store import data_dir
 
     try:
         hosted = Hosted.from_env(os.environ)
@@ -854,15 +868,25 @@ def _run_serve(args: argparse.Namespace) -> int:
         )
     _refuse_env_only_options()  # before the port is tried and before anything below opens the database
     _check_port_free(args.host, args.port)  # a busy port is refused here, while the database is still untouched
-    library = Library()
-    # Opens and migrates the database now, and marks work a crash left half-done. The model options are what a hosted server lets its people do about models
-    # (keep a key of their own, share the server's model up to a daily cap): without them Settings -> My model answers "cannot keep personal model keys".
-    builder = Builder.default(library, **builder_options(hosted))
-    if hosted is None:
-        print(f"SkillForge API on http://{args.host}:{args.port}/api/docs  (this machine only; Ctrl+C stops it)")
-    else:
-        print(f"SkillForge API (hosted version: sign-in required) on {args.host}:{args.port}  (Ctrl+C stops it)")
-    uvicorn.run(create_app(library, builder=builder, hosted=hosted), host=args.host, port=args.port, log_level="info")
+    # One server for each data folder (slice CP, serverlock.py): the next lines mark work a crash left half-done and remove what it left, which is WRONG while another server (on another port) is
+    # still working in this folder. The lock is the operating system's, so it is freed when this process ends, even in a crash; the `finally` frees it when serving stops or the start fails.
+    lock = serverlock.hold(data_dir(), port=args.port)
+    try:
+        library = Library()
+        # Opens and migrates the database now, and marks work a crash left half-done. The model options are what a hosted server lets its people do about models
+        # (keep a key of their own, share the server's model up to a daily cap): without them Settings -> My model answers "cannot keep personal model keys".
+        builder = Builder.default(library, **builder_options(hosted))
+        copy = getattr(getattr(builder, "db", None), "migration_backup", None)  # the copy of the database an upgrade just made (db/database.py), if it made one
+        if copy is not None:
+            print(backup_note(copy))
+        if hosted is None:
+            print(f"SkillForge API on http://{args.host}:{args.port}/api/docs  (this machine only; Ctrl+C stops it)")
+        else:
+            print(f"SkillForge API (hosted version: sign-in required) on {args.host}:{args.port}  (Ctrl+C stops it)")
+        _start_container_sweep()  # after the lock and the database, so a start that is refused does nothing more
+        uvicorn.run(create_app(library, builder=builder, hosted=hosted), host=args.host, port=args.port, log_level="info")
+    finally:
+        lock.release()
     return 0
 
 
@@ -878,7 +902,7 @@ def _render_models(info: dict, checks: list[dict] | None) -> str:
     lines.append("Keys found for: " + (", ".join(info["keys_present"]) or "none"))
     lines += [f"  note: {u['hint']}" for u in info["unused"]]
     if checks is not None:
-        lines.append("Checks (one tiny call each):")
+        lines += ["Checks (one tiny call each):", f"  note: {TEST_NOTE}"]
         for c in checks:
             who = f"{c['provider']}/{c['model']}"
             if c["ok"]:

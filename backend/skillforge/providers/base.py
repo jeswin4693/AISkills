@@ -24,21 +24,34 @@ ErrorKind = Literal[
 ]
 
 
+# The kinds that only a wait (or a new day's quota) can cure: nothing is wrong with the request, the key or the model name. When ANY model of a chain failed
+# for one of these, the run is worth trying again, whatever the last model said (a backup that answers HTTP 400 does not make the first model's busy hour permanent).
+TEMPORARY_KINDS = frozenset({"rate_limit", "quota", "overloaded", "timeout", "connection"})
+
+
 class ProviderError(Exception):
     """A provider call failed in a way the user can act on. `retryable` means asking again may succeed.
 
     `kind` says what went wrong, `retry_after_s` is how long the provider asked us to wait (when it said), and `detail` is a
-    short machine-readable reason (for invalid output: what was wrong) that may be shown back to the model."""
+    short machine-readable reason (for invalid output: what was wrong) that may be shown back to the model.
+
+    `busy_before` is set only by the AI service, on the error it raises when every model failed: an EARLIER model of the chain failed for a temporary reason
+    (see `TEMPORARY_KINDS`), although the error's own `kind` is the last model's. `waiting_helps` says whether a wait can cure it, by either."""
 
     def __init__(
         self, message: str, *, retryable: bool = False, kind: ErrorKind = "other",
-        retry_after_s: float | None = None, detail: str = "",
+        retry_after_s: float | None = None, detail: str = "", busy_before: bool = False,
     ) -> None:
         super().__init__(message)
         self.retryable = retryable
         self.kind: ErrorKind = kind
         self.retry_after_s = retry_after_s
         self.detail = detail
+        self.busy_before = busy_before
+
+    @property
+    def waiting_helps(self) -> bool:
+        return self.kind in TEMPORARY_KINDS or self.busy_before
 
 
 class NoModelError(ProviderError):

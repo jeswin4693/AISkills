@@ -59,9 +59,9 @@ Only **passed** is green.
 | passed | The gate ran, its result was read, nothing failed, at least one test passed |
 | failed | A test failed, a step failed, the tool exited with an error and no readable report, or the gate ran out of time |
 | not run | It did not start, always with the reason (left out of the set, a port in use, no Edge, `npm` missing, uncommitted changes for Linux git, interrupted) |
-| unclear | It ran, but the result cannot be trusted: no readable report; the report and the exit code disagree; 0 tests ran; every test was skipped; for the live gate a test skipped because the switch or the sandbox was missing; Linux git tested another commit than `HEAD` |
+| unclear | It ran, but the result cannot be trusted: no readable report; the report and the exit code disagree; 0 tests ran; every test was skipped; a test was skipped for a reason the project does not know ([Skips](#skips-a-reason-nobody-listed-is-unclear)); for the live gate a test skipped because the switch or the sandbox was missing; Linux git tested another commit than `HEAD` |
 
-The first rule that fits decides, in this order: timed out; no counts expected; no report; failures in the report; a failing exit code; the report's own `success: false`; 0 tests; all skipped; a live skip; passed. A run where pytest could not import a file (0 tests, 1 error) is therefore **failed**, not "0 tests".
+The first rule that fits decides, in this order: timed out; no counts expected; no report; failures in the report; a failing exit code; the report's own `success: false`; 0 tests; all skipped; a live skip; a skip for a reason the project does not know; passed. A run where pytest could not import a file (0 tests, 1 error) is therefore **failed**, not "0 tests".
 
 ## Exit codes and the last line
 
@@ -73,6 +73,20 @@ The first rule that fits decides, in this order: timed out; no counts expected; 
 
 A gate outside the chosen set (for example the browser suite in a `--quick` run) shows as not run with its reason and does not change the exit code. The last line says **ALL GATES** only when all six gates ran and passed and none was partial (a quick backend run is partial). Otherwise it says what failed or what was left out. It always ends by saying what no mode covers: `npm run e2e:phone` (the hosted sign-in at phone size; the hosted version is out of scope).
 
+## Skips: a reason nobody listed is "unclear"
+
+A skipped test is not a failure, but a skip nobody expected can hide a missing tool, a broken import or a forgotten fixture while the gate still says "passed" (the old table also showed only the five most common reasons, which hid 12 of the 51 skips of a real run). So, since slice CP, the tool keeps **one list of the skip reasons the project knows**, in `scripts/gates_skips.py`, each with a short *why*, and every reason a skipped test gives is checked against it. A reason that is not on the list makes the gate **unclear**, and the gate says which one:
+
+```
+3 skipped test(s) give a reason this project does not know: "<the reason>". If it is expected, add it to scripts/gates_skips.py.
+```
+
+- **What is on the list:** facts about the machine, the operating system or an opt-in switch: no right to make a symbolic link on Windows, Windows file-name rules, the opt-in switch of the real-network tests, no Linux sandbox, an IPv6 address the machine does not have. **What is not:** a missing program (git, node), a missing package, an image that was not pulled, a grammar that could not be downloaded, a git older than a test needs. Those tests did not run what they are for, so the gate stays unclear until a person looks.
+- **How a reason is matched:** as a whole sentence, so a reworded reason is a new reason until it is added. To add one, put a line in `KNOWN_SKIPS` (`exact(...)` for one sentence, `KnownSkip(...)` with a regular expression for a family of wordings) and say why it is fine. A test checks that every entry matches the sample sentence it carries, so a pattern that matches nothing is caught.
+- **Every reason is read**, up to 200 different ones per report. The rest are counted as one reason that is never known, so a report with that many is unclear too.
+- **The grammar downloads:** the language tests need a grammar that is downloaded the first time it is used. If it cannot be loaded (a fresh computer with no internet) the test is still skipped, so the suite can run offline, but with one explicit reason that names the grammar and the command that fixes it (`python -m skillforge languages --download-all`). That reason is not on the list, so the gate is unclear instead of passed. A missing grammar **pack** (`tree-sitter-language-pack`, listed in `requirements.txt`) is a broken install, so those tests fail in plain words.
+- **The live gate** keeps its own, stricter rule: a live test that skipped because the switch or the sandbox was missing is unclear, though the same skip is known in the backend run.
+
 ## Things worth knowing
 
 - **Linux git tests the last commit, not the files on disk.** With uncommitted changes that gate is "not run", and the message gives the command to use after committing: `python scripts\gates.py --only linux`. The header line says how many files are uncommitted. So the usual order is: run the other gates, commit, then run `--only linux` (or run everything on a clean tree).
@@ -80,7 +94,7 @@ A gate outside the chosen set (for example the browser suite in a `--quick` run)
 - **One gate at a time.** The backend run uses 6 workers and a timing test can fail on a busy machine, so nothing runs in parallel. Do not run other heavy work while it runs.
 - **Windows stays awake** while it runs (a long run was once cut by Modern Standby: 3 minutes took 32). Nothing permanent is changed.
 - **Ctrl-C and a time limit end the whole tree** the gate started (and only that); the gate is then failed (time limit) or not run (interrupted), never left running.
-- **Skips are shown, with their reasons**, under the gate's row (the three most common). A jump in skipped tests (42 to 73 once, cause never found) is something a person should see; no baseline is kept.
+- **Skips are shown, with their reasons**, under the gate's row (the three most common; `summary.json` has all of them). A jump in skipped tests (42 to 73 once, cause never found) is something a person should see; no baseline is kept, but a reason nobody listed makes the gate unclear (see Skips above).
 - **Where things go:** a new folder under the system temp folder, `skillforge-gates/<time>-<commit>-<random>/`, holds one log per gate step, the reports and `summary.json` (the table in a form a script can read). Nothing is written into the repository. The path is printed.
 
 ## Limits
@@ -90,8 +104,9 @@ A gate outside the chosen set (for example the browser suite in a `--quick` run)
 - Windows is where it was built and run. The Linux and macOS branch (the process-group kill, a port that a `TIME_WAIT` connection still holds) is written but was not run.
 - No CI, no git hook and no commit or push: it only reports. The audit's "or CI" was left out on purpose (local use only).
 - The Linux gate needs the committed state, so on a dirty tree it cannot run; it does not stash or export your uncommitted files.
+- Only the gates that write a JUnit report (backend and live) are checked against the list of known skips. The web tests and the Linux run print a count of skipped tests but no reasons (the pytest inside `scripts/linux-tests.ps1` does not list them), so those two show their count and nothing more; listing the Linux reasons needs `-rs` in that script, which is not done.
 - The unit tests of the command use a fake runner; the real tools were run once for every kind of gate, and the results are in the plan's record.
 
 ## Tests
 
-`backend/tests/test_gates_core.py` (the readers, the rules, the table, the last line, the exit code), `test_gates_run.py` (real child processes: exit code, log, spaces in paths, time limit, grandchild, Ctrl-C, ports, git, keep-awake), `test_gates_cli.py` (the gate table, the sets, every "not run" case, the fake runner). `backend/tests/gateskit.py` holds the real report samples the readers must accept.
+`backend/tests/test_gates_core.py` (the readers, the rules, the table, the last line, the exit code), `test_gates_run.py` (real child processes: exit code, log, spaces in paths, time limit, grandchild, Ctrl-C, ports, git, keep-awake), `test_gates_cli.py` (the gate table, the sets, every "not run" case, the fake runner). `backend/tests/gateskit.py` holds the real report samples the readers must accept. `test_gates_skip_allowlist.py` (the list of known skips and the "unclear" state, on fake reports, with the 16 reasons of a real run) and `test_grammar_skips.py` (what a test does when a grammar is missing) belong to the Skips section.

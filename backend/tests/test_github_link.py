@@ -1066,7 +1066,7 @@ def test_a_server_that_sends_one_byte_at_a_time_cannot_hold_the_download_past_it
 
     monkeypatch.setattr(gh, "DEADLINE", 0.5)
     server, client = socket.socketpair()
-    body = b"PK" + chr(3).encode() + chr(4).encode() + b"x" * 20
+    body = b"PK" + chr(3).encode() + chr(4).encode() + b"x" * 100  # 104 bytes at one every 0.25 s: 26 seconds if nothing stopped it
 
     def trickle():
         try:
@@ -1085,7 +1085,7 @@ def test_a_server_that_sends_one_byte_at_a_time_cannot_hold_the_download_past_it
     try:
         with pytest.raises(UpstreamError, match="too long"):
             gh.download(URL, opener=Opener(response))
-        assert time.monotonic() - started < 2.5  # the whole body would take 6 seconds
+        assert time.monotonic() - started < 8  # the deadline is 0.5 s and the run measures about 0.5 s; the whole body would take 26 seconds
     finally:
         server.close()
         client.close()

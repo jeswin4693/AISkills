@@ -52,14 +52,16 @@ def test_a_timeout_ends_the_run_and_says_so(tmp_path):
 
 
 def test_a_timeout_also_ends_a_grandchild(tmp_path):
-    # Review focus 5: the child starts a grandchild that would write a marker after 6 seconds, then waits. After the timeout the marker must never appear.
+    # Review focus 5: the child starts a grandchild that would write a marker at a fixed clock time, 3 seconds after the time limit, then waits. After the timeout the marker must never appear.
+    # (Slice CP: the limit is 8 seconds, not 3, so a busy computer can start the grandchild in time; the marker's time is a clock time worked out first, so a late start cannot make the grandchild write it before the limit.)
     marker, ready = tmp_path / "marker.txt", tmp_path / "ready.txt"
-    grandchild = f"import time, pathlib; time.sleep(6); pathlib.Path({str(marker)!r}).write_text('still alive')"
+    due = time.time() + 11
+    grandchild = f"import time, pathlib; time.sleep(max(0, {due!r} - time.time())); pathlib.Path({str(marker)!r}).write_text('still alive')"
     child = f"import subprocess, sys, time, pathlib; subprocess.Popen([sys.executable, '-c', {grandchild!r}]); pathlib.Path({str(ready)!r}).write_text('go'); time.sleep(60)"
-    outcome = start(tmp_path, "-c", child, timeout=3)
+    outcome = start(tmp_path, "-c", child, timeout=8)
     assert outcome.timed_out is True
     assert ready.exists(), "the child was too slow to start its grandchild before the timeout: the test proves nothing"
-    time.sleep(5)  # past the moment the grandchild would have written its marker
+    time.sleep(max(0.0, due - time.time()) + 1)  # past the moment the grandchild would have written its marker
     assert not marker.exists(), "a grandchild outlived the timeout"
 
 

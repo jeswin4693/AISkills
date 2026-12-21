@@ -30,7 +30,7 @@ from ..kinds import UnknownKind, get_kind
 from ..library import Library, LibraryError, NotFound, Version
 from ..providers import LLMProvider, ProviderError
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
-from .evals import NOT_RETRYABLE
+from .evals import can_try_again
 from .job_stops import STOPPED_SCAN, JobStops, look
 from .jobs import JobRunner
 from .limits import PersonSpace
@@ -305,7 +305,7 @@ class ScanRuns:
         except Cancelled:
             self._finish(rid, "stopped", error=STOPPED_SCAN, retryable=True)
         except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and running again can help; a refusal cannot
-            self._finish(rid, "failed", error=str(exc), retryable=exc.kind not in NOT_RETRYABLE)
+            self._finish(rid, "failed", error=str(exc), retryable=can_try_again(exc))
         except (BuilderError, LibraryError, NotFound) as exc:  # the version is gone or was changed on disk: said as the library says it
             self._finish(rid, "failed", error=str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server

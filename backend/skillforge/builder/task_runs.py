@@ -42,7 +42,7 @@ from ..db import LOCAL_USER_ID, Database, TaskApply, TaskCheck, TaskRun
 from ..providers import LLMProvider, ProviderError
 from .check_request import SENDS_PACKAGES, offers, request_for, sandbox_state
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
-from .evals import NOT_RETRYABLE
+from .evals import can_try_again
 from .jobs import JobRunner
 from .loop_checker import CONFIRM_OUTPUT, SENDS_OUTPUT, make_checker, plan_view, read_plan
 from .plan_sessions import PlanSessions
@@ -462,7 +462,7 @@ class TaskRuns:
             ending = run_until_pause(provider, setup, state, save=lambda st: self._save(rid, st), should_stop=lambda: self._stop_requested(rid))
             self._settle(rid, state, ending)
         except ProviderError as exc:  # no model set up, a bad key, a busy or unreachable model: fixing that and trying again can help; a refusal cannot
-            self._fail(rid, str(exc), retryable=exc.kind not in NOT_RETRYABLE)
+            self._fail(rid, str(exc), retryable=can_try_again(exc))
         except BuilderError as exc:  # the plan was reopened or deleted, or the folder moved, while a step was going on: said in words, and trying again after fixing it can help
             self._fail(rid, str(exc), retryable=True)
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server

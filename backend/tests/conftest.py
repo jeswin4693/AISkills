@@ -30,6 +30,13 @@ def never_reach_a_real_provider(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def never_sweep_a_real_docker(monkeypatch):
+    """`serve` starts a thread that looks at Docker for containers a stopped server left (slice CP). No test may reach a real Docker (or start WSL) by accident, so the starter is a no-op for
+    every test; the tests of the sweep itself pass their own probe and runner, and the one test of the starter takes the real function when its module is imported."""
+    monkeypatch.setattr("skillforge.cli._start_container_sweep", lambda: None)
+
+
 def write_files(root: Path, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         p = root / rel

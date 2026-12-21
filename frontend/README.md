@@ -34,7 +34,7 @@ npm install
 powershell -File ..\scripts\frontend-node-modules.ps1
 ```
 
-The second command moves `node_modules` (about 12,000 files) and the `.next` build cache to `C:\dev\frontend` and
+The second command moves `node_modules` (many thousands of files) and the `.next` build cache to `C:\dev\frontend` and
 leaves junctions in their place, so OneDrive does not sync them. **Run it again after every `npm install`**, because
 npm replaces a junction with a real folder. It is safe to run at any time.
 
@@ -63,8 +63,8 @@ by its ending; nothing else has to be registered. These tests do not replace `np
 
 `npm run e2e` starts a real API (`e2e/mock_server.py`: real database, checklist and checks, but a **scripted fake model**,
 so it needs no key and no network) and the production build, drives **Microsoft Edge** with `playwright-core` (no browser
-is downloaded; set `E2E_BROWSER_CHANNEL=chrome` to use Chrome), and checks 42 behaviours from import to install (with the risk diff and re-check), the whole
-builder conversation, and "the API is gone". Run `npm run build` first, and point it at the Python that has the backend
+is downloaded; set `E2E_BROWSER_CHANNEL=chrome` to use Chrome), and checks the behaviours from import to install (with the risk diff and re-check), the whole
+builder conversation, and "the API is gone" (how many steps and tests each gate holds: [../docs/run-every-gate.md](../docs/run-every-gate.md)). Run `npm run build` first, and point it at the Python that has the backend
 installed: `$env:SKILLFORGE_PYTHON = "C:\dev\venvs\aiskills\Scripts\python.exe"`. Set `E2E_SHOTS` to a folder to keep
 screenshots of each state.
 

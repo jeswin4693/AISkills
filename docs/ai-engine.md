@@ -137,13 +137,68 @@ request, a missing model or a refusal **never** hands over: another model would 
   first colon separates the provider from the model, so a model name may contain slashes.
 - A broken entry (no colon, an unknown provider, a missing key) stops start-up and names the entry. A copy of the main model is ignored.
 - `skillforge models` lists what is set up and the keys nothing uses (with the line to add); `--test` makes one tiny call to each
-  distinct model and reports its time, tokens, or why it failed; `POST /api/provider/check` does the same for the web app.
+  distinct model and reports its time, tokens, or why it failed (in one plain sentence, see "When the models have a bad day"), and prints a note that a pass proves little; `POST /api/provider/check` makes the same calls for the web app, without the note.
 - The escalation model (a stronger model asked once for a failing design) does not use the fallbacks.
+
+### When the models have a bad day (slice CP)
+
+A closing evaluation found that a person could be left stuck or confused when the models failed. Four fixes, all pinned by `tests/test_model_bad_day.py` and `tests/test_docs_cp_models.py`.
+
+**1. "Run it again" is offered when waiting can help.** When every model failed, the error keeps the LAST model's `kind` (so the guide can still tell "too big" from the rest). The old
+rule looked at that kind alone: Gemini overloaded, then the backup (Groq) answering 400 for a retired model name, left `bad_request`, and the Retry button was hidden although waiting
+would have helped the main model. Now the error also carries `busy_before`: an EARLIER model failed only for now. Temporary kinds: `rate_limit`, `quota`, `overloaded`, `timeout`, `connection`
+(`TEMPORARY_KINDS` in `providers/base.py`). `waiting_helps` is true for either. The three places that decide "run it again" for a failed run (a test run, a behaviour scan, a Task Plan run)
+ask one function, `can_try_again` in `builder/evals.py`: true when `waiting_helps`, or when the kind is not in `NOT_RETRYABLE`. The message then ends with this sentence (`busy_note` in `ai/service.py`), naming the busy model:
+
+> gemini/m1 could not answer only for now (busy, limited or out of quota), so waiting a little and trying again can help. The other problem named above is separate and needs its own fix.
+
+What did not change: a bad key, a bad request, a missing model, a refusal or a too-big request of the FIRST model is raised at once and never handed to a backup. A model whose answers
+kept failing the format (`invalid_output`) was not busy, so it does not open Retry. A build session and a suggestion run have always offered "try again" for any model error, and still do.
+
+**2. One plain sentence per kind; the provider's own words are never shown.** What a provider writes in its error can hold an organization id or a billing link, and is not written for the
+person reading it. Our code now writes the sentence (`plain_sentence` in `providers/_errors.py`): what happened, whether waiting helps, what to do. Only four things of the provider are used: its
+name, the model name from our own settings, the HTTP code, and a wait time read as a NUMBER. The sentences for `groq`, the model `llama-x` and the key `GROQ_API_KEY`:
+
+```
+The API key was rejected (HTTP 401). Trying again will not help. Check GROQ_API_KEY in .env.
+The API key is not allowed to make this request (HTTP 403). Trying again will not help. Check GROQ_API_KEY in .env.
+The API key was rejected (HTTP 400). Trying again will not help. Check GROQ_API_KEY in .env.
+The model 'llama-x' is not available to this key (HTTP 404). Trying again will not help. Check LLM_MODEL in .env. A model may be retired even while the provider still lists it.
+The groq API did not accept this request (HTTP 400). Trying again with the same request will not help. A retired model name, or a model that cannot give structured answers, is the usual cause. Check LLM_MODEL in .env.
+The groq API says there were too many requests (HTTP 429). Waiting a little and trying again usually helps. It asked for a wait of about 7 seconds.
+The groq API says the quota or credit for this key is used up (HTTP 429). Wait until it resets, or add credit, then try again.
+The groq API is busy or having trouble on its side (HTTP 503). Waiting a little and trying again usually helps.
+The groq API did not answer in time. Waiting a little and trying again can help.
+Could not reach the groq API. Check the network and proxy settings, then try again (a short wait often helps).
+The request is too big for this model (HTTP 413). Trying again with the same request will not help; a smaller request is needed.
+The model's JSON did not match the schema (HTTP 400), so its answer could not be used. Asking again can help.
+The model's answer was cut off (too long). Trying again with the same request will not help.
+The groq API answered with an error (HTTP 418). Trying again will not help.
+```
+
+Both adapters (`openai_compat.py`, `anthropic_native.py`) use it, so every place that shows `str(error)` to a person (a failed run, the guide, a plan, `skillforge models --test`, the `detail` that
+`POST /api/provider/check` returns) shows these words. A person on a hosted server has no `.env`: `builder/model_access.py` still rewrites "Check ... in .env." into "Check your key under Settings, My model.". The key is still
+removed from every error by the redaction below. What the model itself wrote in a bad answer is kept only in `detail`, which goes back to the model and is never shown.
+
+**3. An expired or invalid key that a provider calls a 400.** Google's OpenAI-compatible endpoint answers a key that is expired or not valid with HTTP 400, which was `bad_request` and told a
+person to retry. `says_the_key_is_bad` reads the first 300 characters of what the provider said (the SDK leaves a JSON list in the body, not in the message, so the body is read too) and
+calls it `auth` only for these words, with any case: `API key not valid`, `API key expired`, `API key is invalid`, `Invalid API key`, `Incorrect API key`, `API_KEY_INVALID`,
+`invalid_api_key` (also as the error's own code). Any other 400 stays `bad_request`.
+
+**4. "Test my models" is a small proof.** `skillforge models --test` prints, under its "Checks" line:
+
+> One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.
+
+**Limits.** The provider's own reason is dropped for the owner too and is not logged, so a bare "HTTP 400" is all that is left to look at: `models --test` (a real call) and the provider's own
+dashboard say more. The hint for a missing model or a bad request says `LLM_MODEL` even when the failing model is a backup (`LLM_FALLBACKS`); the message names which model failed. A model's
+refusal still shows the model's own words ("The model refused the request: ..."): they are the model's answer, not a provider's error. The bad-key words were tested against answers shaped like
+Google's, made by a mocked server, not against a real expired key (no real calls are made). `backend/scripts/hello_structured.py`, a hand-run smoke script, keeps its own older messages.
+The Settings page shows its own line per kind (`frontend/src/lib/settings.ts`) and does not print the sentence above yet.
 
 ### Secrets
 
-Provider error text is stored and shown, so every error passes through a redaction step that removes the exact key
-values the providers hold and common key shapes. The service never reads `.env`; it is given an environment mapping
+A provider's own error text is no longer shown or stored (the section above), but every error still passes through a redaction step that removes the exact key
+values the providers hold and common key shapes, as a safety net. The service never reads `.env`; it is given an environment mapping
 (like `provider_from_env(env)`), so the test fixture that blocks the real `.env` keeps working.
 
 ### Response cache (opt-in)

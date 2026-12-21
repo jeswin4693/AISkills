@@ -466,6 +466,11 @@ try {
   // Slice CM (docs/edit-requirement.md): one item of the requirement can be changed without starting over. The server judges the change (no model is asked), so the fake model is not involved after the first reading.
   let changedPath = "";
   const focusedLabel = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? ""); // what has the keyboard focus (the Change buttons are named by aria-label)
+  // The focus moves in an effect after the render that closes the box, so it is WAITED for (slice CO), then read again so a failure says where it really was.
+  const focusBackOn = async (label, message) => {
+    await page.waitForFunction((l) => document.activeElement?.getAttribute("aria-label") === l, label, { timeout: 5000 }).catch(() => {});
+    assert.equal(await focusedLabel(), label, message);
+  };
   await step("one item of the requirement can be changed: the box holds its present text, one box at a time, Approve waits, and the saved change says 'Changed by you'", async () => {
     await page.goto(UI + "/builder");
     await describe(
@@ -488,7 +493,7 @@ try {
     await page.getByRole("button", { name: "Save change" }).click();
     await page.getByText("Changed by you").waitFor();
     assert.equal(await page.getByRole("textbox").count(), 0, "the box closes when the change is saved");
-    assert.equal(await focusedLabel(), "Change Rules it must respect", "after a save the keyboard focus is back on that item's Change button, not lost to the page"); // slice CN
+    await focusBackOn("Change Rules it must respect", "after a save the keyboard focus is back on that item's Change button, not lost to the page"); // slice CN
     assert.equal(await page.getByText("Changed by you").count(), 1, "only the item that was changed says so");
     const row = page.locator("dl > div").filter({ hasText: "Rules it must respect" }); // the item's own row of the requirement
     await row.getByText("Changed by you").waitFor();
@@ -508,7 +513,7 @@ try {
       if (how === "Escape") await box.press("Escape");
       else await page.getByRole("button", { name: "Cancel" }).click();
       assert.equal(await page.getByRole("textbox").count(), 0, `${how} closes the box`);
-      assert.equal(await focusedLabel(), "Change Goal", `after ${how} the keyboard focus is on that item's Change button`);
+      await focusBackOn("Change Goal", `after ${how} the keyboard focus is on that item's Change button`);
     }
     assert.equal(await page.getByText("Changed by you").count(), 1, "closing a box without saving changed nothing");
   });
@@ -547,6 +552,40 @@ try {
     });
     assert.equal(res.status, 409);
     assert.match((await res.json()).detail, /no requirement waiting for approval/);
+  });
+  await step("a change that arrives after the build started is not lost without a word: the page says it was not saved and keeps what was typed (slice CO)", async () => {
+    await page.goto(UI + "/builder");
+    await describe(
+      "A skill that counts TODO and FIXME comments in a folder. It should give a report of counts per file. It must never edit any file. " +
+        "It works when it lists every file with its counts. If the folder cannot be read it stops and says so.",
+    );
+    await startBtn().click();
+    await page.getByText("Check the requirement").waitFor();
+    const sid = new URL(page.url()).pathname.split("/").pop();
+    await page.getByRole("button", { name: "Change Rules it must respect" }).click();
+    const box = page.getByRole("textbox", { name: /Rules it must respect/ });
+    await box.fill("never edit any file\nnever call the network");
+    // Somebody approves the same session in another tab. This page does not know it yet, so its Save change will meet a 409.
+    const approved = await fetch(`${API}/api/builds/${sid}/approve`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(approved.status, 200, "the other tab's approval went through");
+    assert.equal(await page.getByText("Your change was not saved").count(), 0, "no notice before the save");
+    await page.getByRole("button", { name: "Save change" }).click();
+    await page.getByText("Your change was not saved").waitFor();
+    const notice = page.locator("main").getByText("Your change was not saved").locator("xpath=ancestor::*[.//button[normalize-space()='Dismiss']][1]");
+    const said = await notice.innerText(); // innerText follows the CSS: a line break shows only when the page keeps it
+    assert.match(said, /Rules it must respect/, "the notice names the item");
+    assert.match(said, /never edit any file\s*\n\s*never call the network/, "the notice keeps what was typed, with its line break");
+    assert.equal(await page.getByRole("textbox").count(), 0, "the box is closed: the requirement it belonged to is gone");
+    await shot(page, "20e-change-not-saved");
+    await page.getByRole("heading", { name: "todo-counter-e2e", level: 1 }).waitFor({ timeout: 30000 }); // the build the other tab started carries on...
+    await page.getByText("Your change was not saved").waitFor(); // ...and the notice is still there: it is the page's, not the card's
+    const spec = JSON.parse((await (await fetch(`${API}/api/builds/${sid}/files/spec.json`)).json()).text);
+    assert.deepEqual(spec.constraints, ["never edit any file"], "what was built does NOT hold the change that arrived too late");
+    await page.getByRole("button", { name: "Dismiss" }).click();
+    assert.equal(await page.getByText("Your change was not saved").count(), 0, "Dismiss removes the notice");
+    await page.getByRole("button", { name: "Discard this session…" }).click(); // leave no unfinished build behind for the dashboard step
+    await page.getByRole("dialog").getByRole("button", { name: "Discard", exact: true }).click();
+    await page.waitForURL("**/builder");
   });
   await step("past sessions are listed, and a discarded one disappears", async () => {
     await page.goto(UI + "/builder");

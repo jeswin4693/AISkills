@@ -17,7 +17,7 @@ C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --live       # the ful
 C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --only web,backend --fail-fast
 ```
 
-It prints one line when a gate starts and one when it ends (flushed at once, so a Monitor can follow a long run), then one table and one last line. This is a real `--quick` run:
+It prints one line when a gate starts and one when it ends (flushed at once, so a Monitor can follow a long run), then one table and one last line. This is a real `--quick` run (from an earlier commit, so its counts are older than today's):
 
 ```
 Gates on commit 9b32500 (tree clean)

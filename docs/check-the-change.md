@@ -163,7 +163,7 @@ The first version of the page mounted the run's view and the check's section as 
 - **A GitHub-link project is downloaded again.** If the repository moved on, the check says the files are stale.
 - **The secret-name net is a net.** A secret inside a file with an ordinary name would be in the copy (it stays in a container with no network, and the copy is removed, but it is there while the tests run).
 - **A file over 1,000,000 bytes, a link and a hard link are left out**, which can break a project's tests; that is counted and shown, not hidden.
-- **It does not apply the change to your folder.** That stays what it was: download the patch and `git apply` it. A kept branch ("apply it for real, on a new branch") is a later, separate decision.
+- **This check does not apply the change to your folder.** **Apply** does that, only when you press it ([apply-change.md](apply-change.md), slice AX), and a kept branch ("apply it for real, on a new branch") is [branch-commit.md](branch-commit.md) (slice AZ).
 
 ## How to try it
 

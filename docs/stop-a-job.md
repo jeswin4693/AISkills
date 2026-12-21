@@ -113,7 +113,7 @@ works"). Three Minor findings are listed under the limits below.
   call; a build whose last model call is already done finishes as `done`, not `stopped`.
 - **A repository download or a graph build** inside a suggestion run is looked at before and after, not inside.
 - **A stopped item cannot be deleted** (suggestion runs and scans never could). A stopped build can be **discarded**, as before.
-- **The Testing Lab's runs cannot be stopped yet.** The mechanism is built so a later slice can add them. Task runs and checks already have their own stop.
+- **The Testing Lab's runs cannot be stopped** (not built: a run is a few model calls and ends by itself). The mechanism is the same one, so adding them later is small. Task runs and checks already have their own stop.
 - **A restart** still marks every working job failed; a stopped job is not touched by it.
 - **A call that crashes at the moment of the press ends `failed`, not `stopped`,** when the crash is not one of the model's own errors (an unexpected exception from a library under it, or a failure to fetch the
   repository or build its graph just after the press): the job really did crash, and Try again is offered. Rare, because the model providers wrap their errors.

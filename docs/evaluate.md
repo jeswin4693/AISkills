@@ -142,8 +142,8 @@ the skill, so the skill adds nothing there. The first run of the same build said
   - Where the parsed pattern cannot show that an empty reply passes it (`\B` is the example), code says the check needs text, so a test is
     called weak only when code is sure. (The first version of this slice called a lookahead alone weak; the final review found that false
     for `(?=.*fix)`, `(?<=fix)` and `\b`, and it was fixed.)
-  - **The case editor does not warn about a weak case yet.** The Testing Lab marks it in the list of what would run (before a model is asked)
+  - **The case editor does not warn about a weak case (not needed for daily use).** The Testing Lab marks it in the list of what would run (before a model is asked)
     and in the result, and the design step warns, but a person editing cases by hand sees nothing until they look at the Lab or run it.
   - **A run of one is not relabelled.** A verdict from `--runs 1` is still worded as before; only the behaviour scan says "ran once" (see [canary-scan.md](canary-scan.md)).
   - The example check grades the text of the example, so a skill whose example is a placeholder ("e") fails it on purpose: that is the finding.
-- The Builder page in the browser cannot ask for `--eval` yet (the command line can). **The Testing Lab page runs a saved skill's tests in the browser** (slice AD, [testing-lab.md](testing-lab.md)): it shows what would run and what it costs before asking, keeps the result, and says when a newer version exists.
+- The Builder page in the browser cannot ask for `--eval` (the command line and the Testing Lab can: not needed on that page). **The Testing Lab page runs a saved skill's tests in the browser** (slice AD, [testing-lab.md](testing-lab.md)): it shows what would run and what it costs before asking, keeps the result, and says when a newer version exists.

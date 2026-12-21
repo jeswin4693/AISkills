@@ -36,6 +36,10 @@ HISTORY_CHARS = 12_000  # of the run's own history shown to the model (the newes
 PLAN_CHARS = 24_000  # of the approved plan shown to the model
 ASK_MAX = 2_000  # characters of a question
 ANSWER_MAX = 4_000  # characters of a person's answer
+ANSWERS_CHARS = 8_000  # of ALL the person's answers shown in every prompt of a run (the newest whole answers first; an older one is dropped whole, never cut)
+ANSWERS_INTRO = "The person has already answered these questions. Do not ask them again:"
+ANSWERS_EARLIER = "(earlier answers are not shown)"
+ANSWERS_CUT = "(this answer is cut: the rest is not shown)"
 SUMMARY_MAX = 4_000  # characters of the model's summary
 RESULT_KEPT = 600  # characters of a step's result kept in the saved record
 WARN = 0.8  # a budget this far used pauses the run for the person
@@ -259,6 +263,14 @@ def _clean(text: str) -> str:
         text = cleaned
 
 
+def _clean_to_the_end(text: str) -> str:
+    """`_clean`, and also a tag of ours that is begun and not finished at the very END of the text (a text that was cut, or one that simply stops there): whatever is written after it (our own closing
+    tag, the next answer) would finish it. A `>` put after the text finishes such a tag, so `_clean` takes it out; a text that does not end in one comes back as it was."""
+    text = _clean(text)
+    closed = _clean(text + ">")
+    return text if closed == text + ">" else closed
+
+
 def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
@@ -294,16 +306,36 @@ def _history(state: RunState, full: dict[int, str]) -> str:
     return f"<history>\n{_clean(body)}\n</history>\n\n"
 
 
+def _answers(state: RunState) -> str:
+    """Every answer the person has given in this run, oldest first, each as its question and their words, in one `<person_answer>` tag, with one plain line before it. Shown in EVERY prompt: the history
+    keeps an `ask` step as the question only, so an answer shown once and then dropped was lost to a model that read a file before it finished, and it asked the same question again.
+    Nothing at all when there is no answer. Bounded by ANSWERS_CHARS: the newest answers whole, an older one dropped whole (never cut), and said so."""
+    if not state.answers:
+        return ""
+    blocks = [_clean_to_the_end(f"Your question: {a['question']}\nTheir answer: {a['answer']}") for a in state.answers]
+    kept: list[str] = []  # newest first
+    size = 0
+    for block in reversed(blocks):
+        if kept and size + 2 + len(block) > ANSWERS_CHARS:
+            break
+        size += len(block) + (2 if kept else 0)
+        kept.append(block)
+    lines = [ANSWERS_EARLIER] if len(kept) < len(blocks) else []
+    cut = len(kept[0]) > ANSWERS_CHARS  # only the newest can be: the others were let in only if they fit
+    if cut:
+        kept[0] = _clean_to_the_end(_cut(kept[0], ANSWERS_CHARS)[:-1]) + "…"  # `_cut` ends in "…"; the cut itself can leave the start of a tag at the end, so clean again before it is put back
+    lines.append("\n\n".join(reversed(kept)))
+    if cut:
+        lines.append(ANSWERS_CUT)
+    return f"{ANSWERS_INTRO}\n<person_answer>\n" + "\n".join(lines) + "\n</person_answer>\n\n"
+
+
 def _prompt(setup: RunSetup, state: RunState, full: dict[int, str]) -> str:
     plan = _clean(setup.plan_markdown)
     if len(plan) > PLAN_CHARS:
         plan = plan[:PLAN_CHARS] + "\n...(the rest of the plan is not shown)"
     names = [_clean(p) for p in setup.allowed]
     shown = "\n".join(names) if names else "(none: the plan names no file the work may change)"
-    answer = ""
-    if state.pending_answer is not None and state.answers:
-        last = state.answers[-1]
-        answer = f"<person_answer>\nYour question: {_clean(last['question'])}\nTheir answer: {_clean(state.pending_answer)}\n</person_answer>\n\n"
     m = meters(setup, state)
     budget = (
         f"Reading: {m[READING]['used']:,} of {m[READING]['budget']:,} estimated tokens of file text used.\n"
@@ -313,7 +345,7 @@ def _prompt(setup: RunSetup, state: RunState, full: dict[int, str]) -> str:
     )
     if setup.checker is not None:
         budget += f"\nChecks made: {len(state.checks)} of {MAX_CHECKS}."
-    return f"<plan>\n{plan}\n</plan>\n\n<allowed_files>\n{shown}\n</allowed_files>\n\n<budget>\n{budget}\n</budget>\n\n{_history(state, full)}{answer}Give your next action."
+    return f"<plan>\n{plan}\n</plan>\n\n<allowed_files>\n{shown}\n</allowed_files>\n\n<budget>\n{budget}\n</budget>\n\n{_history(state, full)}{_answers(state)}Give your next action."
 
 
 # ---- one stretch of the run ---------------------------------------------------------------------------------------------------------------------
@@ -563,6 +595,6 @@ def run_until_pause(
 
 
 __all__ = [
-    "ANSWER_MAX", "ASK_MAX", "CHANGE", "CHANGE_LINES", "Ending", "MAX_REFUSALS", "MAX_STEPS", "MODEL", "NOT_RUN", "PLAN_CHARS", "READING", "RunSetup", "RunState", "STOPPED_SAME_TEST", "SYSTEM", "WARN",
+    "ANSWERS_CHARS", "ANSWER_MAX", "ASK_MAX", "CHANGE", "CHANGE_LINES", "Ending", "MAX_REFUSALS", "MAX_STEPS", "MODEL", "NOT_RUN", "PLAN_CHARS", "READING", "RunSetup", "RunState", "STOPPED_SAME_TEST", "SYSTEM", "WARN",
     "change_cap", "changed_lines", "meters", "not_run_for", "run_until_pause", "system_for", "verdict",
 ]

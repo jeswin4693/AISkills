@@ -533,3 +533,15 @@ def test_graph_md_quotes_the_focus_note_the_graph_writes_and_says_the_focus_rule
     assert squeeze(template) in graph_md, "docs/graph.md does not quote the note a focused read writes for imports that leave the folder"
     assert "a target equal to the focus folder itself is left out too" in graph_md.lower(), "docs/graph.md lost the rule for a target equal to the focus folder"
     assert "Without `--focus` nothing changes." in graph_md
+
+
+def test_runner_md_quotes_the_sentences_and_numbers_the_runner_uses_for_the_answers_that_stay():
+    """The answers-stay paragraph of docs/runner.md quotes the line and the notes the runner writes into every prompt and the three numbers that bound them: a change in the code must show in the doc."""
+    from skillforge.conductor import runner
+
+    runner_md = " ".join(_read("docs", "runner.md").split())
+    for sentence in (runner.ANSWERS_INTRO, runner.ANSWERS_EARLIER, runner.ANSWERS_CUT):
+        assert sentence in runner_md, f"docs/runner.md does not quote the runner's own sentence: {sentence}"
+    for number in (runner.ANSWERS_CHARS, runner.ANSWER_MAX, runner.ASK_MAX):
+        assert f"{number:,}" in runner_md, f"docs/runner.md does not state the limit {number:,}"
+    assert "A run with no answer has no such tag and no such line." in runner_md

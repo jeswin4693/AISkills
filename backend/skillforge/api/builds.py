@@ -50,9 +50,13 @@ class AnswersBody(BaseModel):
 
     @field_validator("answers")
     @classmethod
-    def not_too_long(cls, answers: dict[str, str]) -> dict[str, str]:
+    def checked(cls, answers: dict[str, str]) -> dict[str, str]:
         if any(len(a) > MAX_ANSWER for a in answers.values()):
             raise ValueError(f"an answer is longer than {MAX_ANSWER} characters")
+        try:  # a lone surrogate (half of an emoji) cannot be written to the database; a field with a `max_length` is refused by pydantic itself, a dict value is not
+            "".join(text for pair in answers.items() for text in pair).encode("utf-8")
+        except UnicodeEncodeError:
+            raise ValueError("an answer has a character that cannot be saved (half of an emoji, for example)") from None
         return answers
 
 

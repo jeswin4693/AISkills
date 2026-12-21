@@ -208,7 +208,7 @@ def extract_spec(
 
 
 def _none_only(values: list[str]) -> bool:
-    return all(v.strip().lower() in ("none", "n/a", "nothing") for v in values)
+    return all(is_none_word(v) for v in values)
 
 
 def check_completeness(spec: RequirementSpec, *, skill_only: bool = True) -> Completeness:
@@ -260,7 +260,7 @@ _LINE_BREAKS = "\t\r\n"  # the only control characters that are ordinary text
 CHANGE_RULES = {
     "goal": "it needs at least 10 characters.",
     "inputs": 'it cannot be empty (write "none" if it receives nothing).',
-    "outputs": 'a skill has to produce something, and "none" is not an output.',
+    "outputs": 'it has to produce something, and "none" is not an output.',
     "constraints": 'it cannot be empty (write "none" if there are no rules).',
     "acceptance_criteria": 'at least one criterion needs 10 characters or more, and "none" does not count.',
     "failure_behavior": "it needs at least 5 characters.",
@@ -300,7 +300,7 @@ def read_change(slot: str, text: str) -> list[str] | str:
     longest = max(len(entry) for entry in entries)
     if longest > MAX_ENTRY:
         raise BuildError(f"One entry can have at most {MAX_ENTRY:,} characters; the longest has {longest:,}. Put one rule on each line.")
-    if all(is_none_word(entry) for entry in entries):  # one "none" or several lines of it: the checklist's own test is narrower (three words, no full stop), so this is judged here
+    if all(is_none_word(entry) for entry in entries):  # one "none" or several lines of it, by the same test the checklist uses
         if slot in NONE_SLOTS:
             return ["none"]
         raise BuildError(_no_none())

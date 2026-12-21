@@ -108,13 +108,19 @@ def discover_with_configs(root: Path, focus: str | None = None) -> tuple[list[st
     return found.sources, found.configs
 
 
+def focus_prefix_of(focus: str | None) -> str:
+    """The folder (or file) a focus names, as a path relative to the repository with `/` (`pkg\\a\\`, `/pkg/a` and ` pkg/a ` are all `pkg/a`).
+    One reading for `discover_all` and for the gap filter in `build_graph`, so what is read and what is judged can never differ. "" means no focus."""
+    return (focus or "").strip().replace("\\", "/").strip("/")
+
+
 def discover_all(root: Path, focus: str | None = None) -> Discovery:
     """One pass over the repository: the source files, the config files (see `discover_with_configs`), and the source files left out for their size.
     A file is counted as too big only when it would otherwise have been read: in the focus, outside a skipped folder, and in a language we know."""
     candidates = _git_files(root)
     if candidates is None:
         candidates = _walk_files(root)
-    focus_prefix = (focus or "").strip().replace("\\", "/").strip("/")
+    focus_prefix = focus_prefix_of(focus)
     kept: list[str] = []
     configs: list[str] = []
     too_big: list[str] = []

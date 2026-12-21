@@ -512,3 +512,24 @@ def test_the_docs_hold_the_same_four_server_options_and_the_same_sentences_as_th
     assert "cannot be opened" in kept_back and "already in use" not in kept_back, kept_back
     assert squeeze(kept_back) in database_md, "docs/database.md does not quote the sentence `serve` prints for a port the system will not open"
     assert "0 to 65535" in refused("127.0.0.1", 65536) and "outside 0 to 65535" in database_md, "docs/database.md does not say a port number outside 0 to 65535 is refused"
+
+
+def test_graph_md_quotes_the_focus_note_the_graph_writes_and_says_the_focus_rule(tmp_path):
+    """The note a focused read writes for relative imports that leave the folder is WRITTEN in `graph/build.py` and QUOTED in docs/graph.md: the guard reads the code's own sentence from a real focused read."""
+    from conftest import write_files
+
+    from skillforge.graph.build import build_graph
+
+    root = write_files(tmp_path, {"pkg/a/x.py": "from ..results import R\n", "pkg/a/__init__.py": "", "pkg/results.py": "class R: ...\n"})
+    graph = build_graph(root, focus="pkg/a", with_history=False, use_cache=False)
+    sentences = [n for n in graph.notes if "outside the focus folder" in n]
+    assert len(sentences) == 1 and sentences[0].startswith("1 relative import(s) point outside the focus folder and were not checked"), graph.notes
+    template = sentences[0].replace("1 ", "N ", 1)
+
+    def squeeze(text: str) -> str:
+        return " ".join(text.replace("*", "").split())
+
+    graph_md = squeeze(_read("docs", "graph.md"))
+    assert squeeze(template) in graph_md, "docs/graph.md does not quote the note a focused read writes for imports that leave the folder"
+    assert "a target equal to the focus folder itself is left out too" in graph_md.lower(), "docs/graph.md lost the rule for a target equal to the focus folder"
+    assert "Without `--focus` nothing changes." in graph_md

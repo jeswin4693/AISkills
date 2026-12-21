@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import extract_generic, extract_python, extract_ts, history, languages, store, tsconfig
 from . import files as discovery  # the module itself, so the size cap in a note is the cap in force
-from .files import discover_all, is_test_path, language_of
+from .files import discover_all, focus_prefix_of, is_test_path, language_of
 from .model import Edge, FileRecord, RepoGraph
 from .resolve import Resolver
 
@@ -36,6 +36,27 @@ def _parse(root: Path, rel: str, size: int, mtime_ns: int) -> FileRecord:
 
 def _grammar_missing(rec: FileRecord) -> bool:
     return (rec.error or "").startswith("grammar unavailable")
+
+
+def _may_be_outside_focus(resolver: Resolver, lang: str, path: str, gap: str, focus_prefix: str) -> bool:
+    """True when the file a relative import would have matched lies, or may lie, outside the focus folder: the graph never read it, so "no file" proves nothing.
+
+    Placed by the text alone, never by the disk. Python: the dots count the folders up from the importing file (the resolver's own `_py_relative_dir`), then the
+    dotted name. Every other language: the spec joined to the importing file's folder and normalised; above the repository root is outside. A target is certain
+    only when it lies STRICTLY inside the folder: for the folder itself, a file `folder.py` or `folder.ts` outside it could be the one meant. (A bare `from . import x`
+    asks for a name INSIDE its own folder, so that folder, when it is inside the focus, is certain.) A spec that is not a place (no leading dot) is kept as a gap."""
+    if not gap.startswith("."):
+        return False
+    if lang == "python":
+        level = len(gap) - len(gap.lstrip("."))
+        module = gap[level:]
+        base = resolver._py_relative_dir(path, level)
+        if not module:
+            return not (base == focus_prefix or base.startswith(focus_prefix + "/"))
+        target = posixpath.join(base, module.replace(".", "/"))
+    else:
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(path), gap))
+    return not target.startswith(focus_prefix + "/")
 
 
 def build_graph(
@@ -88,6 +109,16 @@ def build_graph(
         for dst, count in targets.items():
             graph.edges.append(Edge(src, dst, "imports", "resolved", count))
     graph.gaps = dict(resolver.gaps)
+    outside = 0  # relative imports dropped from the gaps because the file they point to was never read (only ever more than 0 with a focus)
+    focus_prefix = focus_prefix_of(focus)
+    if focus_prefix:
+        kept: dict[str, list[str]] = {}
+        for path, found in resolver.gaps.items():
+            still = [gap for gap in found if not _may_be_outside_focus(resolver, records[path].lang, path, gap, focus_prefix)]
+            outside += len(found) - len(still)
+            if still:
+                kept[path] = still
+        graph.gaps = kept
 
     stats: Counter[str] = Counter()
     calls: Counter[tuple[str, str, str]] = Counter()
@@ -133,5 +164,7 @@ def build_graph(
             f"{len(big)} source file{'s are' if many else ' is'} over {discovery.MAX_BYTES:,} bytes and {'were' if many else 'was'} not read, "
             f"so {'their' if many else 'its'} functions and imports are missing from the graph: {shown}"
         )
+    if outside:  # said, not hidden: the number of gaps is not "none", it is "not checked" for these
+        graph.notes.append(f"{outside} relative import(s) point outside the focus folder and were not checked (read the whole repository to know whether they match a file).")
     graph.notes.extend(history_notes)
     return graph

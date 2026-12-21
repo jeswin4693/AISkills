@@ -65,6 +65,14 @@ With none it says `Unresolved relative imports: 0.`, with no brackets. `--json` 
 (`"<file>: <import>"`); `unresolved_imports` is still the full total. The graph's rule for "unresolved" did not change: a whole-repository run on
 2026-12-17 had exactly one, `frontend/src/app/layout.tsx` importing `./globals.css`, which is a stylesheet and not a gap in the code.
 
+**With `--focus` (slice CO, found by the fifth end-to-end walk).** A focused read parses only the files inside the folder, so a relative import that leaves the folder
+(`from ..results import x` inside `validate/`) matches no file only because that file was never read. Before slice CO such an import was counted as unresolved: the focused
+run on `backend/skillforge/validate` said 7 while the whole repository has 1, and `suggest --focus` then offered a "fix broken relative imports" idea that was false. Now the
+code places each gap by its text alone (no disk read: the dots of a Python import count the folders up, a `./` or `../` path is joined to the importing file's folder). A gap
+that lies, or may lie, outside the focus folder is not counted, and the graph's notes say how many were left out:
+`N relative import(s) point outside the focus folder and were not checked (read the whole repository to know whether they match a file).` A gap that is certainly inside the
+folder still counts. A target equal to the focus folder itself is left out too, because a file such as `folder.py` outside it could be the one meant. Without `--focus` nothing changes.
+
 ## TypeScript path aliases
 
 `import { x } from "@/lib/api"` is neither a package nor a relative path. The project's own `tsconfig.json` (or `jsconfig.json`) says where

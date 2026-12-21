@@ -658,6 +658,7 @@ On **Check the requirement** each of the six items the Builder read from your wo
 - **Safe against a race:** the change is one conditional write under the lock that answer and approve share, so a change and an approval cannot both win (409). `spec.json` keeps your text next to the item. No new column and no migration: "Changed by you" is read from the labels in your words.
 - **Limits:** 20 entries of at most 500 characters; the goal and the failure behavior at most 1,000; at most 20 changes in a session; a plain "none" only for the inputs and the rules.
 - **Not done, on purpose:** a model does not re-read your change, so it can contradict another item (that is yours to see); the first description, a requirement already being built and the command line's prompt cannot be changed; there is no Undo (change the item again).
+- **Tests and review:** all gates passed with `--live` on `6e1a881`: web 1,164, backend 9,940 passed / 48 skipped, browser 228 of 228, Linux git 9,859 passed, live 63; about 100 deliberate breaks, all caught (one guard of the docs survived once and was tightened). One independent review: 0 Critical, 2 Important fixed (two lines of "none" were saved as the outputs; nothing failed without the lock), 1 Minor fixed (a hidden character the build would then refuse). A small clean-up of its leftovers is planned as slice CN (not built).
 
 ## Keep a suite in the plugin library (slice BH)
 

@@ -22,7 +22,9 @@ build: `npm run build` then `npm start`.
 
 The UI finds the API at `http://127.0.0.1:8000`. To change that, set `NEXT_PUBLIC_API_URL` before `npm run dev` or
 `npm run build`. If you serve the UI from another address, tell the API with `SKILLFORGE_UI_ORIGINS`
-(comma separated), otherwise it refuses requests that change anything.
+(comma separated), otherwise it refuses requests that change anything. It must be a **real environment variable**
+(in PowerShell: `$env:SKILLFORGE_UI_ORIGINS = "http://127.0.0.1:3200"` before `serve`), not a line in `.env`:
+`serve` refuses that ([docs/settings.md](../docs/settings.md)).
 
 ## First-time setup
 

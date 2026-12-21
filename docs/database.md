@@ -8,7 +8,7 @@ SHA-256 manifests ([library.md](library.md)), so a file edited behind its back i
 
 | | |
 |---|---|
-| Default | SQLite, one file: `%LOCALAPPDATA%\skillforge\skillforge.db` (the per-user data folder, never inside a repository or OneDrive). `SKILLFORGE_DATA_DIR` moves it. |
+| Default | SQLite, one file: `%LOCALAPPDATA%\skillforge\skillforge.db` (the per-user data folder: by default never inside a repository or a OneDrive folder). `SKILLFORGE_DATA_DIR` moves it (a real environment variable only, never `.env`: [settings.md](settings.md)). |
 | Another database | Set `SKILLFORGE_DATABASE_URL` to any SQLAlchemy URL, for example `postgresql+psycopg://user:pass@host/db` (install that driver yourself). Nothing else changes. Only SQLite has been run so far. |
 | Schema | **Alembic migrations** in `backend/skillforge/db/migrations/`, run when the server starts (`serve`) or the builder is first used. Never `create_all`, so the schema has one history. A test proves the migration creates exactly what the models describe. |
 | SQLite settings | Foreign keys on (a deleted session removes its jobs), WAL mode (readers do not block the writer), a 5 second wait on a short lock. |
@@ -76,6 +76,80 @@ ciphertext with its nonce, never in the clear**, deleted with the person. Since 
 Generated files of a session are in `<data folder>\builds\<session id>\<skill name>\` until the session is
 discarded; **saving** copies a checked version into the library.
 
+## Back up, restore, move
+
+This is for the owner, on one computer. The data SkillForge makes (the database, your library, your builds) is in **one folder**, the data folder. Copy that folder and you have a backup of it. A few things live outside it: see "What is NOT in a backup" below.
+
+### Where the data folder is
+
+- **Windows:** `%LOCALAPPDATA%\skillforge`, usually `C:\Users\<your name>\AppData\Local\skillforge`. (macOS: `~/Library/Application Support/skillforge`. Linux: `$XDG_DATA_HOME/skillforge`, or `~/.local/share/skillforge`.)
+- **Another place:** set the environment variable `SKILLFORGE_DATA_DIR` to a folder. It must be a **real environment variable**, not a line in `.env` (`serve` refuses that: [settings.md](settings.md)). PowerShell, before `python -m skillforge serve`: `$env:SKILLFORGE_DATA_DIR = "D:\skillforge-data"`. It lasts for that window only.
+- **To see where it is now**, run this in the `backend` folder: `python -c "from skillforge.graph.store import data_dir; print(data_dir())"`. It shows what that window sees.
+- **Do not put it in a synced folder** (OneDrive, Dropbox). A sync program can copy the database file and its `-wal` file at different moments, and then they do not match.
+- If you set `SKILLFORGE_DATABASE_URL`, the database is **not** in this folder: back it up with that database's own tools. The rest of this section is then only about the files.
+
+### What is inside
+
+| In the data folder | What it is | Back it up? |
+|---|---|---|
+| `skillforge.db`, and `skillforge.db-wal` and `skillforge.db-shm` | The database (the tables above): builder sessions, runs, plans, scans, model-call records. SQLite is in WAL mode, so the newest changes can sit in the `-wal` file for a while. | **Yes, all three** |
+| `library\`, `library-agent\`, `library-plugin\`, `library-mcp\` | Your library: every version of every skill, agent, plugin and MCP server, as files ([library.md](library.md)). | **Yes** |
+| `backups\`, `backups-agent\`, `backups-plugin\`, `backups-mcp\` | The old copy that **Install** saves first when it replaces a folder of the same name (`--force` on the command line, **Back it up and replace** in the Install window). | Yes, if you want those old copies |
+| `builds\` | The files of each builder session, until you discard the session (`builds\<session id>\`). | Yes |
+| `applies\` | The way back of **Apply**: the original files of a change you applied to your own folder, one folder for each apply. It is removed when you press **Undo** or **Keep this change**. | Yes, while a change is applied and not yet kept |
+| `users\` | Per-person folders of the hosted version. Not used on your own computer. | Only if it exists |
+| `installs\` | Packages saved for **Check the change** (a cache). They are fetched again when needed. About 2 GB at most. | No |
+| `checks\`, `commits\` | Working folders that a check or a branch commit leaves while it works. The server removes what is left over when it starts. | No |
+| `graphs\` | The graph of each repository you read (a cache, one file for each). Made again when needed. | No |
+| `github\` | Copies of public GitHub repositories you read from a link: at most 2 copies for each repository, and at most 12 repositories (a branch counts as another one). | No |
+| `llm-cache\` | Remembered model answers. It exists only if `SKILLFORGE_LLM_CACHE=1`. Entries older than 7 days go, at most 500 are kept. | No |
+
+A test (`tests/test_docs_facts.py`) reads the code and fails if the code makes a folder in the data folder that this table does not name.
+
+### Back up
+
+1. **Stop the server first:** press `Ctrl+C` in the window that runs `serve`. A copy made while the server runs can miss the last changes, because the newest ones may be only in the `-wal` file (and a file can change while you copy it).
+2. **Copy the whole folder**, not only `skillforge.db`: `Copy-Item -Recurse "$env:LOCALAPPDATA\skillforge" "D:\backups\skillforge-2026-12-21"` (if you set `SKILLFORGE_DATA_DIR`, copy that folder instead). Use a destination that does **not** exist yet: PowerShell puts the copy **inside** a folder that exists.
+3. Start the server again.
+
+### Restore
+
+1. Stop the server (`Ctrl+C`).
+2. Do not delete the current folder yet. Rename it: `Rename-Item "$env:LOCALAPPDATA\skillforge" skillforge-old`.
+3. Copy the backup back under the old name: `Copy-Item -Recurse "D:\backups\skillforge-2026-12-21" "$env:LOCALAPPDATA\skillforge"`.
+4. Start the server. Check the Library and the Builder page. Delete `skillforge-old` when you are sure.
+
+### Move to another computer or folder
+
+1. Stop the server, and copy the whole data folder to the new place.
+2. On the new computer, install the code (the same version or a newer one: see "The version rule" below) and make a new `.env` (it is **not** in the data folder).
+3. If the folder is not at the default place there, set `SKILLFORGE_DATA_DIR` to it (a real environment variable) before `serve`.
+4. A run or a plan that was made for a repository on a folder of the old computer remembers that folder as a path. It cannot read it again unless the folder is at the same path on the new computer. Your library, builds and the old results are not affected.
+
+### What is NOT in a backup (it is outside the data folder)
+
+- **`.env`**: your keys and model settings. It is in the checkout (the top folder of the repository, next to `backend`). Keep a copy somewhere safe and **not synced** ([settings.md](settings.md)).
+- **Skills and agents you installed** with Install: `~/.claude/skills`, `~/.claude/agents`, or the folder you chose. The library holds the copy; the installed copy is Claude Code's.
+- **Your own projects.** Apply writes into your folder, and it is your folder and your git. The way back is only in `applies\` until you press Keep.
+- **The code and its tools:** the checkout itself (git), the Python environment, the web packages (`frontend\node_modules`) and the grammars the `tree-sitter-language-pack` package downloads (it keeps them in its own cache folder, `tree_sitter_language_pack.cache_dir()`).
+- **The sandbox:** the WSL distribution that holds Docker, and the Docker images inside it ([sandbox-wsl.md](sandbox-wsl.md)). Without it a script or a project's tests cannot run.
+
+### How big it can grow
+
+- **Model-call records** (counts and timings, never prompts) older than `SKILLFORGE_USAGE_KEEP_DAYS` days are deleted: the default is **90** (`builder/retention.py`, `DEFAULT_KEEP_DAYS`), `0` keeps them for ever. It runs when the server starts and then at most once in 24 hours. Today's records are never deleted. This variable is a real environment variable only.
+- **Everything else you make stays until you delete it:** sessions and their `builds\` folder (discard them), Testing Lab runs, scans, suggestion runs, plans and task runs (delete them), and every version in the library (delete the entry). Nothing deletes them for you.
+- **Caches have their own limits** (the table above). `graphs\` has none in code: it holds one small file for each repository you have read.
+
+### The version rule
+
+- **A folder written by an older version** is upgraded **in place** when the server starts (the migrations run, forward only). **There is no way back.** If you may want to go back to the old code, copy the folder first.
+- **A folder written by a newer version** is **not opened**. Nothing is changed, and you get this sentence instead of an error trace: *This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.*
+
+### Two more rules about the server
+
+- **One server at a time.** `serve` refuses to start when its port is busy, before it touches the database: *Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.* (Before this, a second server marked the first one's running jobs as "interrupted".)
+- **Four server options are real environment variables only,** never `.env`: `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` ([settings.md](settings.md)).
+
 ## Changing the schema
 
 The migrations are configured in code (`Database.migrate`), and there is no `alembic.ini`, so there is no ready-made
@@ -95,4 +169,4 @@ downgrade of `0006` have tests of their own.
 - Sessions hold what the person typed, which can be private. The file is only as private as your user account.
 - One writer at a time (SQLite). Signing in with Google exists ([accounts.md](accounts.md)), but the hosted version is not in use, and a shared one would need PostgreSQL.
 - Not tried on PostgreSQL.
-- Sessions are kept until discarded; there is no automatic clean-up yet.
+- Sessions are kept until discarded; there is no automatic clean-up of them yet (only the model-call records are cleaned by age). How big the data folder can grow, and how to copy it: "Back up, restore, move" above.

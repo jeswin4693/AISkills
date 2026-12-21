@@ -53,7 +53,7 @@ To remove all of it later: `wsl --unregister skillforge-ubuntu`, then delete `C:
    python -m pytest tests/test_sandbox_live.py   # real containers: proves the locks hold
    ```
 
-If you have several distributions, set `SKILLFORGE_WSL_DISTRO` to the one with Docker.
+If you have several distributions, set `SKILLFORGE_WSL_DISTRO` to the one with Docker (a real environment variable, never a line in `.env`: [settings.md](settings.md)).
 
 ## The one container that has a network (slice AV)
 

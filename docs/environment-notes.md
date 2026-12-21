@@ -10,7 +10,8 @@ Checked 2026-11-17 on the dev machine (Windows 11 Enterprise, PowerShell).
 ## Python
 
 - venv lives **outside OneDrive**: `C:\dev\venvs\aiskills` (Python 3.13.15, created with `uv`).
-- Dependencies are pinned in `backend/requirements.txt` (`anthropic`, `openai`, `pydantic`, `python-dotenv`).
+- The Python packages the code uses directly are listed in `backend/requirements.txt` (the program) and `backend/requirements-dev.txt` (the tests), each with an exact version (`name==version`).
+  The packages those packages need in turn are **not** locked (there is no lock file for Python), so a fresh install may pull newer ones than the machine this was tested on. The web side is different: `frontend/package-lock.json` locks it.
 - Python 3.14 is the machine default but was not used, because some packages lack 3.14 builds.
 
 ## Line endings (found by the third walk, 2026-12-17)

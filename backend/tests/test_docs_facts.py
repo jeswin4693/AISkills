@@ -243,3 +243,256 @@ def test_slice_co_claims_about_none_words_the_notice_the_keys_and_the_numbering_
     # 7. the notice for a keyboard and a screen-reader user (review of slice CO): it takes the focus, and only its short explanation is in the live region
     assert "The keyboard focus moves to the notice when it appears" in doc and "is still numbered" in doc
     assert "tabIndex={-1}" in notice and 'role="status"' in notice and "aria-labelledby" in notice, "the notice no longer takes the focus or has its live region and name"
+
+
+# ---- the documents after slice CO (what an independent audit of the whole app found) -----------------------------------------------------------------------------------------------
+# Each guard reads the code or the files for the claim a document makes, never only the wording (a doc that says the code does X was the usual defect).
+
+
+def _read(*parts: str) -> str:
+    return ROOT.joinpath(*parts).read_text(encoding="utf-8")  # text mode: a Windows checkout holds CRLF and a tool-written file holds LF, both read as "\n"
+
+
+def test_the_readme_no_longer_says_the_builder_makes_mcp_servers_and_names_what_the_code_does():
+    """README said "describe a skill, an agent or an MCP server" (MCP generation was dropped in slice AY), "a tab for skills, agents and plugins" (the Library has a tab for every registered kind) and
+    "needs a model set up in `.env`" (the Settings page can do it). The old words must be gone and the true ones there, and what is true is read from the kind registry and the pages."""
+    from skillforge.kinds import all_kinds
+
+    readme = _read("README.md")
+    for stale in (
+        "describe a skill, an agent or an MCP server in a sentence",
+        "with a tab for skills, agents and\nplugins:",
+        "The Builder\nneeds a model set up in `.env`",
+    ):
+        assert stale not in readme, f"README.md still says: {stale!r}"
+    assert "MCP server in Python and in Node" not in _read("docs", "build.md"), "docs/build.md still says the builder makes MCP servers in Python and in Node"
+    assert [k.key for k in all_kinds() if k.conversational] == ["skill", "agent"], "the kinds the Builder describes in words changed: README says a skill or an agent"
+    assert "describe a skill or an agent in a sentence" in readme
+    assert "mcp" in [k.key for k in all_kinds()], "the registry has no MCP kind any more: README says the Library has an MCP servers tab"
+    assert "{k.label}s" in _read("frontend", "src", "app", "library", "page.tsx"), "the Library page no longer makes one tab for each registered kind"
+    assert "with a tab for each kind: skills, agents, plugins and MCP servers" in readme
+    assert (ROOT / "frontend" / "src" / "app" / "settings" / "page.tsx").is_file() and "set it up on the **Settings** page" in readme
+
+
+def test_the_readme_and_the_roadmap_point_at_the_one_list_of_what_is_left_and_no_longer_list_what_slice_co_fixed():
+    """Slice CO fixed five items that the README's and the roadmap's lists of slice CN named as left. The truth now lives in one place: "Left after slice CO" in docs/edit-requirement.md."""
+    readme, roadmap, doc = _read("README.md"), _read("docs", "roadmap.md"), _read("docs", "edit-requirement.md")
+    for stale in (
+        "a 409 reload says nothing about the text you typed",
+        "ruled by the lead",
+        "punctuation-only goals and a label-looking line in the first description",
+        "Deferred, with reasons (the list is in [edit-requirement.md](edit-requirement.md)): a lone surrogate in `evidence_nodes`",
+        "a label-looking line in the first description or an answer, a goal made only of punctuation",
+        "one Important ruled on purpose: a 409 reload does not say that the typed text was dropped",
+    ):
+        assert stale not in readme and stale not in roadmap, f"README.md or docs/roadmap.md still lists a thing slice CO fixed: {stale!r}"
+    assert "Left after slice CO" in readme and "Left after slice CO" in roadmap and "Left after slice CO" in doc
+    link = "(docs/edit-requirement.md#what-it-does-not-do-on-purpose)"
+    slice_co_section = readme.split("## The leftovers of slice CN")[1].split("\n## ")[0]
+    slice_cn_section = readme.split("## The small clean-up after slice CM (slice CN)")[1].split("\n## ")[0]
+    assert link in slice_co_section and link in slice_cn_section, "the README sections of slices CN and CO must each link to the section of edit-requirement.md that holds the list"
+    assert "Left after slice CO" in slice_co_section and "Left after slice CO" in slice_cn_section
+    assert re.search(r"^## What it does not do \(on purpose\)$", doc, re.MULTILINE), "docs/edit-requirement.md has no heading the README's link can reach"
+    # slice CO is told in both places, with its design and plan
+    for design in ("specs/2026-12-21-cleanup-after-cn-design.md", "plans/2026-12-21-cleanup-after-cn.md"):
+        assert (ROOT / "docs" / "superpowers" / design).is_file()
+        assert design in readme and design in roadmap, f"README.md or docs/roadmap.md does not link to {design}"
+    assert re.search(r"^## .*\(slice CO\)$", readme, re.MULTILINE), "README.md has no section for slice CO"
+    assert "**Slice CO**" in roadmap, "docs/roadmap.md has no paragraph for slice CO"
+    assert "Left after slice CO" in roadmap.split("**Slice CO**")[1].split("**Next:**")[0], "the roadmap paragraph of slice CO does not point at the list of what is left"
+
+
+def _names_the_code_makes_in_the_data_folder() -> set[str]:
+    """The top-level files and folders of the data folder, read from the code: every `data_dir() / "x"`, `builds_root.parent / "x"` and `root.parent / "x"` in the package, the library folder and the
+    backup folder of every registered kind (read from the registry and from `Library.backups`), and the two files SQLite adds next to the database."""
+    from skillforge.kinds import all_kinds
+    from skillforge.library.store import Library
+
+    found: set[str] = set()
+    pattern = re.compile(r'(?:data_dir\(\)|builds_root\.parent|\broot\.parent)\s*/\s*"([A-Za-z0-9_.-]+)"')
+    for path in (ROOT / "backend" / "skillforge").rglob("*.py"):
+        found.update(pattern.findall(path.read_text(encoding="utf-8")))
+    for kind in all_kinds():
+        found.add(kind.library_dir)
+        found.add(Library(ROOT / "x" / kind.library_dir, kind.key).backups.name)
+    if "skillforge.db" in found:
+        found.update({"skillforge.db-wal", "skillforge.db-shm"})
+    return found
+
+
+def test_database_md_has_the_backup_section_and_names_every_folder_the_code_makes_in_the_data_folder():
+    from skillforge.builder import github, retention
+    from skillforge.conductor import install_cache
+
+    doc = _read("docs", "database.md")
+    assert "\n## Back up, restore, move\n" in doc
+    section = doc.split("\n## Back up, restore, move\n")[1].split("\n## ")[0]
+    names = _names_the_code_makes_in_the_data_folder()
+    assert len(names) >= 15 and {"skillforge.db", "builds", "graphs", "library", "backups", "applies", "users"} <= names, f"the guard no longer reads the code: {sorted(names)}"
+    rows = "\n".join(line for line in section.splitlines() if line.startswith("|"))  # the table is the list: a name mentioned only in a sentence does not count
+    missing = sorted(name for name in names if not re.search(rf"`{re.escape(name)}\\?`", rows))
+    assert not missing, f"the section 'Back up, restore, move' of docs/database.md does not name these files or folders of the data folder: {missing}"
+    # the numbers the section states are the code's
+    assert f"default is **{retention.DEFAULT_KEEP_DAYS}**" in section and "SKILLFORGE_USAGE_KEEP_DAYS" in section
+    assert f"at most {github.KEEP_PER_REPO} copies for each repository" in section and f"at most {github.MAX_REPOS} repositories" in section
+    assert install_cache.TOTAL_MAX_BYTES == 2_000_000_000 and "About 2 GB at most" in section
+    import inspect
+
+    from skillforge.ai.cache import FileCache
+
+    cache_defaults = inspect.signature(FileCache.__init__).parameters
+    assert cache_defaults["ttl_s"].default == 7 * 24 * 3600 and cache_defaults["max_entries"].default == 500 and "older than 7 days go, at most 500 are kept" in section
+    # where the folder is, how the folder is chosen, and the rule that a copy is taken with the server stopped
+    store = _read("backend", "skillforge", "graph", "store.py")
+    assert 'os.environ.get("SKILLFORGE_DATA_DIR")' in store and 'os.environ.get("LOCALAPPDATA")' in store and 'return base / "skillforge"' in store
+    assert "%LOCALAPPDATA%\\skillforge" in section and "SKILLFORGE_DATA_DIR" in section and "PRAGMA journal_mode=WAL" in _read("backend", "skillforge", "db", "database.py")
+    assert "Stop the server first" in section and "`-wal`" in section and "Copy the whole folder" in section
+    # what is outside the folder: the .env is the repository's own, and the library install targets are Claude's folders
+    assert 'parents[3] / ".env"' in _read("backend", "skillforge", "settings", "store.py") and "`.env`" in section
+    assert 'Path.home() / ".claude" / "skills"' in _read("backend", "skillforge", "kinds", "skill.py") and "~/.claude/skills" in section and "~/.claude/agents" in section
+    # the version rule and the two server rules, in the words the server uses
+    for sentence in (
+        "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.",
+        "Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.",
+    ):
+        assert sentence in section, f"docs/database.md does not hold the sentence word for word: {sentence}"
+    assert "upgraded **in place**" in section and "forward only" in section and "no way back" in section
+    for option in ("SKILLFORGE_DATA_DIR", "SKILLFORGE_UI_ORIGINS", "SKILLFORGE_USAGE_KEEP_DAYS", "SKILLFORGE_WSL_DISTRO"):
+        assert f"`{option}`" in section
+    assert "docs/database.md#back-up-restore-move" in _read("README.md"), "README.md does not point at the section"
+
+
+def test_gitignore_keeps_the_tool_folders_and_logs_of_a_persons_own_computer_out_of_git():
+    lines = [line.strip() for line in _read(".gitignore").splitlines()]
+    for needed in (".claude/", ".superpowers/", "*.log"):
+        assert needed in lines, f".gitignore does not hold the line {needed}"
+
+
+def test_env_example_says_the_truth_about_openai_and_does_not_offer_the_four_environment_only_options_as_lines():
+    example = _read(".env.example")
+    openai = next(line for line in example.splitlines() if line.startswith("#   openai"))
+    lowered = openai.lower()
+    assert "not verified live" in lowered and lowered.count("verified live") == lowered.count("not verified live"), "the OpenAI line of .env.example must say it was not verified live"
+    notes = _read("docs", "environment-notes.md")
+    assert "OpenAI branch" in notes.split("### Not verified live")[1], "docs/environment-notes.md no longer lists OpenAI as not verified live: the .env.example line must follow it"
+    options = ("SKILLFORGE_DATA_DIR", "SKILLFORGE_UI_ORIGINS", "SKILLFORGE_USAGE_KEEP_DAYS", "SKILLFORGE_WSL_DISTRO")
+    for option in options:
+        assert option in example, f".env.example does not name {option}"
+        assert not re.search(rf"^#?\s*{option}\s*=", example, re.MULTILINE), f".env.example offers {option} as a line of the file: it is read only from a real environment variable"
+    assert "real environment variable" in example and "NOT options of this file" in example
+
+
+def test_settings_md_names_the_four_environment_only_options_and_the_synced_folder_warning():
+    """The four options are read straight from the process environment (the code is read for each), and the page says a key in `.env` is synced when the checkout is."""
+    doc = _read("docs", "settings.md")
+    where = {  # option -> the file that reads it
+        "SKILLFORGE_DATA_DIR": ("graph", "store.py"),
+        "SKILLFORGE_USAGE_KEEP_DAYS": ("builder", "retention.py"),
+        "SKILLFORGE_UI_ORIGINS": ("api", "security.py"),
+        "SKILLFORGE_WSL_DISTRO": ("sandbox", "docker.py"),
+    }
+    for option, parts in where.items():
+        assert f"`{option}`" in doc, f"docs/settings.md does not name {option}"
+        source = _read("backend", "skillforge", *parts)
+        assert option in source and "environ" in source, f"{'/'.join(parts)} does not read {option} from the environment"
+        assert option not in _read("backend", "skillforge", "settings", "catalogue.py"), f"{option} is on the Settings page's list, so docs/settings.md is wrong that it is not"
+    assert "Read only from a real environment variable" in doc and "`serve` stops if one is written in `.env`" in doc
+    assert "(OneDrive, Dropbox), the keys are synced too" in doc and "Keep the checkout in a folder that is not synced" in doc
+    assert 'parents[3] / ".env"' in _read("backend", "skillforge", "settings", "store.py")  # the file is in the checkout
+
+
+def test_the_readme_quick_start_claims_about_the_script_the_log_and_the_port_are_true_of_the_files():
+    readme, script = _read("README.md"), _read("scripts", "frontend-node-modules.ps1")
+    assert "frontend-node-modules.ps1" in readme and "after EVERY `npm install`" in script, "the script no longer says to run it after every npm install, which README.md says"
+    assert 'param([string]$Target = "C:\\dev\\frontend")' in script and "C:\\dev\\frontend" in readme, "the script no longer moves the folders to C:\\dev\\frontend, which README.md says"
+    assert "docs.astral.sh/uv" in readme and "`uv` installs it" in readme
+    # "the server's log is in its window only": nothing in the package makes a file handler, and `serve` hands uvicorn a console log level only
+    for path in (ROOT / "backend" / "skillforge").rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        assert not re.search(r"\bFileHandler\(|basicConfig\([^)]*filename", source), f"{path.name} writes a log file: README.md says the server writes none"
+    cli = _read("backend", "skillforge", "cli.py")
+    assert 'log_level="info"' in cli and "log_config" not in cli and 'sv.add_argument("--port", type=int, default=8000)' in cli and 'sv.add_argument("--host", default="127.0.0.1"' in cli
+    assert "Port 8000 on 127.0.0.1 is already in use" in readme and "writes no log file" in readme
+
+
+def test_the_roadmaps_closing_statement_is_true_of_the_code_for_its_four_measured_items():
+    roadmap = _read("docs", "roadmap.md")
+    assert "\n## Closing statement (2026-12-21)\n" in roadmap
+    closing = roadmap.split("\n## Closing statement (2026-12-21)\n")[1]
+    # 1. the Testing Lab has no Stop: no route of the Lab's file stops a run
+    assert "/stop" not in _read("backend", "skillforge", "api", "evals.py") and "Testing Lab runs have no Stop button" in closing
+    # 2. citing and refreshing are command line only: the API has no route for them, the command has both
+    app, cli = _read("backend", "skillforge", "api", "app.py"), _read("backend", "skillforge", "cli.py")
+    assert '"/library/{name}/cite"' not in app and '"/library/{name}/refresh"' not in app and '"cite"' in cli and '"refresh"' in cli and "command line only" in closing
+    # 3. the direct packages are pinned exactly, and no lock file holds the rest
+    pins = [line for line in _read("backend", "requirements.txt").splitlines() if line.strip() and not line.startswith(("#", "-"))]
+    assert pins and all("==" in line for line in pins), "a direct package of backend/requirements.txt is not pinned exactly"
+    assert not any((ROOT / "backend" / name).exists() for name in ("uv.lock", "requirements.lock", "poetry.lock", "Pipfile.lock", "constraints.txt")), "a lock file exists: the closing statement says the packages are only half locked"
+    assert "only half locked" in closing
+    # 4. a page on another site can make the server start the Docker probe: GET is not origin-checked, and GET /api/sandbox runs the probe
+    security = _read("backend", "skillforge", "api", "security.py")
+    assert 'SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}' in security and 'scope["method"] not in SAFE_METHODS and "origin" in headers' in security
+    assert '@api.get("/sandbox")' in app and "probe_sandbox()" in app.split('@api.get("/sandbox")')[1].split("@api.")[0] and "`GET /api/sandbox`" in closing
+
+
+def test_no_text_file_of_the_repository_holds_the_owners_windows_user_name_or_the_employers_folder():
+    """The tracked files must not carry a person's Windows user name or the name of their employer's OneDrive folder (a path in a doc, or test data that was a copy of a real path). The search words
+    are built from two halves so that this file does not hold them itself."""
+    import os
+
+    name = re.compile(r"(?<![A-Za-z0-9])" + "jj" + "1" + r"(?![A-Za-z0-9])", re.IGNORECASE)
+    folder = re.compile("OneDrive - " + "Apt" + "ean-online", re.IGNORECASE)  # three pieces: not even the employer's name stands in this file
+    extensions = {".md", ".py", ".ts", ".tsx", ".mjs", ".json", ".ps1", ".yml", ".toml", ".txt", ".cfg"}
+    skipped = {"__pycache__", "node_modules", ".next", ".pytest_cache", ".venv", "venv"}
+    scanned, found = 0, []
+    for top in ("docs", "backend", "frontend/src", "frontend/e2e", "scripts"):
+        for folder_path, dirs, files in os.walk(ROOT / top):
+            dirs[:] = [d for d in dirs if d not in skipped]
+            for file in files:
+                if os.path.splitext(file)[1].lower() not in extensions:
+                    continue
+                path = Path(folder_path) / file
+                text = path.read_bytes().decode("utf-8", errors="replace")
+                scanned += 1
+                if name.search(text) or folder.search(text):
+                    found.append(str(path.relative_to(ROOT)))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8", errors="replace")
+    if name.search(readme) or folder.search(readme):
+        found.append("README.md")
+    assert scanned > 500, "the scan is not reading the repository"
+    assert not found, f"a personal name is in these files (use a placeholder such as C:\\path\\to\\AISkills or OneDrive - Company): {sorted(found)}"
+
+
+def test_the_docs_hold_the_same_four_server_options_and_the_same_two_sentences_as_the_code():
+    """The four option names, the newer-database sentence and the busy-port sentence are WRITTEN in the code (`cli.py`, `db/database.py`) and QUOTED in the docs: a change to one must show in the other.
+    The busy-port sentence is made by the real function on a port that is really held, so its words are the code's own, not a copy."""
+    from servekit import hold_a_port
+
+    from skillforge import cli
+    from skillforge.db.database import NEWER_DATABASE
+
+    assert len(cli.SERVER_ENV_ONLY) == 4 and len(set(cli.SERVER_ENV_ONLY)) == 4
+    for doc in (("docs", "settings.md"), ("docs", "database.md"), (".env.example",)):
+        text = _read(*doc)
+        for name in cli.SERVER_ENV_ONLY:
+            assert name in text, f"{'/'.join(doc)} does not name {name}, which `serve` reads only from a real environment variable"
+
+    held, port = hold_a_port()
+    try:
+        try:
+            cli._check_port_free("127.0.0.1", port)
+        except ValueError as exc:
+            said = str(exc)
+        else:
+            raise AssertionError("a port that is held was not refused")
+    finally:
+        held.close()
+    template = said.replace(str(port), "{port}", 1).replace("127.0.0.1", "{host}", 1)
+    assert template.startswith("Port {port} on {host} is already in use."), template  # the shape the docs quote
+
+    def squeeze(text: str) -> str:
+        return " ".join(text.replace("*", "").split())  # a sentence in a document may be wrapped over lines and written in italics
+
+    database_md = squeeze(_read("docs", "database.md"))
+    assert squeeze(NEWER_DATABASE) in database_md, "docs/database.md does not quote the sentence `serve` prints for a data folder from a newer version"
+    assert squeeze(template) in database_md, "docs/database.md does not quote the sentence `serve` prints for a busy port"

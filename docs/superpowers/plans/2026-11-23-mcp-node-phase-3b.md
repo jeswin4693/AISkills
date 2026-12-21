@@ -1,7 +1,7 @@
 # Phase 3b: the MCP Builder for Node (TypeScript), 2026-11-23
 
 Goal: describe a small tool server in plain words and get a checked **TypeScript MCP server** folder, started in the sandbox and called over the real MCP protocol
-before the build can say "ok". Same rules as the Python half ([docs/mcp-builder.md](../../mcp-builder.md)): the model drafts tools, code writes everything around them, every
+before the build can say "ok". Same rules as the Python half (its guide was removed in slice AY; read it with `git show b40eb3d:docs/mcp-builder.md`): the model drafts tools, code writes everything around them, every
 check is code, the server is only ever run in the sandbox, and the report says what did not run.
 
 ## Facts settled by real runs (Node 24.13, `@modelcontextprotocol/server` 2.4.0, 2026-11-23, scratch folder)

@@ -16,7 +16,7 @@ your real one alone: [docs/try-it-yourself.md](docs/try-it-yourself.md).
 
 The shortest way from a fresh clone to the app on your own screen. The graph and the facts-only ideas need **no key**; a model key is only for the parts that ask a model (Suggest, the Builder, the Testing Lab, the behaviour scan, the Task Plan). The steps below were done on a fresh clone in the first end-to-end walk ([the record](docs/superpowers/plans/2026-12-08-first-walk-slice-bb-task-4.md)).
 
-You need: **Python 3.13** (`uv` installs it), **Node 22 or newer** (Next.js 16, the web UI's framework, needs at least 20.9; the Docker image uses 22 and the owner's machine runs 24), and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
+You need: **Python 3.13** (`uv` installs it; where `uv` comes from is under "Good to know" below), **Node 22 or newer** (Next.js 16, the web UI's framework, needs at least 20.9; the Docker image uses 22 and the owner's machine runs 24), and, only for running generated scripts and a project's own tests, **Docker inside WSL** ([docs/sandbox-wsl.md](docs/sandbox-wsl.md)).
 
 ```powershell
 # 1. Get the code and the Python side
@@ -42,7 +42,16 @@ npm install                                                          # once
 npm run dev                                                          # http://127.0.0.1:3000
 ```
 
-Good to know: the very first command after installing is slower than later ones, because Python builds its caches; wait it out once. If you open the pages on another port than 3000, tell the API with `SKILLFORGE_UI_ORIGINS=http://127.0.0.1:<port>` (the cross-origin rule is strict on purpose). With no model set up, the pages and the commands say so plainly and say what to do. The full setup, with the tests, is under [Setup](#setup) below.
+Good to know:
+
+- **The very first command** after installing is slower than later ones, because Python builds its caches; wait it out once.
+- **Where `uv` comes from.** `uv` is a Python installer from Astral. It is not part of Python and not part of this repository. To get it, follow the "Installation" page of the official uv documentation (docs.astral.sh/uv).
+- **After every `npm install` in `frontend/`, run `powershell -File ..\scripts\frontend-node-modules.ps1`** (from `frontend/`). It matters when your copy of the repository is inside a synced folder such as OneDrive: `node_modules` is about 12,000 files and the web build keeps a cache that changes all the time, and npm puts both back as real folders on every install, so OneDrive would sync all of it. The script moves them to `C:\dev\frontend` and leaves a link (a "junction": a folder shortcut that needs no admin rights) in their place. It is safe to run at any time ([frontend/README.md](frontend/README.md)).
+- **One server at a time.** `serve` refuses to start when its port is busy ("Port 8000 on 127.0.0.1 is already in use ..."): close the other server first, or choose another port with `--port`. A second server on the same data would mark the first one's running jobs as "interrupted", which is why it refuses.
+- **Four server options are real environment variables only:** `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` are never read from `.env`, and `serve` stops if one is written there. In PowerShell: `$env:SKILLFORGE_UI_ORIGINS = "http://127.0.0.1:<port>"` before `serve` (you need this when you open the pages on another port than 3000; the cross-origin rule is strict on purpose). Details: [docs/settings.md](docs/settings.md).
+- **The server's log is in its window only.** `serve` prints what it logs in the window and writes no log file. To keep the log, redirect that window's output to a file in your shell.
+- **Your data is in one folder** (by default `%LOCALAPPDATA%\skillforge`): the database, your library, the builds and some caches. It only grows: sessions, builds and library versions stay until you delete them, and model-call records are kept 90 days by default. What is inside, how to back it up, restore it and move it, and how big it can get: [Back up, restore, move](docs/database.md#back-up-restore-move). The `.env` file with your keys is **not** in that folder.
+- With no model set up, the pages and the commands say so plainly and say what to do. The full setup, with the tests, is under [Setup](#setup) below.
 
 ## Where it is going: more than skills (the Component Factory)
 
@@ -669,7 +678,20 @@ Closes the Minor findings of slice CM's review; no new feature ([doc](docs/edit-
 - **The Change box for a keyboard user.** The focus goes back to the item's **Change** button when the box closes; **Escape** cancels (not while a save is on its way: the box is read-only then); a text already over 5,000 characters says *This text has 5,001 characters; the limit is 5,000.* and keeps **Save change** off; "Your words" keeps its line breaks; and a 409 on **Save change** loads the session as it is now instead of leaving a card that is no longer true.
 - **Built by a split team of agents:** one wrote the tests from the design only (they were red for the right reasons first), one made them pass without touching them, two fresh reviewers read the whole change, and I ran the browser suite, the docs and the commits.
 - **Tests and review:** all gates passed in one run with `--live` on the code commit `ff92466` (exit 0, 49 minutes): web type check, web 1,188, backend 10,008 passed / 48 skipped (11:10), browser 229 of 229 (4:20), Linux git 9,927 passed / 129 skipped (4:48), live tests 63 passed (27:45); 68 new backend tests (two files) and the web tests of the card and its helper (82 in two files); the browser suite is **229 of 229** (one new step; with the focus code broken on purpose exactly two steps failed, the new one and the older change step that now checks the focus after its save); 18 deliberate breaks before the review and 9 after it (3 of the code, 6 of the doc guard), all caught. Two independent reviews: 0 Critical; 3 Important of the docs (three untrue sentences) fixed with guards, 2 Important of the tests (a surrogate in an answer's key and any key closing the box: nothing failed) fixed with tests that fail under the break, 1 Important ruled on purpose (below).
-- **Left on purpose:** a 409 reload says nothing about the text you typed (it needs a way to hand a sentence from the card to the page: a design change, ruled by the lead); a lone surrogate in `evidence_nodes` of a start with a repository leaves a session that cannot be opened (hand-made request only); two older "none" lists (`build/architect.py`, `build/quality.py`); the outputs question does not say "none" is not an answer; punctuation-only goals and a label-looking line in the first description (since slice CM). The list is in [edit-requirement.md](docs/edit-requirement.md).
+- **What was left, and where it went:** this slice left five things open (a 409 that said nothing about the text you typed, a lone surrogate in a cited place, the architect's and the quality checks' own "none" lists, the outputs question's wording, goals made only of punctuation). [Slice CO](#the-leftovers-of-slice-cn-and-the-safety-fixes-of-an-audit-slice-co) closed them. What is still not done, and why, is kept in one place: the "Left after slice CO" list of [edit-requirement.md](docs/edit-requirement.md#what-it-does-not-do-on-purpose).
+
+## The leftovers of slice CN and the safety fixes of an audit (slice CO)
+
+Closes the items slice CN left open, and fixes what an independent audit of the whole app found. The one new thing you see is a notice ([doc](docs/edit-requirement.md), [design](docs/superpowers/specs/2026-12-21-cleanup-after-cn-design.md), [plan](docs/superpowers/plans/2026-12-21-cleanup-after-cn.md)).
+
+- **A change that arrives too late says so.** If **Save change** is answered with a 409 (you approved the session in another tab, or the build had started), the page loads the session as it is now and shows a **Your change was not saved** notice that keeps the text you typed on screen, so you can copy it. The notice takes the keyboard focus and stays until you press **Dismiss**, leave the page or reload it.
+- **A lone surrogate in a cited place is a 422.** Half of an emoji in a cited place of a start from a repository is now refused in words, not saved as a session that can never be opened.
+- **The "none" words match everywhere.** The architect's criteria and the quality checks use the same test as the checklist and the Change box, and the result page numbers the acceptance criteria the way the builder does.
+- **A goal needs at least 3 letters or digits** (so `...` is no goal); the same holds for the failure behavior and the acceptance criteria.
+- **The Change box:** the focus goes back to the item's **Change** button, and **Escape** cancels from the box, from **Save change** and from **Cancel** (not while a save is on its way, and not while an input method is composing text).
+- **Safety fixes of the audit (your own computer):** `serve` refuses to start when its port is busy, before it opens the database (a second server used to mark the first one's running jobs "interrupted"); the four server options `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` are read only from a real environment variable, and `serve` stops if one is written in `.env` ([docs/settings.md](docs/settings.md)); a data folder written by a newer version is refused with a plain sentence instead of an error trace; new tests pin the local-only lock (`serve --host` beyond this machine is refused without the hosted settings). The new section [Back up, restore, move](docs/database.md#back-up-restore-move) says what the data folder holds and how to copy it.
+- **Tests and review:** [[GATE-NUMBERS]]
+- **Left:** what is still not done, and why, is in one place: the "Left after slice CO" list of [edit-requirement.md](docs/edit-requirement.md#what-it-does-not-do-on-purpose).
 
 ## Keep a suite in the plugin library (slice BH)
 
@@ -820,12 +842,12 @@ cd backend;  python -m skillforge serve     # terminal 1: the API
 cd frontend; npm run dev                    # terminal 2: the UI, at http://127.0.0.1:3000
 ```
 
-The **Repository** page reads a folder into a graph, asks for grounded ideas and starts a build from one. The **Builder** is the front door: describe a skill, an agent or an MCP server in a sentence (a picker at the top chooses which), answer only
+The **Repository** page reads a folder into a graph, asks for grounded ideas and starts a build from one. The **Builder** is the front door: describe a skill or an agent in a sentence (a picker at the top chooses which; nothing here builds an MCP server since slice AY), answer only
 what is missing, approve the requirement (each line shown beside the words of yours that back it), watch it build, see which
-tests cover each way you said you would know it works, and save it. The **Plugins** page combines skills and agents you
-already have into one plugin, with no model. The **Library** manages what you keep, with a tab for skills, agents and
-plugins: versions, files, compare, export, install, restore, all with the safety checks shown in plain words. The Builder
-needs a model set up in `.env`. First-time setup and
+tests cover each way you said you would know it works, and save it. The **Plugins** page combines skills, agents, MCP servers and hooks you
+already have into one plugin, with no model. The **Library** manages what you keep, with a tab for each kind: skills, agents, plugins and MCP servers
+(the MCP servers tab only keeps and checks a server somebody else wrote): versions, files, compare, export, install, restore, all with the safety checks shown in plain words. The Builder
+needs a model: set it up on the **Settings** page (it writes `.env` for you: [docs/settings.md](docs/settings.md)) or by editing `.env` yourself. First-time setup and
 what was checked: [frontend/README.md](frontend/README.md) and [docs/ui.md](docs/ui.md). Where this project can be
 genuinely different from other skill tools: [docs/differentiators.md](docs/differentiators.md).
 

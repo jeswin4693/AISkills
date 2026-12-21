@@ -165,7 +165,7 @@ WSL_AVAILABLE = SandboxStatus(True, "Docker inside WSL is running Linux containe
 
 
 def test_windows_paths_map_to_their_wsl_mount_points():
-    assert to_wsl_path(r"C:\Users\jj1\OneDrive - Aptean-online\skills\x") == "/mnt/c/Users/jj1/OneDrive - Aptean-online/skills/x"
+    assert to_wsl_path(r"C:\Users\me\OneDrive - Company\skills\x") == "/mnt/c/Users/me/OneDrive - Company/skills/x"
     assert to_wsl_path(r"d:\data") == "/mnt/d/data"
     for bad in (r"\\server\share\x", r"relative\path", "/already/linux"):
         with pytest.raises(ValueError, match="Cannot map"):

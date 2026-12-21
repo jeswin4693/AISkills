@@ -11,7 +11,7 @@ tell me what you saw.
 cache, lives in one data folder. Point it at a practice folder and your real library is never touched.
 
 ```powershell
-cd "C:\Users\jj1\OneDrive - Aptean-online\Documents\GitHub\AISkills"
+cd "C:\path\to\AISkills"
 .\scripts\make-try-samples.ps1                           # writes sample skills, an agent and .zip files to C:\dev\skillforge-try\samples
 $env:SKILLFORGE_DATA_DIR = "C:\dev\skillforge-try\data"  # the practice library. Set it in EVERY terminal you use for practice.
 $py = "C:\dev\venvs\aiskills\Scripts\python.exe"

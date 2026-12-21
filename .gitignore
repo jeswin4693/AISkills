@@ -23,6 +23,11 @@ node_modules/
 # graphify knowledge-graph output (made by the /graphify tool; regenerate any time)
 graphify-out/
 
+# Tool folders and logs made on a person's own computer
+.claude/
+.superpowers/
+*.log
+
 # OS / editor
 .DS_Store
 Thumbs.db

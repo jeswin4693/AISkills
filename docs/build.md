@@ -46,7 +46,7 @@ reading ([kind-guess.md](kind-guess.md)).
 round before (a real build lost "constraints" this way and asked for it again). Code now keeps such an item, but only when its quote is **still** your own words: the old quote is checked again against the words as they are now,
 with the same rule as every quote. An item the new reading backed is never replaced (the new reading wins), and the round's note says which items were kept (`constraints: kept from the previous round ...`).
 The requirement as far as it was answered is kept on the session after every round that still has questions (`partial_spec`, [database.md](database.md)); it is never shown as the requirement and never built from, and a damaged record keeps
-nothing and fails nothing. It works for every conversational kind (skill, agent, MCP server in Python and in Node) and for the command line. Code: `keep_verified` in `build/requirements.py`, `tests/test_keep_answered.py`.
+nothing and fails nothing. It works for every conversational kind (the skill and the agent; MCP generation was dropped in slice AY) and for the command line. Code: `keep_verified` in `build/requirements.py`, `tests/test_keep_answered.py`.
 
 **An answer keeps the question it answers (second walk, finding W1).** The questions for inputs and constraints say: *Say "none" if there are none.* Your answer used to be added to your words as a bare line
 (`none`), with nothing to say which question it answered. Run the same build four times and a model could (a) never back "constraints", so the build stopped after three rounds with "Still missing: constraints" although you HAD answered,

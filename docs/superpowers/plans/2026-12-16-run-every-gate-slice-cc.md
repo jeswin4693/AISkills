@@ -27,7 +27,7 @@
 Inputs the spec implies but a happy path would not exercise, most likely first. Each has its test in the task named.
 
 1. **A collection error** (JUnit `tests="0" errors="1"`, pytest exit 2) must be `failed`, not "0 tests, unclear". The failure rule runs before the zero-test rule. (Task 2)
-2. **Paths with spaces and a hyphen**: this repository lives in `OneDrive - Aptean-online`. Every command is an argument list, never a shell string; the runner test uses a folder with spaces. (Task 3)
+2. **Paths with spaces and a hyphen**: a repository in a synced folder lives in a path like `OneDrive - Company`. Every command is an argument list, never a shell string; the runner test uses a folder with spaces. (Task 3)
 3. **A gate that exits 0 but wrote no report, a stale report or a report of the wrong shape** is `unclear`. A fresh folder per run means no old report can be read. (Tasks 1, 2, 4)
 4. **A log with bytes that are not UTF-8, or a huge report**: the readers never crash and never read more than the caps (`MAX_REPORT_BYTES`, `TAIL_BYTES`); the answer is `unclear`. (Task 1)
 5. **A timeout or Ctrl-C must not leave a grandchild running** (the second walk found a stopped task leaving children). (Task 3)

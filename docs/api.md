@@ -141,7 +141,7 @@ running server (the automated tests use a test client, not a real port):
 - **Host check (DNS rebinding).** A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets 403.
 - **Origin check (cross-site requests).** A request that changes something and names an `Origin` that is not the UI's
   own gets 403. CORS allows only those origins. The UI is expected at `http://localhost:3000` or
-  `http://127.0.0.1:3000`; add others with `SKILLFORGE_UI_ORIGINS` (comma separated). A request with no `Origin` is a
+  `http://127.0.0.1:3000`; add others with `SKILLFORGE_UI_ORIGINS` (comma separated; a real environment variable, never a line in `.env`: [settings.md](settings.md)). A request with no `Origin` is a
   command-line client and is allowed.
 
 Also: the server binds to `127.0.0.1` only; an upload is read into memory under a 6 MB cap (checked on the declared

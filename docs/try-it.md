@@ -32,14 +32,14 @@ $py = "C:\dev\venvs\aiskills\Scripts\python.exe"
 **Window 1, the API:**
 
 ```powershell
-cd "C:\Users\jj1\OneDrive - Aptean-online\Documents\GitHub\AISkills\backend"
+cd "C:\path\to\AISkills\backend"
 & $py -m skillforge serve
 ```
 
 **Window 2, the web pages:**
 
 ```powershell
-cd "C:\Users\jj1\OneDrive - Aptean-online\Documents\GitHub\AISkills\frontend"
+cd "C:\path\to\AISkills\frontend"
 npm run dev
 ```
 
@@ -218,7 +218,7 @@ not make MCP servers; to check one somebody else wrote, import it on the **Libra
 
 Open **Repository** and type a folder. Use `C:\temp\shop-api` for a quick look (the graph part works with no model), or this project's own folder for richer ideas:
 
-- Folder: `C:\Users\jj1\OneDrive - Aptean-online\Documents\GitHub\AISkills`
+- Folder: `C:\path\to\AISkills`
 - Only this folder inside it: `backend`
 
 1. **Read the repository.** Expect the languages (python, `full`), how many calls are proven, the most depended-on functions. The page never shows your path.
@@ -267,7 +267,7 @@ and nothing from your computer is sent. It needs the key in `.env` and makes abo
 ## Run the automated checks (what has been verified)
 
 ```powershell
-cd "C:\Users\jj1\OneDrive - Aptean-online\Documents\GitHub\AISkills\backend"
+cd "C:\path\to\AISkills\backend"
 & $py -m pytest          # about 3 minutes: 2,316 tests, 3 skipped because this account cannot create symbolic links
 cd ..\frontend
 npm run typecheck; npm test      # the page logic: 141 tests

@@ -28,7 +28,7 @@ def test_the_exit_code_and_both_output_streams_go_to_the_log(tmp_path):
 
 
 def test_a_folder_with_spaces_and_a_hyphen_works(tmp_path):
-    # Review focus 2: this repository lives in "OneDrive - Aptean-online". The program, the folder it runs in and the log all have spaces.
+    # Review focus 2: a repository kept in a synced folder has a path like "OneDrive - Company". The program, the folder it runs in and the log all have spaces.
     folder = tmp_path / "A folder - with spaces"
     folder.mkdir()
     script = folder / "say where.py"

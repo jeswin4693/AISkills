@@ -1,5 +1,5 @@
 """Starting programs for the "run every gate" command (slice CC, docs/run-every-gate.md): a child with a log and a time limit whose whole process tree is ended, a free-port check, what git says
-about the working folder, and keeping Windows awake. Standard library only. Every program is started from an argument list, never through a shell, so a path with spaces ("OneDrive - Aptean-online")
+about the working folder, and keeping Windows awake. Standard library only. Every program is started from an argument list, never through a shell, so a path with spaces ("OneDrive - Company")
 cannot be split or reinterpreted.
 """
 

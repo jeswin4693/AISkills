@@ -352,7 +352,7 @@ def test_database_md_has_the_backup_section_and_names_every_folder_the_code_make
     assert 'Path.home() / ".claude" / "skills"' in _read("backend", "skillforge", "kinds", "skill.py") and "~/.claude/skills" in section and "~/.claude/agents" in section
     # the version rule and the two server rules, in the words the server uses
     for sentence in (
-        "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.",
+        "This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so your data was not changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.",
         "Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.",
     ):
         assert sentence in section, f"docs/database.md does not hold the sentence word for word: {sentence}"
@@ -463,7 +463,7 @@ def test_no_text_file_of_the_repository_holds_the_owners_windows_user_name_or_th
     assert not found, f"a personal name is in these files (use a placeholder such as C:\\path\\to\\AISkills or OneDrive - Company): {sorted(found)}"
 
 
-def test_the_docs_hold_the_same_four_server_options_and_the_same_two_sentences_as_the_code():
+def test_the_docs_hold_the_same_four_server_options_and_the_same_sentences_as_the_code(monkeypatch):
     """The four option names, the newer-database sentence and the busy-port sentence are WRITTEN in the code (`cli.py`, `db/database.py`) and QUOTED in the docs: a change to one must show in the other.
     The busy-port sentence is made by the real function on a port that is really held, so its words are the code's own, not a copy."""
     from servekit import hold_a_port
@@ -496,3 +496,19 @@ def test_the_docs_hold_the_same_four_server_options_and_the_same_two_sentences_a
     database_md = squeeze(_read("docs", "database.md"))
     assert squeeze(NEWER_DATABASE) in database_md, "docs/database.md does not quote the sentence `serve` prints for a data folder from a newer version"
     assert squeeze(template) in database_md, "docs/database.md does not quote the sentence `serve` prints for a busy port"
+
+    # the other refusal: a port that is not busy but cannot be opened (Windows keeps some back), and a number that is no port at all
+    import errno
+
+    def refused(host: str, number: int) -> str:
+        try:
+            cli._check_port_free(host, number)
+        except ValueError as exc:
+            return str(exc)
+        raise AssertionError("the port was not refused")
+
+    monkeypatch.setattr(cli.socket, "create_server", lambda *a, **k: (_ for _ in ()).throw(PermissionError(errno.EACCES, "REASON")))
+    kept_back = refused("127.0.0.1", 8005).replace("8005", "{port}", 1).replace("127.0.0.1", "{host}", 1).replace("REASON", "{what the system said}", 1)
+    assert "cannot be opened" in kept_back and "already in use" not in kept_back, kept_back
+    assert squeeze(kept_back) in database_md, "docs/database.md does not quote the sentence `serve` prints for a port the system will not open"
+    assert "0 to 65535" in refused("127.0.0.1", 65536) and "outside 0 to 65535" in database_md, "docs/database.md does not say a port number outside 0 to 65535 is refused"

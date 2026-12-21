@@ -8,7 +8,7 @@ SHA-256 manifests ([library.md](library.md)), so a file edited behind its back i
 
 | | |
 |---|---|
-| Default | SQLite, one file: `%LOCALAPPDATA%\skillforge\skillforge.db` (the per-user data folder: by default never inside a repository or a OneDrive folder). `SKILLFORGE_DATA_DIR` moves it (a real environment variable only, never `.env`: [settings.md](settings.md)). |
+| Default | SQLite, one file: `%LOCALAPPDATA%\skillforge\skillforge.db` (the per-user data folder: by default never inside a repository or a OneDrive folder). `SKILLFORGE_DATA_DIR` moves it (for `serve` a real environment variable only, not `.env`: [settings.md](settings.md)). |
 | Another database | Set `SKILLFORGE_DATABASE_URL` to any SQLAlchemy URL, for example `postgresql+psycopg://user:pass@host/db` (install that driver yourself). Nothing else changes. Only SQLite has been run so far. |
 | Schema | **Alembic migrations** in `backend/skillforge/db/migrations/`, run when the server starts (`serve`) or the builder is first used. Never `create_all`, so the schema has one history. A test proves the migration creates exactly what the models describe. |
 | SQLite settings | Foreign keys on (a deleted session removes its jobs), WAL mode (readers do not block the writer), a 5 second wait on a short lock. |
@@ -143,12 +143,12 @@ A test (`tests/test_docs_facts.py`) reads the code and fails if the code makes a
 ### The version rule
 
 - **A folder written by an older version** is upgraded **in place** when the server starts (the migrations run, forward only). **There is no way back.** If you may want to go back to the old code, copy the folder first.
-- **A folder written by a newer version** is **not opened**. Nothing is changed, and you get this sentence instead of an error trace: *This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so it was not opened and nothing was changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.*
+- **A folder written by a newer version** is **left alone**: the server stops, none of your data is changed, and you get this sentence instead of an error trace: *This data folder was written by a newer version of SkillForge (its database version is not known to this copy), so your data was not changed. Update this copy of the code, or point SKILLFORGE_DATA_DIR at another folder.*
 
 ### Two more rules about the server
 
-- **One server at a time.** `serve` refuses to start when its port is busy, before it touches the database: *Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.* (Before this, a second server marked the first one's running jobs as "interrupted".)
-- **Four server options are real environment variables only,** never `.env`: `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` ([settings.md](settings.md)).
+- **One server at a time.** `serve` refuses to start when its port is busy, before it touches the database: *Port {port} on {host} is already in use. Another SkillForge server may already be running (close it first), or pick another port with --port.* (Before this, a second server marked the first one's running jobs as "interrupted".) If the port is not busy but the system will not open it (on Windows some ports are kept back by the system, and `netsh int ipv4 show excludedportrange protocol=tcp` lists them), it says so instead: *Port {port} on {host} cannot be opened ({what the system said}). Another program may be using it, or the system may keep that port for itself: choose another port with --port.* A port number outside 0 to 65535 is refused in words too. **This check is a quick look, not a lock:** it tries only the address you gave, and two servers started at the very same moment can both pass it.
+- **Four server options are real environment variables only for `serve`,** not `.env` (the other commands read `.env` first and would use another folder): `SKILLFORGE_DATA_DIR`, `SKILLFORGE_UI_ORIGINS`, `SKILLFORGE_USAGE_KEEP_DAYS` and `SKILLFORGE_WSL_DISTRO` ([settings.md](settings.md)).
 
 ## Changing the schema
 

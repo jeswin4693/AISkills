@@ -51,7 +51,7 @@ Settings page --GET /api/settings--> what is set, and where each value comes fro
 * Mutation check: each rule above was broken on purpose, one at a time (24 breaks, then 13 more for the review's fixes), and a test caught every break except the symbolic-link one, whose test is skipped on this machine (this account cannot create links).
 * **One independent review** (204k tokens) found no key leak and no way to write an unlisted line, and reproduced 4 Important and 6 Minor problems, all fixed test-first: the line editor could edit inside a multi-line quoted value or over a lone carriage return (now a check after every edit), a key typed before pressing Remove was saved instead of removed, "Test my models" could carry the end of a key back inside a provider's masked error text, a non-UTF-8 `.env` was ignored silently, a hand-written lowercase name on Windows showed as "set outside", `${...}` was resolved in a different order than before, a running server followed every name in the file (including a proxy or the data folder) and could drop settings while a file was half-written, a key a backup still needs could be removed with only a status line to say so (the page now warns before saving and says "Saved, but no model is usable yet" after), and small things (an address with a bad port or an IPv6 address, "Gemini" written by hand, the hint for a read-only file).
 
-## Four server options that are not read from `.env`
+## Four server options that `serve` does not read from `.env`
 
 | Option | What it sets |
 |---|---|
@@ -61,12 +61,12 @@ Settings page --GET /api/settings--> what is set, and where each value comes fro
 | `SKILLFORGE_WSL_DISTRO` | the name of the WSL distribution that holds Docker for the sandbox ([sandbox-wsl.md](sandbox-wsl.md)) |
 
 * **Read only from a real environment variable.** The code reads each of them straight from the process's environment. None is on the Settings page's list, and `.env.example` shows them as plain comments, not as lines to fill in. In PowerShell: `$env:SKILLFORGE_DATA_DIR = "D:\skillforge-data"` before `python -m skillforge serve` (it lasts for that window only).
-* **Why not `.env`.** The server copies a name from `.env` into its environment only later, when a model is first looked up (see "A change applies at once" above). Before that it has already read its other options, so a value in `.env` would be used late or not at all.
+* **Why not `.env`.** The server copies a name from `.env` into its environment only later, when a model is first looked up (see "A change applies at once" above). Before that it has already read its other options, so a value in `.env` would be used late or not at all. The other commands (`build`, `suggest`, `plan`, `models` and so on) read `.env` first, so a data folder written there would send them to one folder and the server to another: your data would end up in two places. That is the reason for the next point.
 * **`serve` stops if one is written in `.env`.** If one of the four is named in `.env` with a value and is not set in the real environment, `python -m skillforge serve` does not start. It says: *{name} is set in the .env file, but the server reads it only from a real environment variable, so the file's value would be used late or not at all. Set it as an environment variable (PowerShell: $env:{name} = "...") or remove the line from .env.*
 
 ## What is not here
 
-* Per-kind timeouts and output limits, the sandbox settings, and the hosted version's own options are still set in the environment or `.env` by hand. The data folder and three other server options are set **only in the real environment, never in `.env`** (the section above).
+* Per-kind timeouts and output limits, the sandbox settings, and the hosted version's own options are still set in the environment or `.env` by hand. The data folder and three other server options are set **for the server only in the real environment, not in `.env`** (the section above).
 * No list of models is fetched from a provider: models get retired while still listed, so "Test my models" (a real call) is the check.
 * A key stored in `.env` is plain text on disk, like before: anyone who can read the file can read the key. The page does not encrypt it.
 * `.env` sits in the checkout (the top folder of the repository). If that checkout is inside a synced folder (OneDrive, Dropbox), the keys are synced too, to that service's servers and to every computer that syncs the folder. Keep the checkout in a folder that is not synced, or accept that.

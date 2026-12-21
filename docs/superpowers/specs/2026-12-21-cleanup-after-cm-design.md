@@ -29,6 +29,17 @@ Slice CM's review (a fresh reviewer, 0 Critical, 2 Important both fixed) deferre
 3. `CHANGE_RULES["outputs"]` loses the word "skill".
 4. `RequirementCard.tsx`: a ref to each item's Change button and an effect that returns the focus when the box closes; `onKeyDown` on the textarea (Escape); `readOnly={saving}`; on `ApiError` with status 409 the card calls `api.build(id)` and hands the session to `onSession`; the quote block gets `whitespace-pre-line`; `canSaveChange` is false over `CHANGE_MAX` and a counter line says why.
 
+## Contract (the exact points two people building each half from this page must agree on)
+
+- **Over the limit**: when the typed text has more than 5,000 characters **Save change** is off (`canSaveChange` is false) and one line under the box says exactly `This text has 5,001 characters; the limit is 5,000.` (the count with a thousands separator, `toLocaleString("en-US")`). Under the limit the line is not shown.
+- **409 on Save**: the card calls `api.build(session.id)` and hands what it returns to `onSession`; if that call fails the box stays open with the 409 sentence. **404 or any other error**: the box stays open with the sentence, nothing else happens.
+- **Focus**: after the box closes (Save worked, or Cancel, or Escape) the Change button of that item (its accessible name is `Change <item label>`) is `document.activeElement`.
+- **Escape** in the box = Cancel, but not while a save is in flight; while it saves the textarea is `readOnly`.
+- **Multi-line "Your words"**: the quote's element has the class `whitespace-pre-line` (as "You asked for" already does), so the stored line breaks show.
+- **A lone surrogate** (a `\ud800` in a JSON string) in `StartBody.description`, any value of `AnswersBody.answers` or `ChangeBody.text` is a **422**; no exception reaches the client; nothing is written (no session row, no words change); the response body never contains the text the person sent.
+- **None**: `check_completeness` treats `outputs` whose entries are ALL none words (`is_none_word`: `none`, `n/a`, `na`, `nothing`, `no`, `nil`, `not applicable`, capitals and a closing full stop ignored) as missing, and an acceptance criterion counts only if it has 10 characters and is not a none word; an entry that only STARTS with a none word (`none of the files are changed`) is a real entry.
+- **Wording**: `CHANGE_RULES["outputs"]` does not contain the word "skill".
+
 ## Goals
 
 1. Each of the six has a test that failed before and passes after, and a deliberate break of the new code that a test catches.

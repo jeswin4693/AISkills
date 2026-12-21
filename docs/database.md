@@ -92,7 +92,7 @@ This is for the owner, on one computer. The data SkillForge makes (the database,
 
 | In the data folder | What it is | Back it up? |
 |---|---|---|
-| `skillforge.db`, and `skillforge.db-wal` and `skillforge.db-shm` | The database (the tables above): builder sessions, runs, plans, scans, model-call records. SQLite is in WAL mode, so the newest changes can sit in the `-wal` file for a while. | **Yes, all three** |
+| `skillforge.db`, and `skillforge.db-wal` and `skillforge.db-shm` | The database (the tables above): builder sessions, runs, plans, scans, model-call records. SQLite is in WAL mode, so the newest changes can sit in the `-wal` file for a while. After a clean stop only `skillforge.db` is left: the `-wal` and `-shm` files exist while the server runs, or after a crash. | **Yes, every one of them that is there** |
 | `library\`, `library-agent\`, `library-plugin\`, `library-mcp\` | Your library: every version of every skill, agent, plugin and MCP server, as files ([library.md](library.md)). | **Yes** |
 | `backups\`, `backups-agent\`, `backups-plugin\`, `backups-mcp\` | The old copy that **Install** saves first when it replaces a folder of the same name (`--force` on the command line, **Back it up and replace** in the Install window). | Yes, if you want those old copies |
 | `builds\` | The files of each builder session, until you discard the session (`builds\<session id>\`). | Yes |
@@ -108,7 +108,7 @@ A test (`tests/test_docs_facts.py`) reads the code and fails if the code makes a
 
 ### Back up
 
-1. **Stop the server first:** press `Ctrl+C` in the window that runs `serve`. A copy made while the server runs can miss the last changes, because the newest ones may be only in the `-wal` file (and a file can change while you copy it).
+1. **Stop the server first:** press `Ctrl+C` in the window that runs `serve` (a server you started in the background, or whose window you closed, is a Python process: stop that one, for example in Task Manager, and look at its command line to be sure it is the `serve` one). A copy made while the server runs can miss the last changes, because the newest ones may be only in the `-wal` file (and a file can change while you copy it).
 2. **Copy the whole folder**, not only `skillforge.db`: `Copy-Item -Recurse "$env:LOCALAPPDATA\skillforge" "D:\backups\skillforge-2026-12-21"` (if you set `SKILLFORGE_DATA_DIR`, copy that folder instead). Use a destination that does **not** exist yet: PowerShell puts the copy **inside** a folder that exists.
 3. Start the server again.
 

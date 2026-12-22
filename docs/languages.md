@@ -22,7 +22,13 @@ caches it** (`%LOCALAPPDATA%\tree-sitter-language-pack` on Windows). Things to k
 - Grammars are native code downloaded from the pack's release server; the pack verifies them against checksums
   in its manifest. Treat them like any dependency you install.
 - If a grammar cannot be fetched (offline, blocked network), that one language degrades: its files are counted
-  but not parsed, and the graph's notes say why. Nothing else breaks, and the files are retried next time.
+  but not parsed, and the graph's notes say why. Nothing else breaks, and the files are retried next time
+  (a new run retries; a process that is already running does not, see the next point).
+- One failed read is remembered for the life of the process. The pack's list of grammars is read once from its
+  remote manifest, and a failed read is kept as an empty list; a grammar that failed to download is kept the same
+  way. In a running `serve` (or any one long command) every grammar that is not built in then says "the grammar
+  pack has no grammar named 'X'" (the real cause was the network, so that reason is untrue) until the process is
+  restarted.
 - `SKILLFORGE_OFFLINE=1` forbids downloads; only grammars already cached are used.
 - `python -m skillforge languages --download` fetches the standard-level grammars up front, so a first run on
   a new machine does not surprise you. `--download-all` fetches all 45.

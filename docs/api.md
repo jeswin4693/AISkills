@@ -206,15 +206,19 @@ These routes exist in the local app too, but they only mean something with accou
 
 ## Why a local server is still locked down
 
-A web page on another site can ask your browser to talk to `localhost`. Two defences, both in
+A web page on another site can ask your browser to talk to `localhost`. Three defences, all in
 `skillforge/api/security.py`. Both have automated tests, and both were also checked by hand with `curl` against a real
 running server (the automated tests use a test client, not a real port):
 
 - **Host check (DNS rebinding).** A request whose `Host` is not `localhost`, `127.0.0.1` or `[::1]` gets 403.
 - **Origin check (cross-site requests).** A request that changes something and names an `Origin` that is not the UI's
   own gets 403. CORS allows only those origins. The UI is expected at `http://localhost:3000` or
-  `http://127.0.0.1:3000`; add others with `SKILLFORGE_UI_ORIGINS` (comma separated; a real environment variable, never a line in `.env`: [settings.md](settings.md)). A request with no `Origin` is a
-  command-line client and is allowed.
+  `http://127.0.0.1:3000`; add others with `SKILLFORGE_UI_ORIGINS` (comma separated; a real environment variable, never a line in `.env`: [settings.md](settings.md)). A request with no `Origin` that a browser does not mark as cross-site is a
+  command-line client (or the address bar) and is allowed.
+- **Cross-site reads (slice CQ).** A page on another site can make the browser send a plain GET to `localhost` (an image, a link), and a read can still do work: `GET /api/sandbox` starts a Docker probe. The
+  page cannot read the answer, but the work is done. In local use a request that a browser marks `Sec-Fetch-Site: cross-site` and that has no trusted `Origin` gets 403, and so does a request of any method
+  whose `Origin` is not trusted (`Origin: null` too). The UI (a trusted `Origin`, or same-origin or same-site), a command-line client (neither header) and the address bar (`Sec-Fetch-Site: none`) are not
+  affected; following a link from another site to the API's own `/docs` page is refused, so type the address. The hosted version is not changed (Google's sign-in comes back as a cross-site navigation).
 
 Also: the server binds to `127.0.0.1` only; an upload is read into memory under a 6 MB cap (checked on the declared
 size and again while streaming) and never unpacked to disk; no endpoint returns an API key; nothing runs a script

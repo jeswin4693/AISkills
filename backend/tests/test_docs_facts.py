@@ -443,10 +443,11 @@ def test_the_roadmaps_closing_statement_is_true_of_the_code_for_its_four_measure
     assert pins and all("==" in line for line in pins), "a direct package of backend/requirements.txt is not pinned exactly"
     assert not any((ROOT / "backend" / name).exists() for name in ("uv.lock", "requirements.lock", "poetry.lock", "Pipfile.lock", "constraints.txt")), "a lock file exists: the closing statement says the packages are only half locked"
     assert "only half locked" in closing
-    # 4. a page on another site can make the server start the Docker probe: GET is not origin-checked, and GET /api/sandbox runs the probe
+    # 4. built in slice CQ: GET /api/sandbox still runs the probe, and local use now refuses a request that a browser marks cross-site (the behaviour is pinned in test_security_cross_site.py)
     security = _read("backend", "skillforge", "api", "security.py")
-    assert 'SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}' in security and 'scope["method"] not in SAFE_METHODS and "origin" in headers' in security
+    assert 'not self.hosted and self._from_another_site(headers)' in security and '"sec-fetch-site"' in security
     assert '@api.get("/sandbox")' in app and "probe_sandbox()" in app.split('@api.get("/sandbox")')[1].split("@api.")[0] and "`GET /api/sandbox`" in closing
+    assert "4. **Built in slice CQ:" in closing and "Cross-site reads (slice CQ)" in _read("docs", "api.md")
 
 
 def test_no_text_file_of_the_repository_holds_the_owners_windows_user_name_or_the_employers_folder():

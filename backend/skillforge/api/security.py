@@ -6,6 +6,12 @@ Two attacks matter for a server on 127.0.0.1:
 - Cross-site requests: a page on another origin asks the browser to POST to localhost. A browser always sends an
   `Origin` on such a request, so a request that changes something and names an origin we do not know is refused.
   A request with no `Origin` comes from a command-line client, not from a web page, and is allowed.
+
+Local use also refuses a READ that comes from another site (slice CQ): a page on another site can make the browser send a plain GET to localhost (an image, a link), and some reads do work
+(`GET /api/sandbox` starts a Docker probe). The page cannot read the answer, but the work is done. A browser says where a request comes from: `Sec-Fetch-Site: cross-site` with no trusted
+`Origin` is refused, and so is any request, whatever its method, whose `Origin` is not trusted. The UI's own requests carry a trusted `Origin` (or `Sec-Fetch-Site: same-origin`/`same-site`),
+a command-line client carries neither header, and a person typing the address in the browser sends `Sec-Fetch-Site: none`: all of those still pass. The hosted version is not changed (its sign-in
+comes back from Google as a cross-site navigation).
 """
 
 from __future__ import annotations
@@ -48,6 +54,13 @@ class LocalOnlyMiddleware:
         origin = origin.rstrip("/").lower()
         return origin in self.origins or host_name(urlparse(origin).netloc) in self.hosts
 
+    def _from_another_site(self, headers: dict[str, str]) -> bool:
+        """Local use only: the browser says this request comes from a page this API does not trust (see the top of the file)."""
+        origin = headers.get("origin")
+        if origin is not None:
+            return not self._trusts(origin)
+        return headers.get("sec-fetch-site", "").strip().lower() == "cross-site"
+
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -63,6 +76,8 @@ class LocalOnlyMiddleware:
             refusal = "This request comes from a page this API does not trust." + (
                 " Add the site's host name to SKILLFORGE_ALLOWED_HOSTS (docs/hosting.md)." if self.hosted else ""
             )
+        elif not self.hosted and self._from_another_site(headers):
+            refusal = "This request comes from a page this API does not trust."
         if refusal:
             body = json.dumps({"detail": refusal}).encode()
             await send({"type": "http.response.start", "status": 403, "headers": [

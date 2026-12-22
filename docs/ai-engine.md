@@ -190,7 +190,7 @@ calls it `auth` only for these words, with any case: `API key not valid`, `API k
 > One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.
 
 **Limits.** The provider's own reason is dropped for the owner too and is not logged, so a bare "HTTP 400" is all that is left to look at: `models --test` (a real call) and the provider's own
-dashboard say more. The hint for a missing model or a bad request says `LLM_MODEL` even when the failing model is a backup (`LLM_FALLBACKS`); the message names which model failed. A model's
+dashboard say more. The hint for a missing model or a bad request names `LLM_FALLBACKS` when the failing model is a backup and `LLM_MODEL` otherwise (`ai/service.py`, `_hint_for`; a model chosen for one kind of work, or the stronger model, is also sent to `LLM_MODEL`, which is not its setting); the message names which model failed. A model's
 refusal still shows the model's own words ("The model refused the request: ..."): they are the model's answer, not a provider's error. The bad-key words were tested against answers shaped like
 Google's, made by a mocked server, not against a real expired key (no real calls are made). `backend/scripts/hello_structured.py`, a hand-run smoke script, keeps its own older messages.
 The Settings page shows its own line per kind (`frontend/src/lib/settings.ts`) and prints the sentence above (`TEST_NOTE`, the same file; a test keeps the two copies word for word the same).

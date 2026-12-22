@@ -72,6 +72,14 @@ class _Counters:
         self.last: tuple[str, str] | None = None  # the model that gave the most recent answer
 
 
+def _hint_for(profile: Profile, message: str) -> str:
+    """`providers/_errors.plain_sentence` ends a "model not available" or "bad request" sentence with `Check LLM_MODEL in .env.`, the setting of the main model. When the model that failed
+    is a backup (`LLM_FALLBACKS`), that names the wrong setting, so it is changed here, where the profile is known (an adapter does not know whether it is a main model or a backup)."""
+    if profile.tier != "fallback":
+        return message
+    return message.replace("Check LLM_MODEL in .env.", "Check LLM_FALLBACKS in .env.")
+
+
 def _clone(exc: ProviderError, message: str, secrets: tuple[str, ...], *, busy_before: bool = False) -> ProviderError:
     return ProviderError(
         redact(message, secrets), retryable=exc.retryable, kind=exc.kind, retry_after_s=exc.retry_after_s,
@@ -266,7 +274,7 @@ class AIService:
             try:
                 generation = self._attempt(profile, schema, current, system)
             except ProviderError as exc:
-                error = _clone(exc, self._say(str(exc)), secrets)
+                error = _clone(exc, self._say(_hint_for(profile, str(exc))), secrets)
                 self._record(task, tier_name, profile, tries, "error", error.kind, Usage(), time.monotonic() - started)
                 self._look()  # the attempt is a row; a person who pressed Stop meanwhile gets a stop, not a retry and not the error
                 cap = attempts if not more else 2 if attempts is None else min(attempts, 2)

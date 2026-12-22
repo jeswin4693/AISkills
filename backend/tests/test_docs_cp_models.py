@@ -96,3 +96,9 @@ def test_the_settings_page_prints_the_note_models_test_prints_and_the_two_docs_s
 def test_the_two_docs_say_where_the_providers_own_words_went():
     assert "never the provider's own words" in SETTINGS and "never shown" in ENGINE and "is not logged" in ENGINE
     assert "ai-engine.md" in SETTINGS  # docs/settings.md points at the section that has the sentences
+
+
+def test_the_doc_says_the_hint_names_the_setting_of_the_backup_that_failed():
+    assert "`LLM_FALLBACKS` when the failing model is a backup" in ENGINE
+    assert "says `LLM_MODEL` even when the failing model is a backup" not in ENGINE
+    assert "def _hint_for" in _read("backend", "skillforge", "ai", "service.py")

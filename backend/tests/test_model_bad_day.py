@@ -454,3 +454,38 @@ def test_a_failed_check_reports_the_plain_sentence_the_adapter_wrote():
     assert rows[0]["ok"] is False and rows[0]["kind"] == "rate_limit" and "(HTTP 429)" in rows[0]["detail"]
     for piece in RAW_PIECES:
         assert piece not in json.dumps(rows)
+
+
+# ---- e) the hint names the setting of the model that failed (slice CP close-out, task 4) ----------------------------------------------------------
+
+def unusable(kind, status, *, name="groq", model="g1"):
+    """A model that cannot be used, the way an adapter says it: the plain sentence of its kind (it ends with `Check LLM_MODEL in .env.`)."""
+    return ProviderError(plain_sentence(kind, name=name, model=model, key_env="GROQ_API_KEY", status=status), kind=kind)
+
+
+@pytest.mark.parametrize("kind, status", [("model_missing", 404), ("bad_request", 400)])
+def test_a_backup_model_that_cannot_be_used_says_to_check_llm_fallbacks_and_not_llm_model(kind, status):
+    first = Fake([boom("overloaded"), boom("overloaded")], "gemini", "m1")
+    backup = Fake([unusable(kind, status)], "groq", "g1")
+    with pytest.raises(ProviderError) as info:
+        service(first, fallbacks=[backup]).generate(Task.DESIGN, Answer, "q")
+    text = str(info.value)
+    assert "Check LLM_FALLBACKS in .env." in text and "LLM_MODEL" not in text
+    assert info.value.busy_before is True and can_try_again(info.value) is True  # Retry stays: the first model was only busy
+
+
+@pytest.mark.parametrize("with_a_backup", [False, True])
+def test_the_main_model_that_cannot_be_used_still_says_to_check_llm_model(with_a_backup):
+    main = Fake([unusable("model_missing", 404)], "groq", "g1")
+    backup = Fake([], "gemini", "m1")
+    with pytest.raises(ProviderError) as info:
+        service(main, fallbacks=[backup] if with_a_backup else []).generate(Task.DESIGN, Answer, "q")
+    assert "Check LLM_MODEL in .env." in str(info.value) and "LLM_FALLBACKS" not in str(info.value) and backup.calls == []
+
+
+def test_a_person_with_their_own_model_is_sent_to_settings_and_never_to_an_env_setting():
+    main = Fake([unusable("model_missing", 404)], "groq", "g1")
+    with pytest.raises(ProviderError) as info:
+        service(main, reword=_for_a_person).generate(Task.DESIGN, Answer, "q")
+    text = str(info.value)
+    assert "Check the model name under Settings, My model." in text and "LLM_FALLBACKS" not in text and "LLM_MODEL" not in text

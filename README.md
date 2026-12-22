@@ -747,7 +747,7 @@ Closes the items slice CN left open, and fixes what an independent audit of the 
 
 ## Robustness and honest gates (slice CP)
 
-The Important items of the closing evaluation of the app for local use. **Part is built and pushed; part is held** for a free hour ([the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md) lists both).
+The Important items of the closing evaluation of the app for local use. **All of it is built, independently reviewed and checked by one full run of every gate**; the few items still open are on [the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md).
 
 - **One server for each data folder.** A second `serve` on the same data folder is refused, even on another port, in plain words ([database.md](docs/database.md)).
 - **Leftover sandbox containers** that a stopped server left running are killed when `serve` starts, in the background ([sandbox-wsl.md](docs/sandbox-wsl.md)).
@@ -755,8 +755,9 @@ The Important items of the closing evaluation of the app for local use. **Part i
 - **When the models have a bad day:** Retry stays when the main model was only busy, a person reads one plain sentence for each kind of error (no provider text), and an expired Gemini key says to check the key ([ai-engine.md](docs/ai-engine.md)).
 - **Honest gates:** the gates tool says `unclear` for a skip reason nobody listed and shows the three most common skip reasons under each gate, `summary.json` has all of them ([run-every-gate.md](docs/run-every-gate.md)).
 - **True documents:** a fresh-machine setup and update guide above, `api.md` with all 108 routes, a [developer guide](docs/developer-guide.md).
-- **Tests and review:** the whole backend suite ran once on the combined work of the four helpers (10,700 passed, 49 skipped, 2 expected failures, 11:10; its one failure was an older doc guard that pinned a sentence this slice made untrue, now updated) and the files edited while it ran were run again. An independent review and the one full run of every gate with the live tests are not done yet.
-- **Held:** see [the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md).
+- **The closing work (2026-12-22):** the Linux gate reads and checks its skip reasons and fetches every grammar before pytest; the Settings page prints the note that one tiny question passing does not prove a real-size job will; a wrong backup model says to check `LLM_FALLBACKS`; a second sandbox sweep runs 10½ minutes after the start; a provider's own reason is shown only on the owner's terminal, with keys removed; the README steps, the bold names in the two page guides and the git version are true again, each with a guard test.
+- **Tests and review:** two reviewers and a fresh whole-branch reviewer read the combined work (0 Critical; 1 Important and 1 re-graded Minor fixed; the rest written down: [the review record](docs/superpowers/plans/2026-12-22-cp-review.md)). ALL GATES `--live` passed on the final commit `fd787fe` (exit 0, 47:30, 2026-12-22, in a fresh clone): web type check 0:14, web 1,244 passed, backend 10,766 passed / 49 skipped (12:01), browser 230 passed (4:55), Linux git 10,685 passed / 130 skipped (6:13), live 63 passed (23:47); the Windows System log shows no sleep (Kernel-Power 506/507) inside the run. Two earlier live runs on the same code failed because Windows went into Modern Standby during the run (a network call that crosses a sleep never answers); the gates tool now also asks Windows to keep the screen on, which stops it (`fd787fe`).
+- **Still open:** [the status page](docs/superpowers/plans/2026-12-21-slice-cp-status.md) (the rest of the evaluation's list and the review's small notes).
 
 ## Keep a suite in the plugin library (slice BH)
 

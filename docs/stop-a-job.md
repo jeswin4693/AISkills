@@ -117,8 +117,14 @@ take minutes. Now (`Builder.close`, called when the server shuts down):
 4. **The process ends anyway.** The pool's threads are daemon threads (they do not hold the process), so what was still working is dropped with the process; the next start marks every row that was still
    working as failed (`recover_interrupted`), and Try again is offered.
 
+**Seen on a real server** ([sixth walk](superpowers/plans/2026-12-22-sixth-walk.md), real model, real sandbox, Windows): a Ctrl+C sent to the server's console while a build was working ended the server in **2.3 seconds**,
+with the normal shutdown lines in the log and no Traceback. After a restart the build was `stopped` ("Nothing it made is kept"), with no result, and Try again was offered. When the same server was killed hard instead
+(no Ctrl+C at all), the restart marked the build `failed` ("The server stopped while this was running"), and Try again ran it to the end.
+
 ## Limits, plainly
 
+- **A program that starts `serve` with Ctrl+C switched off makes Ctrl+C do nothing.** Windows lets a program start a child with "ignore Ctrl+C" on, and the child keeps it; Python cannot see this (its signal handler still
+  looks normal), and the server's log shows no shutdown line. A person's own terminal does not do this; some launchers, scheduled tasks and tool runners do. Then close the window or end the process: the next start repairs the rows as above.
 - **Not instant.** A model request that is already sent cannot be taken back: it finishes, its answer is thrown away, and only then does the job end. A stop can take as long as one model call, and the worker
   stays busy until then (with two workers, two such calls delay a new start).
 - **A build looks at the flag when it starts and at its model calls, not before its script runs.** A stop pressed while the build is running its scripts in the sandbox (no model call) is seen at the next model

@@ -221,6 +221,10 @@ def test_the_readme_node_versions_are_the_engine_rules_of_the_lock_file():
     assert next_engine == ">=20.9.0" and vitest_engine.startswith("^22.12.0"), f"the engine rules changed ({next_engine}, {vitest_engine}): update README.md"
     section = _read("README.md").split("### What a new Windows computer needs")[1].split("\n## ")[0]
     assert "20.9" in section and "22.12" in section, "README.md must say Next.js needs Node 20.9 and the unit tests need 22.12"
+    # Every statement, not just one mention of the number (a README that says 22.12 in one place and 22.14 in another passed the check above):
+    vitest_minimum = vitest_engine.split("||")[0].strip().lstrip("^").rsplit(".", 1)[0]  # "^22.12.0 || ..." -> "22.12"
+    next_minimum = next_engine.lstrip(">=").rsplit(".", 1)[0]  # ">=20.9.0" -> "20.9"
+    assert f"**Node {vitest_minimum} or newer.**" in section and f"the unit tests (vitest) need {vitest_minimum}" in section and f"needs at least {next_minimum};" in section
     assert "FROM node:22" in _read("Dockerfile")
 
 
@@ -260,6 +264,9 @@ def test_the_readme_ports_and_the_start_commands_are_the_ones_the_code_uses():
     section = _read("README.md").split("### What a new Windows computer needs")[1].split("\n## ")[0] + _read("README.md").split("### Update to a newer version")[0]
     for needle in ("8000", "3000", "--port", "SKILLFORGE_UI_ORIGINS", "no start script"):
         assert needle in section, f"README.md's quick start does not mention {needle}"
+    # Every port the README names is one of the two the code uses (a README that gave 8000 in one place and 8001 in another passed the needles above):
+    named = {number for found in re.findall(r"(?:127\.0\.0\.1|localhost):(\d+)|[Pp]ort (\d{4})\b|--port (\d+)", _read("README.md")) for number in found if number}
+    assert named == {"8000", "3000"}, f"README.md names ports other than the two the code uses: {sorted(named)}"
     assert not [p for p in (ROOT / "scripts").iterdir() if p.name.startswith(("start", "run", "serve"))], "a start script exists now: README.md says there is none"
     assert "Ctrl+C stops it" in cli, "serve no longer says how to stop it"
 

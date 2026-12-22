@@ -373,3 +373,28 @@ def test_summary_dict_round_trips_through_json():
     again = json.loads(json.dumps(summary))
     assert again["commit"] == "65a9a39" and again["changed"] == 2 and again["exit_code"] == 0 and again["final_line"] == "the last line"
     assert [g["id"] for g in again["gates"]] == ["typecheck", "live"] and again["gates"][0]["skip_notes"] == ["2 x no docker"] and again["gates"][1]["selected"] is False
+
+
+def _suite(skipped_attribute: int, *reasons: str, passed: int = 3) -> str:
+    cases = "".join(f'<testcase classname="t" name="s{i}"><skipped type="pytest.skip" message="{reason}">x</skipped></testcase>' for i, reason in enumerate(reasons))
+    cases += "".join(f'<testcase classname="t" name="p{i}"/>' for i in range(passed))
+    return f'<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="{skipped_attribute}" tests="{passed + skipped_attribute}">{cases}</testsuite></testsuites>'
+
+
+def test_junit_whose_skipped_elements_do_not_add_up_to_its_skipped_count_has_a_bucket_for_the_difference():
+    # Review (slice CP close-out): the suite says 3 skipped but only one `skipped` element gives a reason; the other two were never judged, so they must not pass unseen.
+    counts = core.read_junit(_suite(3, "no docker here"))
+    assert counts.skipped == 3 and counts.skip_reasons == ((core.UNLISTED_SKIPS, 2), ("no docker here", 1))
+    more = core.read_junit(_suite(1, "no docker here", "no docker here"))  # more elements than the count says: also a disagreement
+    assert more.skip_reasons == (("no docker here", 2), (core.UNLISTED_SKIPS, 1))
+
+
+def test_junit_whose_skipped_elements_add_up_has_no_bucket():
+    counts = core.read_junit(_suite(2, "no docker here", "no docker here"))
+    assert counts.skip_reasons == (("no docker here", 2),)
+
+
+def test_a_gate_whose_report_has_skips_nobody_explained_is_unclear_even_if_every_reason_it_does_give_is_listed():
+    counts = core.read_junit(_suite(2, "needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it"))
+    verdict = core.judge(0, counts)
+    assert verdict.state == core.UNCLEAR and "do not add up" in verdict.detail

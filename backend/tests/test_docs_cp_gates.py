@@ -96,3 +96,10 @@ def test_the_suite_carries_no_xfail_marker_and_the_doc_says_why():
     assert not found, f"these tests use xfail, which makes the backend gate unclear: {found}"
     doc = (Path(__file__).resolve().parents[2] / "docs" / "run-every-gate.md").read_text(encoding="utf-8")
     assert "the suite carries no `xfail` marker at all" in doc and "so the backend gate would be unclear" in doc
+
+
+def test_the_doc_says_the_junit_reasons_must_add_up_to_the_skipped_count_and_the_code_does_it():
+    assert "the reasons must add up to the report's own skipped count, or the gate is unclear" in TEXT
+    counts = core.read_junit('<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="3">'
+                             '<testcase classname="t" name="a"/><testcase classname="t" name="b"><skipped message="no docker here"/></testcase><testcase classname="t" name="c"/></testsuite></testsuites>')
+    assert (core.UNLISTED_SKIPS, 1) in counts.skip_reasons

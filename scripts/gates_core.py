@@ -77,7 +77,8 @@ def _rank_reasons(reasons: Counter[str]) -> tuple[tuple[str, int], ...]:
 
 
 def read_junit(text: str) -> Counts | None:
-    """pytest's `--junitxml` file. Every `testsuite` under the root is added up; the skip reasons are the `message` of each `skipped` element."""
+    """pytest's `--junitxml` file. Every `testsuite` under the root is added up; the skip reasons are the `message` of each `skipped` element. The `skipped` elements must add up to the
+    suites' own skipped count; when they do not, `UNLISTED_SKIPS` (never a known reason) takes the difference, so a skip nobody explained cannot pass."""
     try:
         root = ET.fromstring(text)
     except (ET.ParseError, ValueError):
@@ -98,6 +99,8 @@ def read_junit(text: str) -> Counts | None:
         for skip in case.findall("skipped"):
             reason = (skip.get("message") or (skip.text or "").strip() or "no reason given")[:MAX_REASON_CHARS]
             reasons[reason] += 1
+    if sum(reasons.values()) != skipped:
+        reasons[UNLISTED_SKIPS] += abs(skipped - sum(reasons.values()))
     return Counts(total=total, failed=failed, skipped=skipped, skip_reasons=_rank_reasons(reasons))
 
 
@@ -176,7 +179,7 @@ def read_linux_commit(log_text: str) -> str | None:
     return match[1] if match else None
 
 
-UNLISTED_SKIPS = "(the log's skip reasons do not add up to the skipped count)"  # never a known reason, so a log with a missing SKIPPED line is "unclear"
+UNLISTED_SKIPS = "(the skip reasons the report gives do not add up to the skipped count)"  # never a known reason, so a log with a missing SKIPPED line, or a JUnit file with a missing reason, is "unclear"
 _SKIPPED_LINE = re.compile(r"^SKIPPED \[(\d+)\] \S+?(?::\d+)?: ([^\r\n]*)", re.MULTILINE)  # pytest's `-rs`: SKIPPED [3] tests/a.py:10: the reason (the line number is not always there)
 _XFAILED = re.compile(r"(\d+) xfailed")
 

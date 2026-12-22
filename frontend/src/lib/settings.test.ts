@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildChanges, changedNames, checkLine, groupItems, isChanged, keyAdvice, keyOf, missingKeys, problemFor, roleText, shownValue, sourceNote, statusLine,
+  buildChanges, changedNames, checkLine, groupItems, isChanged, keyAdvice, keyOf, missingKeys, problemFor, roleText, shownValue, sourceNote, statusLine, TEST_NOTE,
 } from "./settings";
 import type { ModelCheck, ProviderStatus, SettingItem } from "./types";
 
@@ -191,5 +191,11 @@ describe("the line about the model in use", () => {
     expect(statusLine(status({ configured: false, provider: "", model: "", detail: "GOOGLE_API_KEY is empty." }))).toEqual({
       tone: "warn", text: "No model is usable yet. GOOGLE_API_KEY is empty.",
     });
+  });
+});
+
+describe("TEST_NOTE", () => {
+  it("is the sentence `skillforge models --test` prints: one tiny question proves little", () => {
+    expect(TEST_NOTE).toBe("One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.");
   });
 });

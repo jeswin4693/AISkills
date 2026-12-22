@@ -2863,6 +2863,7 @@ try {
     assert.ok(!after.includes("GOOGLE_API_KEY=") && !after.includes("typed-then-removed-key"), "a removed key must not be replaced by what was typed");
   });
   await step("'Test my models' tests what is saved and shows how each model answered", async () => {
+    await page.getByText("One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.").waitFor();  // slice CP: the page says that one tiny question proves little, before the person presses the button
     await page.getByRole("button", { name: "Test my models" }).click();
     await page.getByText("Works", { exact: true }).waitFor();
     await shot(page, "38-settings-tested");

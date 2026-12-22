@@ -130,3 +130,6 @@ export function statusLine(s: ProviderStatus): { tone: "ok" | "warn"; text: stri
   if (s.configured) return { tone: "ok", text: `In use: ${s.provider} / ${s.model}` };
   return { tone: "warn", text: `No model is usable yet.${s.detail ? ` ${s.detail}` : ""}` };
 }
+
+/** Printed under "Test my models": a pass is a small proof. It is `skillforge.ai.doctor.TEST_NOTE`, word for word (a test of the backend pins the two together). */
+export const TEST_NOTE = "One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.";

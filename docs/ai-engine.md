@@ -185,7 +185,7 @@ person to retry. `says_the_key_is_bad` reads the first 300 characters of what th
 calls it `auth` only for these words, with any case: `API key not valid`, `API key expired`, `API key is invalid`, `Invalid API key`, `Incorrect API key`, `API_KEY_INVALID`,
 `invalid_api_key` (also as the error's own code). Any other 400 stays `bad_request`.
 
-**4. "Test my models" is a small proof.** `skillforge models --test` prints, under its "Checks" line:
+**4. "Test my models" is a small proof.** `skillforge models --test` prints, under its "Checks" line (and the Settings page prints the same sentence under its "Test my models" button):
 
 > One tiny question passing does not prove a real-size job will: long requests and many calls in a row can still hit a rate limit or a size limit.
 
@@ -193,7 +193,7 @@ calls it `auth` only for these words, with any case: `API key not valid`, `API k
 dashboard say more. The hint for a missing model or a bad request says `LLM_MODEL` even when the failing model is a backup (`LLM_FALLBACKS`); the message names which model failed. A model's
 refusal still shows the model's own words ("The model refused the request: ..."): they are the model's answer, not a provider's error. The bad-key words were tested against answers shaped like
 Google's, made by a mocked server, not against a real expired key (no real calls are made). `backend/scripts/hello_structured.py`, a hand-run smoke script, keeps its own older messages.
-The Settings page shows its own line per kind (`frontend/src/lib/settings.ts`) and does not print the sentence above yet.
+The Settings page shows its own line per kind (`frontend/src/lib/settings.ts`) and prints the sentence above (`TEST_NOTE`, the same file; a test keeps the two copies word for word the same).
 
 ### Secrets
 

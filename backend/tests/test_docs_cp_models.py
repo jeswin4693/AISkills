@@ -83,11 +83,14 @@ def test_the_doc_is_right_that_a_build_and_a_suggestion_always_offer_try_again_f
     assert "error=str(exc), retryable=True)" in _read("backend", "skillforge", "builder", "suggestions.py")
 
 
-def test_the_doc_is_right_that_the_settings_page_does_not_print_the_note_yet():
-    """When the web page gets the line, this fails: then docs/settings.md and the last paragraph of the new section of docs/ai-engine.md must stop saying it does not."""
-    for path in (ROOT / "frontend" / "src").rglob("*.ts*"):
-        assert "does not prove a real-size job" not in path.read_text(encoding="utf-8"), f"{path.name} prints the note: update the two docs"
-    assert "The Settings page does not print that line yet." in SETTINGS
+def test_the_settings_page_prints_the_note_models_test_prints_and_the_two_docs_say_so():
+    """The page's `TEST_NOTE` is `skillforge.ai.doctor.TEST_NOTE` word for word (two notes that drift would tell two stories), the page prints it, and the docs say that it does."""
+    library = (ROOT / "frontend" / "src" / "lib" / "settings.ts").read_text(encoding="utf-8")
+    assert f'export const TEST_NOTE = "{TEST_NOTE}"' in library, "frontend/src/lib/settings.ts does not hold skillforge.ai.doctor.TEST_NOTE as `TEST_NOTE`"
+    page = (ROOT / "frontend" / "src" / "app" / "settings" / "page.tsx").read_text(encoding="utf-8")
+    assert "{TEST_NOTE}" in page, "the Settings page does not print the note"
+    assert "does not print that line yet" not in SETTINGS and "does not print the sentence above yet" not in ENGINE
+    assert "The Settings page prints the same line" in SETTINGS and "prints the same sentence under its" in ENGINE
 
 
 def test_the_two_docs_say_where_the_providers_own_words_went():

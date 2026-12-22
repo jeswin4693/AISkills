@@ -7,7 +7,7 @@ import { SettingField } from "@/components/settings/SettingField";
 import { Alert, Badge, Button, Card, ErrorBox, Loading, PageHeader } from "@/components/ui";
 import { ApiError, api } from "@/lib/api";
 import {
-  buildChanges, changedNames, checkLine, groupItems, keyAdvice, missingKeys, problemFor, roleText, shownValue, statusLine, type Draft,
+  buildChanges, changedNames, checkLine, groupItems, keyAdvice, missingKeys, problemFor, roleText, shownValue, statusLine, TEST_NOTE, type Draft,
 } from "@/lib/settings";
 import type { ModelCheckReport, SettingGroup, SettingItem, SettingProblem, SettingsView } from "@/lib/types";
 import { notifyStatusChanged, useAsync } from "@/lib/useAsync";
@@ -169,6 +169,7 @@ export default function SettingsPage() {
             The test sends one tiny question to each model, so it uses a little of your quota. It tests what is saved
             {changed.length > 0 ? ": save your changes first." : "."}
           </p>
+          <p className="mt-1 text-xs text-muted">{TEST_NOTE}</p>
           {checkError && (
             <div className="mt-3">
               <ErrorBox error={checkError} />

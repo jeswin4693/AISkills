@@ -121,7 +121,7 @@ def plan_for(gate_id: str, *, python: str, repo: Path, run_dir: Path, quick: boo
             return None if tested == commit else f"it tested commit {tested}, but HEAD is {commit}"
 
         step = Step("tests", (powershell, "-NoProfile", "-File", str(script), "-PytestArgs", "-n 6"), repo, {}, 3600)
-        return Plan((step,), read=lambda: core.read_pytest_summary(core.read_tail(log)), check=tested_head)
+        return Plan((step,), read=lambda: core.read_linux_counts(core.read_capped(log) or ""), check=tested_head)
     if gate_id == "live":
         files = sorted(path.name for path in (backend / "tests").glob("test_*_live.py"))
         if not files:

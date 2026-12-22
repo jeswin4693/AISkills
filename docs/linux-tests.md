@@ -21,7 +21,7 @@ powershell -File scripts\linux-tests.ps1 -PytestArgs "tests/test_commit_make.py 
 
 1. Exports **the last commit** (`git archive HEAD`, with no line-ending conversion, so the files are what a Linux checkout holds). **Uncommitted changes are not tested**: commit first.
 2. Builds the image once: Python 3.13 (Debian 13), git, a user that is not root (root ignores file permissions, which would make some tests fail for the wrong reason) and the development requirements.
-3. Starts a container that is removed afterwards (`--rm`), mounts the export **read-only**, copies it inside and runs `python -m pytest <your arguments> -rfE`. No secret and no folder of yours is in the container.
+3. Starts a container that is removed afterwards (`--rm`), mounts the export **read-only**, copies it inside and runs `python -m pytest <your arguments> -rfEs` (the `s` makes pytest print the reason of every skipped test; [run-every-gate.md](run-every-gate.md) reads them). No secret and no folder of yours is in the container.
 
 Nothing in your repository is changed. The export stays in `%TEMP%\skillforge-linux-tests` (so a failure can be looked at) and is replaced by the next run.
 

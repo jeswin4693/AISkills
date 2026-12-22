@@ -10,7 +10,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import gates_skips
@@ -67,6 +67,15 @@ def read_tail(path: Path, nbytes: int = TAIL_BYTES) -> str:
 # ---- the readers: each returns Counts, or None when the text is not what the tool writes --------------------------------------------------------------
 
 
+def _rank_reasons(reasons: Counter[str]) -> tuple[tuple[str, int], ...]:
+    """(reason, how many) pairs, the most common first and alphabetical among equals, at most MAX_SKIP_REASONS of them; the rest are one bucket (OTHER_SKIP_REASONS)."""
+    ranked = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
+    kept, rest = ranked[:MAX_SKIP_REASONS], ranked[MAX_SKIP_REASONS:]
+    if rest:
+        kept.append((OTHER_SKIP_REASONS, sum(number for _, number in rest)))
+    return tuple(kept)
+
+
 def read_junit(text: str) -> Counts | None:
     """pytest's `--junitxml` file. Every `testsuite` under the root is added up; the skip reasons are the `message` of each `skipped` element."""
     try:
@@ -89,11 +98,7 @@ def read_junit(text: str) -> Counts | None:
         for skip in case.findall("skipped"):
             reason = (skip.get("message") or (skip.text or "").strip() or "no reason given")[:MAX_REASON_CHARS]
             reasons[reason] += 1
-    ranked = sorted(reasons.items(), key=lambda item: (-item[1], item[0]))
-    kept, rest = ranked[:MAX_SKIP_REASONS], ranked[MAX_SKIP_REASONS:]
-    if rest:
-        kept.append((OTHER_SKIP_REASONS, sum(number for _, number in rest)))
-    return Counts(total=total, failed=failed, skipped=skipped, skip_reasons=tuple(kept))
+    return Counts(total=total, failed=failed, skipped=skipped, skip_reasons=_rank_reasons(reasons))
 
 
 _VITEST_KEYS = ("numTotalTests", "numFailedTests", "numPendingTests", "numTodoTests", "numFailedTestSuites")
@@ -169,6 +174,30 @@ def read_linux_commit(log_text: str) -> str | None:
     """The commit `scripts/linux-tests.ps1` says it tested. It is not always the first line: a first run prints a message about building its image before it."""
     match = _LINUX_COMMIT.search(log_text)
     return match[1] if match else None
+
+
+UNLISTED_SKIPS = "(the log's skip reasons do not add up to the skipped count)"  # never a known reason, so a log with a missing SKIPPED line is "unclear"
+_SKIPPED_LINE = re.compile(r"^SKIPPED \[(\d+)\] \S+?(?::\d+)?: ([^\r\n]*)", re.MULTILINE)  # pytest's `-rs`: SKIPPED [3] tests/a.py:10: the reason (the line number is not always there)
+_XFAILED = re.compile(r"(\d+) xfailed")
+
+
+def read_linux_counts(log_text: str) -> Counts | None:
+    """The counts of the Linux run (`read_pytest_summary` of its last line) with the reason of every skip, read from the `SKIPPED [n] file:line: reason` lines that `-rs` makes pytest print
+    (`scripts/linux-tests.ps1` asks for it). The run has no report file, so these lines are all there is, and a gate must not call a run `passed` on skips it did not read: the numbers on those
+    lines must add up to the skipped count of the summary line (an xfail is counted there but has no SKIPPED line); when they do not, `UNLISTED_SKIPS` is added, which is never a known reason.
+    A reason is cut at MAX_REASON_CHARS, as in the JUnit reader. None when the last line is not a pytest summary."""
+    counts = read_pytest_summary(log_text)
+    if counts is None:
+        return None
+    reasons: Counter[str] = Counter()
+    for number, reason in _SKIPPED_LINE.findall(log_text):
+        reasons[(reason.strip() or "no reason given")[:MAX_REASON_CHARS]] += int(number)
+    xfailed = _XFAILED.search(_last_line(log_text))
+    expected = counts.skipped - (int(xfailed[1]) if xfailed else 0)
+    listed = sum(reasons.values())
+    if listed != expected:
+        reasons[UNLISTED_SKIPS] += abs(expected - listed)
+    return replace(counts, skip_reasons=_rank_reasons(reasons))
 
 
 # ---- judging a gate -----------------------------------------------------------------------------------------------------------------------------------

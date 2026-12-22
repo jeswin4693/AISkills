@@ -45,10 +45,10 @@ When a gate fails, the last 15 lines of its log are printed above the table, so 
 | `web` web unit tests | `npm test` with vitest's JSON report, in `frontend/` | the JSON report | 30 min |
 | `backend` backend tests | `python -m pytest -n 6 --junitxml=...` in `backend/` (`--quick` adds `-m "not real_git"`) | pytest's JUnit XML | 2 h |
 | `browser` browser (Edge) | `npm run build` built for the API address 8100, then `node e2e/run.mjs` on the **side ports 3100 and 8100** | the last line of the suite (`N passed, M failed`) | 15 min, 1 h |
-| `linux` Linux git | `scripts/linux-tests.ps1` ([linux-tests.md](linux-tests.md)) | pytest's last line, and the commit the log names must be `HEAD` | 1 h |
+| `linux` Linux git | `scripts/linux-tests.ps1` ([linux-tests.md](linux-tests.md)) | pytest's last line, its `SKIPPED` lines (the reasons), and the commit the log names must be `HEAD` | 1 h |
 | `live` live tests | every `backend/tests/test_*_live.py` with `SKILLFORGE_LIVE_NETWORK=1` | pytest's JUnit XML | 1 h |
 
-A tool's own report is read, never its printed wording, wherever the tool can write one (pytest, vitest). Only the browser suite and the Linux run, which have no report file, are read from their last line, strictly.
+A tool's own report is read, never its printed wording, wherever the tool can write one (pytest, vitest). Only the browser suite and the Linux run, which have no report file, are read from their last line, strictly (the Linux run's skip reasons are read from its `SKIPPED` lines, see Skips below).
 
 ## The four states
 
@@ -104,7 +104,7 @@ A skipped test is not a failure, but a skip nobody expected can hide a missing t
 - Windows is where it was built and run. The Linux and macOS branch (the process-group kill, a port that a `TIME_WAIT` connection still holds) is written but was not run.
 - No CI, no git hook and no commit or push: it only reports. The audit's "or CI" was left out on purpose (local use only).
 - The Linux gate needs the committed state, so on a dirty tree it cannot run; it does not stash or export your uncommitted files.
-- Only the gates that write a JUnit report (backend and live) are checked against the list of known skips. The web tests and the Linux run print a count of skipped tests but no reasons (the pytest inside `scripts/linux-tests.ps1` does not list them), so those two show their count and nothing more; listing the Linux reasons needs `-rs` in that script, which is not done.
+- Only the web tests give no reasons (vitest writes none), so that gate shows its count of skipped tests and nothing more. The backend and live gates read every reason from their JUnit report. The Linux gate reads them from the `SKIPPED` lines (`SKIPPED [n] file:line: reason`) that pytest prints when it is asked for `-rs`: `scripts/linux-tests.ps1` ends its pytest arguments with `-rfEs` (its `s` is that request), and the numbers on those lines must add up to the skipped count of the summary line (an expected failure is counted there but has no line), or the gate is unclear: a skip line that went missing must not pass. Every reason is checked against the same list as the backend's.
 - The unit tests of the command use a fake runner; the real tools were run once for every kind of gate, and the results are in the plan's record.
 
 ## Tests

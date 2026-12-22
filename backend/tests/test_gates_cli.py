@@ -291,6 +291,27 @@ def test_the_linux_gate_is_unclear_when_its_log_does_not_say_which_commit(tmp_pa
     assert next(r for r in results if r.id == "linux").state == core.UNCLEAR
 
 
+def linux_log_with_skips(reason, count=2):
+    return gateskit.LINUX_LOG_OK.replace("25 passed in 2.08s\n", f"=== short test summary info ===\nSKIPPED [{count}] tests/a.py:3: {reason}\n{count} skipped, 23 passed in 2.08s\n")
+
+
+def test_the_linux_gate_judges_the_skip_reasons_of_its_log(tmp_path):
+    strange = FakeRunner(linux__tests_log=plain(text=linux_log_with_skips("a reason nobody listed")))
+    results, _, _ = run_all(tmp_path, strange)
+    linux = next(r for r in results if r.id == "linux")
+    assert linux.state == core.UNCLEAR and "a reason nobody listed" in linux.detail
+    known = FakeRunner(linux__tests_log=plain(text=linux_log_with_skips("Windows has no execute bit")))
+    results, _, _ = run_all(tmp_path / "again", known)
+    linux = next(r for r in results if r.id == "linux")
+    assert linux.state == core.PASSED and linux.skip_notes == ("2 x Windows has no execute bit",)
+
+
+def test_the_linux_script_asks_pytest_for_the_skip_reasons():
+    script = (gateskit.SCRIPTS / "linux-tests.ps1").read_text(encoding="utf-8")
+    assert "-rfEs" in script
+    assert not re.search(r"-rfE(?!s)", script), "the script still ends its pytest arguments with -rfE: the last -r wins, so the skip reasons would not be printed"
+
+
 def test_a_dirty_tree_makes_the_linux_gate_not_run_even_though_it_was_chosen(tmp_path):
     results, runner, _ = run_all(tmp_path, changed=2)
     linux = next(r for r in results if r.id == "linux")

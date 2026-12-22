@@ -113,6 +113,73 @@ def test_linux_commit_is_read_from_the_line_that_names_it_even_after_a_build_mes
     assert core.read_linux_commit("25 passed in 2.08s\n") is None
 
 
+# ---- the Linux log: the reasons of its skips (slice CP close-out, task 1) -----------------------------------------------------------------------------
+
+KNOWN_A, KNOWN_B = "Windows has no execute bit", "this machine has no IPv6"  # two reasons that are on the list of known ones (scripts/gates_skips.py)
+
+
+def linux_log(*skip_lines, summary):
+    """What scripts/linux-tests.ps1 prints when pytest is asked for `-rs`: its first line, a block of SKIPPED lines, then the summary line."""
+    block = "".join(line + "\n" for line in skip_lines)
+    return "Linux tests of commit 65a9a39 on aiskills-linux-tests:x : pytest -n 6\ngit version 2.47.3\n.....  [100%]\n=== short test summary info ===\n" + block + summary + "\n"
+
+
+def test_linux_skip_lines_give_each_reason_its_count_and_merge_one_reason_from_two_files():
+    log = linux_log("SKIPPED [3] tests/a.py:10: reason one", "SKIPPED [1] tests/b.py:7: reason two", "SKIPPED [2] tests/c.py:5: reason one", summary="6 skipped, 10 passed in 5.00s")
+    counts = core.read_linux_counts(log)
+    assert counts.skip_reasons == (("reason one", 5), ("reason two", 1))
+    assert (counts.total, counts.failed, counts.skipped) == (16, 0, 6)
+
+
+def test_a_linux_log_with_no_skips_has_no_reasons_and_no_marker():
+    assert core.read_linux_counts(gateskit.LINUX_LOG_OK) == core.Counts(total=25, failed=0, skipped=0)
+
+
+def test_a_linux_log_whose_last_line_is_not_a_summary_is_none():
+    assert core.read_linux_counts("SKIPPED [1] tests/a.py:3: why\n.....  [100%]\n") is None
+
+
+def test_skip_lines_that_do_not_add_up_to_the_skipped_count_make_the_gate_unclear():
+    log = linux_log(f"SKIPPED [3] tests/a.py:10: {KNOWN_A}", f"SKIPPED [1] tests/b.py:7: {KNOWN_B}", summary="5 skipped, 10 passed in 5.00s")
+    counts = core.read_linux_counts(log)
+    assert (core.UNLISTED_SKIPS, 1) in counts.skip_reasons
+    verdict = core.judge(0, counts)
+    assert verdict.state == core.UNCLEAR and core.UNLISTED_SKIPS in verdict.detail
+
+
+def test_skip_lines_that_add_up_and_are_all_known_pass():
+    log = linux_log(f"SKIPPED [3] tests/a.py:10: {KNOWN_A}", f"SKIPPED [1] tests/b.py:7: {KNOWN_B}", summary="4 skipped, 10 passed in 5.00s")
+    counts = core.read_linux_counts(log)
+    assert core.UNLISTED_SKIPS not in dict(counts.skip_reasons)
+    assert core.judge(0, counts).state == core.PASSED
+
+
+def test_xfailed_tests_have_no_skip_line_and_are_not_taken_for_a_missing_one():
+    log = linux_log(f"SKIPPED [2] tests/a.py:10: {KNOWN_A}", summary="2 skipped, 2 xfailed, 10 passed in 5.00s")
+    counts = core.read_linux_counts(log)
+    assert counts.skip_reasons == ((KNOWN_A, 2),)
+    assert core.judge(0, counts).state == core.PASSED
+
+
+def test_a_skip_reason_nobody_listed_makes_the_linux_gate_unclear():
+    log = linux_log("SKIPPED [2] tests/a.py:3: a reason nobody listed", summary="2 skipped, 10 passed in 5.00s")
+    verdict = core.judge(0, core.read_linux_counts(log))
+    assert verdict.state == core.UNCLEAR and "a reason nobody listed" in verdict.detail
+
+
+def test_a_reason_with_colons_and_a_path_is_kept_whole_and_a_long_one_is_cut_at_the_limit():
+    odd = "needs /usr/bin/x: not found: C:\\tools"
+    log = linux_log(f"SKIPPED [1] tests/a.py:3: {odd}", f"SKIPPED [1] tests/b.py:4: {'x' * 300}", summary="2 skipped, 3 passed in 1.00s")
+    counts = core.read_linux_counts(log)
+    assert (odd, 1) in counts.skip_reasons
+    assert ("x" * core.MAX_REASON_CHARS, 1) in counts.skip_reasons
+
+
+def test_a_skip_line_without_a_line_number_is_read():
+    log = linux_log("SKIPPED [1] tests/a.py: no line here", summary="1 skipped, 3 passed in 1.00s")
+    assert core.read_linux_counts(log).skip_reasons == (("no line here", 1),)
+
+
 def test_read_capped_refuses_a_file_over_the_limit_and_survives_bytes_that_are_not_utf8(tmp_path):
     bad = tmp_path / "bad.log"
     bad.write_bytes(b"ok \xff\xfe still readable")

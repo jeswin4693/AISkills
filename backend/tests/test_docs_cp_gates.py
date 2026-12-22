@@ -55,12 +55,15 @@ def test_what_the_doc_says_is_on_the_list_really_is():
         assert skips.is_known(reason), reason
 
 
-def test_the_limit_the_doc_states_about_the_web_and_linux_gates_is_true():
-    assert "Only the gates that write a JUnit report (backend and live)" in TEXT
+def test_the_limit_the_doc_states_about_the_web_gate_and_the_way_the_linux_gate_reads_its_reasons_is_true():
+    assert "Only the web tests give no reasons" in TEXT
     assert core.read_junit(gateskit.junit_with_skips([("Windows has no execute bit", 2)])).skip_reasons == (("Windows has no execute bit", 2),)  # a JUnit report gives reasons
     assert core.read_vitest_json(gateskit.vitest_json(pending=2)).skip_reasons == ()  # vitest gives none
-    assert core.read_pytest_summary("5 passed, 2 skipped in 1.0s").skip_reasons == ()  # the Linux run's last line gives none
-    assert "needs `-rs` in that script" in TEXT
+    assert core.read_pytest_summary("5 passed, 2 skipped in 1.0s").skip_reasons == ()  # the last line alone gives none...
+    linux = "SKIPPED [2] tests/a.py:3: Windows has no execute bit\n5 passed, 2 skipped in 1.0s\n"
+    assert core.read_linux_counts(linux).skip_reasons == (("Windows has no execute bit", 2),)  # ...the SKIPPED lines of `-rs` do
+    assert "the `SKIPPED` lines" in TEXT and "-rfEs" in TEXT and "add up to the skipped count" in TEXT
+    assert "-rfEs" in (Path(__file__).resolve().parents[2] / "docs" / "linux-tests.md").read_text(encoding="utf-8")
 
 
 def test_the_doc_puts_the_new_rule_in_the_order_of_the_judge_and_in_the_states_table():

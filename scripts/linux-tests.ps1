@@ -53,5 +53,5 @@ if (-not (wsl.exe -d $Distro --exec docker images -q $image)) {
 # 3. The tests: the export is mounted read-only and copied inside the container, so even a test that writes next to the code writes in a copy.
 $srcDir = (wsl.exe -d $Distro --exec wslpath -a (Join-Path $work "src")).Trim()
 Write-Host "Linux tests of commit $commit on $image : pytest $PytestArgs"
-wsl.exe -d $Distro --exec docker run --rm -v "${srcDir}:/src:ro" $image sh -c "cp -r /src /tmp/work && cd /tmp/work/backend && git --version && python -m pytest $PytestArgs -rfE"
+wsl.exe -d $Distro --exec docker run --rm -v "${srcDir}:/src:ro" $image sh -c "cp -r /src /tmp/work && cd /tmp/work/backend && git --version && python -m pytest $PytestArgs -rfEs"
 exit $LASTEXITCODE

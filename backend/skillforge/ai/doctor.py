@@ -15,7 +15,7 @@ from ..providers.base import CallOptions, Generation, LLMProvider, ProviderError
 from ..providers._errors import provider_reason
 from ..providers.factory import key_variables
 from .redact import redact
-from .service import AIService
+from .service import AIService, _hint_for  # the same setting name a build says for this model (a backup is LLM_FALLBACKS)
 
 PROMPT = "Reply with the single word ok."
 # Said by `skillforge models --test` and in docs/settings.md (a guard pins the words): a pass is a small proof. Long prompts and many calls in a row are what hit limits.
@@ -114,7 +114,8 @@ def check_models(provider: LLMProvider, *, owner_terminal: bool = False) -> list
             rows.append({**row, "ok": True, "kind": "", "detail": "", "latency_ms": round((time.monotonic() - started) * 1000),
                          "input_tokens": generation.usage.input_tokens, "output_tokens": generation.usage.output_tokens})
         except ProviderError as exc:
-            failed = {**row, "ok": False, "kind": exc.kind, "detail": redact(service.reword(str(exc)) if service.reword else str(exc), secrets)[:300],
+            message = _hint_for(profile, str(exc))
+            failed = {**row, "ok": False, "kind": exc.kind, "detail": redact(service.reword(message) if service.reword else message, secrets)[:300],
                       "latency_ms": round((time.monotonic() - started) * 1000), "input_tokens": None, "output_tokens": None}
             if owner_terminal:  # keys out first, then the cut: a cut first could split a key in half
                 failed["provider_reason"] = redact(provider_reason(exc, limit=10 * REASON_LIMIT), secrets)[:REASON_LIMIT]

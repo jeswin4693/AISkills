@@ -491,6 +491,18 @@ def test_a_person_with_their_own_model_is_sent_to_settings_and_never_to_an_env_s
     assert "Check the model name under Settings, My model." in text and "LLM_FALLBACKS" not in text and "LLM_MODEL" not in text
 
 
+@pytest.mark.parametrize("kind, status", [("model_missing", 404), ("bad_request", 400)])
+def test_models_test_names_the_setting_of_each_model_it_asks_the_main_model_and_a_backup_differ(kind, status):
+    """`models --test` is the command an owner runs to find a bad backup, so its row says LLM_FALLBACKS for the backup and LLM_MODEL for the main model (reviewer finding I1)."""
+    from skillforge.ai.doctor import check_models
+
+    main = Fake([unusable(kind, status, name="groq", model="g1")], "groq", "g1")
+    backup = Fake([unusable(kind, status, name="mistral", model="m9")], "mistral", "m9")
+    rows = {row["model"]: row for row in check_models(service(main, fallbacks=[backup]))}
+    assert "Check LLM_MODEL in .env." in rows["g1"]["detail"] and "LLM_FALLBACKS" not in rows["g1"]["detail"]
+    assert "Check LLM_FALLBACKS in .env." in rows["m9"]["detail"] and "LLM_MODEL" not in rows["m9"]["detail"]
+
+
 # ---- f) the provider's own reason: for the owner's terminal only (slice CP close-out, task 5) -----------------------------------------------------
 
 def one_model(provider) -> AIService:

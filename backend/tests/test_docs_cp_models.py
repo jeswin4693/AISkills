@@ -104,6 +104,7 @@ def test_the_doc_says_the_hint_names_the_setting_of_the_backup_that_failed():
     assert "`LLM_FALLBACKS` when the failing model is a backup" in ENGINE
     assert "says `LLM_MODEL` even when the failing model is a backup" not in ENGINE
     assert "def _hint_for" in _read("backend", "skillforge", "ai", "service.py")
+    assert "each row of `models --test`" in ENGINE and "_hint_for" in _read("backend", "skillforge", "ai", "doctor.py"), "models --test must say the same setting a build says (reviewer finding I1)"
 
 
 def test_every_form_of_a_bad_key_that_the_doc_lists_is_one_the_code_reads_as_a_bad_key():

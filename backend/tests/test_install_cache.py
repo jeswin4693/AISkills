@@ -7,6 +7,7 @@ an entry is whole. The tests use a fake clock (expiry and "used in the last 15 m
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import threading
@@ -507,3 +508,48 @@ def test_measure_does_not_follow_a_link(tmp_path: Path):
     (inside / "a.txt").write_text("x")
     folder_link(inside / "linked", outside)
     assert measure(inside) == (2 * 4096, 2)  # the file and the link itself, one block each; nothing from the folder it points at
+
+
+# ---- the rename into place (found by the one full run of slice CQ: a live test failed once with "could not be saved in the cache folder", twenty-two repeats passed) -------------------------------
+
+
+def refusing_rename(monkeypatch, times: int | None) -> dict:
+    """Make the cache's own folder rename fail with 'Access is denied' the first `times` calls (every call when None), as a virus scanner or the search indexer can on Windows for a folder of files
+    that were just written. Only the cache's private `tmp-*` folders are refused, and no test really waits."""
+    real, calls = os.replace, {"n": 0, "waits": []}
+
+    def replace(src, dst, *args, **kwargs):
+        if Path(src).name.startswith("tmp-"):
+            calls["n"] += 1
+            if times is None or calls["n"] <= times:
+                raise PermissionError(13, "Access is denied")
+        return real(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("skillforge.conductor.install_cache.os.replace", replace)
+    monkeypatch.setattr("skillforge.conductor.install_cache.time.sleep", calls["waits"].append)
+    return calls
+
+
+def test_a_rename_that_windows_refuses_for_a_moment_is_tried_again(tmp_path: Path, monkeypatch):
+    calls = refusing_rename(monkeypatch, times=2)
+    cache, _ = make_cache(tmp_path)
+    entry = cache.make(key(1), floating=False, packages=1, build=filler())
+    assert calls["n"] == 3 and entry.path == cache.root / key(1) and names(cache.root) == [key(1)]
+    assert calls["waits"] == [0.5, 1.0]  # it waits between the tries, a little longer each time
+    assert cache.find(key(1), floating=False) == entry
+
+
+def test_a_rename_that_keeps_being_refused_is_the_same_plain_error_and_leaves_nothing_behind(tmp_path: Path, monkeypatch, caplog):
+    from skillforge.conductor import install_cache
+
+    calls = refusing_rename(monkeypatch, times=None)
+    cache, _ = make_cache(tmp_path)
+    with caplog.at_level(logging.WARNING), pytest.raises(InstallFailed, match="could not be saved in the cache folder"):
+        cache.make(key(1), floating=False, packages=1, build=filler())
+    assert calls["n"] == install_cache.RENAME_TRIES  # bounded: it gives up
+    assert names(cache.root) == [] and cache.find(key(1), floating=False) is None
+    assert "PermissionError" in caplog.text  # the real cause is in the log (the message holds none), so a failure like the one in the full run is explained next time
+    assert str(tmp_path) not in caplog.text  # and no path
+    monkeypatch.undo()  # the scanner lets go
+    cache.make(key(1), floating=False, packages=1, build=filler())  # the key is usable again
+    assert names(cache.root) == [key(1)]

@@ -43,6 +43,8 @@ VERSION = 1
 READY_MAX = 4_096  # bytes of ready.json that are ever read
 MAX_PACKAGES = 1_000_000
 BLOCK = 4_096  # what the smallest file or folder takes on a disk
+RENAME_TRIES = 8  # Windows refuses to rename a folder while a virus scanner or the search indexer has one of its files open, likely for files that were just written
+RENAME_DELAY = 0.5  # seconds, growing with each try (at most about 14 seconds in all, and only when the folder is not let go)
 
 _KEY = re.compile(r"[0-9a-f]{32}")
 _TMP = re.compile(r"tmp-[0-9a-f]{16}")
@@ -197,6 +199,19 @@ class InstallCache:
         except Exception:  # noqa: BLE001 - what will not go is left for `sweep` at the next start
             log.warning("a cache folder could not be removed: %s", path.name, exc_info=True)
 
+    def _put_in_place(self, tmp: Path, target: Path) -> None:
+        """Rename the finished private folder to its entry's name. A refusal is tried again for a moment (the same cause and the same answer as `builder/github.py::_move_into_place`: a folder of thousands of files
+        just written is the likeliest to be held), and the real cause goes to the log, because the message holds none: the one full run of slice CQ failed once here and nothing said why."""
+        for attempt in range(RENAME_TRIES):
+            try:
+                os.replace(tmp, target)
+                return
+            except OSError as exc:
+                log.warning("the installed packages could not be moved into the cache (%s, winerror %s, try %d of %d)", type(exc).__name__, getattr(exc, "winerror", None), attempt + 1, RENAME_TRIES)
+                if attempt == RENAME_TRIES - 1:
+                    raise InstallFailed("The installed packages could not be saved in the cache folder.") from exc
+                time.sleep(RENAME_DELAY * (attempt + 1))
+
     def make(self, key: str, *, floating: bool, packages: int, build: Callable[[Path], None]) -> Entry:
         """The entry for `key`, built by `build(folder)` if there is no ready one. `build` fills an empty private folder and may raise; nothing is kept then. Callers for one key take turns, so
         the second finds what the first made. Too many bytes or files after the build is a failure, not an entry."""
@@ -228,10 +243,7 @@ class InstallCache:
                 ready = {"v": VERSION, "key": key, "installed_at": installed, "floating": bool(floating), "packages": int(packages)}
                 (tmp / READY).write_text(json.dumps(ready), encoding="utf-8")
                 os.utime(tmp / READY, (now, now))
-                try:
-                    os.replace(tmp, target)
-                except OSError as exc:
-                    raise InstallFailed("The installed packages could not be saved in the cache folder.") from exc
+                self._put_in_place(tmp, target)
             except BaseException:
                 self._discard(tmp)
                 raise

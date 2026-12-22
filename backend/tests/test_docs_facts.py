@@ -599,3 +599,14 @@ def test_the_docs_say_where_the_class_name_of_a_failure_is_and_that_a_file_that_
     for name in ("README.md", "docs/api.md"):
         text = (ROOT / name).read_text(encoding="utf-8")
         assert "a failure of the server's own work" in text and "a file of yours that cannot be parsed" in text, name
+
+
+def test_install_packages_md_says_how_often_a_refused_rename_is_tried_and_for_how_long_and_the_code_agrees():
+    """Found by the one full run of slice CQ: a live test failed once at the rename of a folder of just-written packages into the cache. The document gives the number of tries and the longest wait,
+    and both are computed from the code's own constants."""
+    from skillforge.conductor import install_cache
+
+    longest = sum(install_cache.RENAME_DELAY * n for n in range(1, install_cache.RENAME_TRIES))
+    text = (ROOT / "docs" / "install-packages.md").read_text(encoding="utf-8")
+    assert f"**A refused rename is tried again**: the cache tries {install_cache.RENAME_TRIES} times" in text, "docs/install-packages.md does not give the number of tries"
+    assert f"about {round(longest)} seconds in all" in text, f"docs/install-packages.md does not give the longest wait ({longest} seconds)"

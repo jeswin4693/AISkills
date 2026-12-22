@@ -147,6 +147,16 @@ def test_skip_lines_that_do_not_add_up_to_the_skipped_count_make_the_gate_unclea
     assert verdict.state == core.UNCLEAR and core.UNLISTED_SKIPS in verdict.detail
 
 
+@pytest.mark.parametrize("summary, difference", [("3 skipped, 10 passed in 5.00s", 1), ("2 skipped, 2 xfailed, 10 passed in 5.00s", 2)])
+def test_more_skip_lines_than_the_skipped_count_make_the_gate_unclear_too(summary, difference):
+    """The other direction of the test above (reviewer finding M4): 4 listed skips against a count of 3, or against 2 skips and 2 xfails (an xfail taken for a SKIPPED line), is a count that does not add up as well."""
+    log = linux_log(f"SKIPPED [3] tests/a.py:10: {KNOWN_A}", f"SKIPPED [1] tests/b.py:7: {KNOWN_B}", summary=summary)
+    counts = core.read_linux_counts(log)
+    assert (core.UNLISTED_SKIPS, difference) in counts.skip_reasons
+    verdict = core.judge(0, counts)
+    assert verdict.state == core.UNCLEAR and core.UNLISTED_SKIPS in verdict.detail
+
+
 def test_skip_lines_that_add_up_and_are_all_known_pass():
     log = linux_log(f"SKIPPED [3] tests/a.py:10: {KNOWN_A}", f"SKIPPED [1] tests/b.py:7: {KNOWN_B}", summary="4 skipped, 10 passed in 5.00s")
     counts = core.read_linux_counts(log)

@@ -2,7 +2,7 @@
 
 Why: `serve` marks every job that looks "running" as failed and deletes the check copies that look unfinished (`Builder.default`). That is right after a crash and WRONG when
 another server is still running on the same data folder: the second server would wipe the first one's live work. The busy-port check cannot see this (the second server can be
-on another port), so the folder itself is locked.
+on another port), so the folder itself is locked. (The lock is on the folder, not on the database: with `SKILLFORGE_DATABASE_URL` pointing elsewhere, two folders can share one database and nothing refuses the second.)
 
 How: an exclusive, non-blocking lock of the operating system on `<data folder>/server.lock`, taken before anything else in the folder is touched and kept for as long as the server
 runs. The operating system frees it when the process ends, even when it crashes or is killed, so there is never a stale lock to clean up and the file is never deleted (deleting a

@@ -103,3 +103,10 @@ def test_the_doc_says_the_junit_reasons_must_add_up_to_the_skipped_count_and_the
     counts = core.read_junit('<testsuites><testsuite name="pytest" errors="0" failures="0" skipped="2" tests="3">'
                              '<testcase classname="t" name="a"/><testcase classname="t" name="b"><skipped message="no docker here"/></testcase><testcase classname="t" name="c"/></testsuite></testsuites>')
     assert (core.UNLISTED_SKIPS, 1) in counts.skip_reasons
+
+
+def test_the_readme_says_how_many_skip_reasons_the_table_shows_and_where_all_of_them_are():
+    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text(encoding="utf-8")
+    assert core.MAX_SKIP_NOTES_SHOWN == 3
+    assert "shows every skip reason" not in readme
+    assert "shows the three most common skip reasons under each gate, `summary.json` has all of them" in readme

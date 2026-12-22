@@ -318,10 +318,11 @@ def test_the_readme_and_the_roadmap_point_at_the_one_list_of_what_is_left_and_no
 def _names_the_code_makes_in_the_data_folder() -> set[str]:
     """The top-level files and folders of the data folder, read from the code: every `data_dir() / "x"`, `builds_root.parent / "x"` and `root.parent / "x"` in the package, the library folder and the
     backup folder of every registered kind (read from the registry and from `Library.backups`), and the two files SQLite adds next to the database."""
+    from skillforge import serverlock
     from skillforge.kinds import all_kinds
     from skillforge.library.store import Library
 
-    found: set[str] = set()
+    found: set[str] = {serverlock.LOCK_NAME}  # the one name the pattern below cannot see: the lock file is named by a constant
     pattern = re.compile(r'(?:data_dir\(\)|builds_root\.parent|\broot\.parent)\s*/\s*"([A-Za-z0-9_.-]+)"')
     for path in (ROOT / "backend" / "skillforge").rglob("*.py"):
         found.update(pattern.findall(path.read_text(encoding="utf-8")))

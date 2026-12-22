@@ -225,6 +225,10 @@ def test_the_readme_node_versions_are_the_engine_rules_of_the_lock_file():
     vitest_minimum = vitest_engine.split("||")[0].strip().lstrip("^").rsplit(".", 1)[0]  # "^22.12.0 || ..." -> "22.12"
     next_minimum = next_engine.lstrip(">=").rsplit(".", 1)[0]  # ">=20.9.0" -> "20.9"
     assert f"**Node {vitest_minimum} or newer.**" in section and f"the unit tests (vitest) need {vitest_minimum}" in section and f"needs at least {next_minimum};" in section
+    short = vitest_engine
+    for _ in range(2):  # "^22.12.0 || ^24.0.0 || >=26.0.0" as a person writes it: "^22.12 || ^24 || >=26"
+        short = re.sub(r"\.0(?=\s|$)", "", short)
+    assert f"`{short}`" in section, "README.md must give the engine rule of vitest from the lock file, so a person on Node 23 or 25 is told"
     assert "FROM node:22" in _read("Dockerfile")
 
 
@@ -362,7 +366,10 @@ def test_the_developer_guide_lists_what_the_data_folder_holds_and_only_names_tha
     real = _names_the_code_makes_in_the_data_folder()
     listed = set(re.findall(r"^\| `([^`|]+)` \|", section, re.MULTILINE))
     assert listed, "the guide's data folder section has no table of names"
-    assert not (listed - real), f"the guide names things the code does not make in the data folder: {sorted(listed - real)}"
+    copies = {"skillforge.db.before-<revision>-<UTC time>.bak"}  # a pattern, not a name: the code writes `<file>.before-<old version>-<time>.bak` (db/database.py)
+    assert not (listed - real - copies), f"the guide names things the code does not make in the data folder: {sorted(listed - real - copies)}"
+    database_source = _read("backend", "skillforge", "db", "database.py")
+    assert copies <= listed and '.before-' in database_source and '.bak"' in database_source, "the guide's row for the copy before an upgrade no longer matches the code's file name"
     assert {"skillforge.db", "library", "builds", "graphs"} <= listed
     assert "%LOCALAPPDATA%\\skillforge" in section and "SKILLFORGE_DATA_DIR" in section and "docs/database.md#back-up-restore-move" in section
 
@@ -385,3 +392,52 @@ def test_the_roadmap_points_at_a_section_that_exists_and_not_at_a_column_or_the_
     assert "\n## D2. Product: the status, slice by slice\n" in text and "\n**Slice CJ (" in text
     assert text.count('details in the section "D2. Product: the status, slice by slice" below') == 1
     assert text.count("(see the paragraph of slice CJ in this section)") == 1
+
+
+def test_the_readme_update_step_says_the_upgrade_saves_a_copy_first_and_not_that_there_is_no_way_back():
+    from skillforge.db.database import BACKUPS_KEPT, RESTORE_HEADING
+
+    readme = _read("README.md")
+    assert "no way back" not in readme
+    update = readme.split("\n### Update to a newer version\n")[1].split("\n## ")[0]
+    assert "skillforge.db.before-<old version>-<time>.bak" in update and f"keeps the newest {BACKUPS_KEPT}" in update
+    assert "docs/database.md#" + RESTORE_HEADING.lower().replace(" ", "-") in update
+    assert RESTORE_HEADING in _read("docs", "database.md")
+
+
+def test_the_developer_guide_says_what_live_runs_how_a_language_is_added_and_what_the_data_folder_holds():
+    from skillforge import serverlock
+    from skillforge.graph import extract_generic, languages
+
+    guide = _read("docs", "developer-guide.md")
+    # `--live` runs the opt-in test files; none of them reaches a model or a key
+    assert "no model and no key" in guide and "ask a real model" not in guide
+    for path in sorted((ROOT / "backend" / "tests").glob("test_*_live.py")):
+        assert not re.search(r"skillforge\.(?:ai|providers)|provider_from_env|service_from_env", path.read_text(encoding="utf-8")), f"{path.name} reaches a model: the developer guide says `--live` uses none"
+    # a language is `basic` with its file endings alone; `standard` needs a spec, and every name in STANDARD_LANGS has one
+    assert languages.level_of("zig") == "basic" and set(languages.STANDARD_LANGS) == set(extract_generic.SPECS)
+    assert "That alone gives the honest level `basic`" in guide and "and only then its name to `STANDARD_LANGS`" in guide
+    assert "its grammar name to `STANDARD_LANGS`" not in guide
+    # the data folder table names the lock and the copy before an upgrade
+    assert f"| `{serverlock.LOCK_NAME}` |" in guide and "| `skillforge.db.before-<revision>-<UTC time>.bak` |" in guide
+
+
+def test_the_lock_is_said_to_cover_the_data_folder_and_not_a_database_somewhere_else():
+    text = " ".join(_read("docs", "database.md").split())
+    assert "The lock is on the data folder, not on the database: if `SKILLFORGE_DATABASE_URL` puts the database somewhere else" in text
+    assert "not on the database" in " ".join(_read("backend", "skillforge", "serverlock.py").split())
+
+
+def test_the_graph_reads_a_folder_by_walking_it_when_git_cannot_be_started(tmp_path, monkeypatch):
+    """The README says the graph works without git. The guard above reads the source; this one RUNS it: git is not there, and the folder's files are still found."""
+    from skillforge.graph import files
+
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "a.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "b.ts").write_text("export const x = 1;\n", encoding="utf-8")
+
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(files, "run_git", no_git)
+    assert sorted(files.discover(tmp_path)) == ["b.ts", "pkg/a.py"]

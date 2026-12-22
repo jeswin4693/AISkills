@@ -58,7 +58,7 @@ npm run e2e           # a real Edge browser against the real API (a scripted fak
 ```powershell
 python scripts\gates.py                 # everything that can run on this computer
 python scripts\gates.py --quick         # types, web tests and the backend without the real-git tests; not the full check before a commit
-python scripts\gates.py --live          # also the tests that ask a real model (they use your key)
+python scripts\gates.py --live          # also the opt-in live tests (the real Docker sandbox and the real network: no model and no key)
 python scripts\gates.py --only a,b      # only the gates you name
 python scripts\gates.py --fail-fast     # stop at the first gate that fails
 ```
@@ -90,9 +90,9 @@ speaks the common OpenAI style of API. The Settings page learns the new key from
 A company with its own style needs a small adapter class next to the others in `providers/`, wired in `build_provider`
 (look at the Anthropic one). Never hard-code a model name: test a model with a real call (`python -m skillforge models --test`).
 
-**A language for the graph.** Add its file endings to `EXTENSIONS` and its grammar name to `STANDARD_LANGS` in `graph/languages.py`
-(the grammar must exist in `tree-sitter-language-pack`). To read it above the `basic` level, add a spec to `SPECS` in
-`graph/extract_generic.py` and tests in `tests/test_languages.py`. Say the honest level in [languages.md](languages.md).
+**A language for the graph.** Add its file endings to `EXTENSIONS` in `graph/languages.py` (the grammar must exist in `tree-sitter-language-pack`). That alone gives the honest level `basic`:
+definitions and duplicate detection. To read it at `standard`, add a spec to `SPECS` in `graph/extract_generic.py` and tests in `tests/test_languages.py`, and only then its name to `STANDARD_LANGS`
+(a name there without a spec claims more than the code gives; a test keeps the two lists the same). Say the honest level in [languages.md](languages.md).
 
 **A kind of thing to build.** Add an entry to `KINDS` in `kinds/__init__.py`, with a class that extends `Kind` in `kinds/base.py`. A kind
 writes four things: `name_of`, `personal_dir`, `understand` and `build`. Details: [component-factory.md](component-factory.md).
@@ -108,6 +108,8 @@ Back it up before you update (docs/database.md#back-up-restore-move, [database.m
 | Name | What it holds |
 |---|---|
 | `skillforge.db` | The database: sessions, runs, plans, scans, records of model calls. (SQLite also makes `skillforge.db-wal` and `skillforge.db-shm` beside it.) |
+| `skillforge.db.before-<revision>-<UTC time>.bak` | The copy of the database made before an upgrade; the newest 3 are kept. Keep one if you may go back ([how](database.md#restore-a-copy-made-before-an-upgrade)). |
+| `server.lock` | The lock that lets only one server use this folder. Left in place; it holds no data. |
 | `library` | Every stored version of every skill, as files. Agents, plugins and MCP servers are in `library-agent`, `library-plugin` and `library-mcp`. |
 | `backups` | The old copy that Install saves before it replaces a folder (and `backups-agent`, `backups-plugin`, `backups-mcp`). |
 | `builds` | The files of each Builder session, until you discard it. |

@@ -182,8 +182,9 @@ removed from every error by the redaction below. What the model itself wrote in 
 
 **3. An expired or invalid key that a provider calls a 400.** Google's OpenAI-compatible endpoint answers a key that is expired or not valid with HTTP 400, which was `bad_request` and told a
 person to retry. `says_the_key_is_bad` reads the first 300 characters of what the provider said (the SDK leaves a JSON list in the body, not in the message, so the body is read too) and
-calls it `auth` only for these words, with any case: `API key not valid`, `API key expired`, `API key is invalid`, `Invalid API key`, `Incorrect API key`, `API_KEY_INVALID`,
-`invalid_api_key` (also as the error's own code). Any other 400 stays `bad_request`.
+calls it `auth` only for these words, with any case: an API key (also written api_key or api-key) followed by not valid, invalid or expired, with an optional is or was before them
+(`API key not valid`, `API key expired`, `API key is invalid`, `API key was expired`, `API_KEY_INVALID`), or invalid, incorrect or expired followed by API key (`Invalid API key`,
+`Incorrect API key`, `Expired API key`), or the code `invalid_api_key` or `api_key_invalid` on the error itself. Any other 400 stays `bad_request`.
 
 **4. "Test my models" is a small proof.** `skillforge models --test` prints, under its "Checks" line (and the Settings page prints the same sentence under its "Test my models" button):
 

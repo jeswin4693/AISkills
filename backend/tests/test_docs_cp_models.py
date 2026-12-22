@@ -104,3 +104,14 @@ def test_the_doc_says_the_hint_names_the_setting_of_the_backup_that_failed():
     assert "`LLM_FALLBACKS` when the failing model is a backup" in ENGINE
     assert "says `LLM_MODEL` even when the failing model is a backup" not in ENGINE
     assert "def _hint_for" in _read("backend", "skillforge", "ai", "service.py")
+
+
+def test_every_form_of_a_bad_key_that_the_doc_lists_is_one_the_code_reads_as_a_bad_key():
+    from skillforge.providers._errors import says_the_key_is_bad
+
+    for phrase in ("API key not valid", "API key expired", "API key is invalid", "API key was expired", "API_KEY_INVALID", "Invalid API key", "Incorrect API key", "Expired API key"):
+        assert f"`{phrase}`" in ENGINE, f"docs/ai-engine.md does not list {phrase!r}"
+        assert says_the_key_is_bad(phrase) is True, phrase
+    for code in ("invalid_api_key", "api_key_invalid"):
+        assert code in ENGINE and says_the_key_is_bad("", code) is True
+    assert "also written api_key or api-key" in ENGINE and says_the_key_is_bad("api-key is invalid") and says_the_key_is_bad("api_key expired")

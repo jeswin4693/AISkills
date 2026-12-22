@@ -15,6 +15,8 @@ grammars already cached are then used.
 from __future__ import annotations
 
 import os
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
@@ -90,17 +92,32 @@ def _pack() -> Any | None:
     return pack
 
 
-@lru_cache(maxsize=1)
+MANIFEST_RETRY_S = 60.0  # a failed read of the pack's list of grammars, or a failed download of one grammar, is asked again after this long; a good answer is kept for good
+MANIFEST_UNREADABLE = "the list of grammars could not be read just now (is the network down?); it is tried again in a minute"
+_clock: Callable[[], float] = time.monotonic  # a test replaces it
+_manifest_read: tuple[frozenset[str], float] | None = None  # (the names, when they were asked): an empty set is a failed read
+
+
 def _manifest() -> frozenset[str]:
+    """The names of the grammars the pack offers (it reads its own list from a server). A good answer is kept for good. An empty one (the read failed) is asked again after MANIFEST_RETRY_S,
+    not at every call (each call while offline would wait on the network) and not never (one blip would make every grammar look missing until the server restarts)."""
+    global _manifest_read
+    now = _clock()
+    if _manifest_read is not None:
+        names, asked = _manifest_read
+        if names or now - asked < MANIFEST_RETRY_S:
+            return names
     pack = _pack()
     try:
-        return frozenset(pack.manifest_languages()) if pack else frozenset()
+        names = frozenset(pack.manifest_languages()) if pack else frozenset()
     except Exception:  # noqa: BLE001
-        return frozenset()
+        names = frozenset()
+    _manifest_read = (names, now)
+    return names
 
 
 _parsers: dict[str, Any] = {}
-_failures: dict[str, str] = {}
+_failures: dict[str, tuple[str, float]] = {}  # name -> (why not, when): forgotten after MANIFEST_RETRY_S, so a network that came back is used
 
 
 def get_parser(name: str) -> tuple[Any | None, str | None]:
@@ -108,7 +125,10 @@ def get_parser(name: str) -> tuple[Any | None, str | None]:
     if name in _parsers:
         return _parsers[name], None
     if name in _failures:
-        return None, _failures[name]
+        why, when = _failures[name]
+        if _clock() - when < MANIFEST_RETRY_S:
+            return None, why
+        del _failures[name]
     parser: Any = None
     reason: str | None = None
     if name in BUILT_IN:
@@ -119,6 +139,8 @@ def get_parser(name: str) -> tuple[Any | None, str | None]:
         pack = _pack()
         if pack is None:
             reason = "tree-sitter-language-pack is not installed"
+        elif not _manifest():
+            return None, MANIFEST_UNREADABLE  # not remembered per language: `_manifest` itself asks again after a minute
         elif name not in _manifest():
             reason = f"the grammar pack has no grammar named '{name}'"
         elif offline() and name not in set(pack.downloaded_languages()):
@@ -129,8 +151,8 @@ def get_parser(name: str) -> tuple[Any | None, str | None]:
             except Exception as exc:  # noqa: BLE001
                 reason = f"could not get the grammar ({type(exc).__name__}: {str(exc)[:80]})"
     if parser is None:
-        _failures[name] = reason or "unknown problem"
-        return None, _failures[name]
+        _failures[name] = (reason or "unknown problem", _clock())
+        return None, _failures[name][0]
     _parsers[name] = parser
     return parser, None
 
@@ -144,6 +166,8 @@ def grammar_status(name: str) -> str:
     pack = _pack()
     if pack is None:
         return "unavailable (grammar pack not installed)"
+    if not _manifest():
+        return "unavailable (the list of grammars could not be read just now)"
     if name not in _manifest():
         return "unavailable (no such grammar)"
     if name in set(pack.downloaded_languages()):

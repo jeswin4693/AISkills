@@ -443,35 +443,11 @@ def test_the_graph_reads_a_folder_by_walking_it_when_git_cannot_be_started(tmp_p
     assert sorted(files.discover(tmp_path)) == ["b.ts", "pkg/a.py"]
 
 
-def test_one_failed_read_of_the_grammar_list_is_remembered_by_the_process_and_the_languages_doc_says_so(monkeypatch):
-    """The reason printed after a network hiccup is untrue ("has no grammar named"), and it stays until the process restarts. Said in docs/languages.md; if the code stops remembering, this test fails and the doc must change."""
+def test_the_languages_doc_says_a_failed_read_of_the_grammar_list_is_asked_again_after_a_minute():
+    """The behaviour is pinned in test_grammar_retry.py; this pins the sentence to the constant and to the reason the code prints."""
     from skillforge.graph import languages
 
-    reads: list[int] = []
-
-    class Pack:
-        def manifest_languages(self):
-            reads.append(1)
-            if len(reads) == 1:
-                raise OSError("the network is down")
-            return ["go", "java"]
-
-        def downloaded_languages(self):
-            return ["go"]
-
-        def get_parser(self, name):
-            return object()
-
-    monkeypatch.delenv("SKILLFORGE_OFFLINE", raising=False)
-    monkeypatch.setattr(languages, "_failures", {})
-    monkeypatch.setattr(languages, "_parsers", {})
-    monkeypatch.setattr(languages, "_pack", lambda: Pack())
-    languages._manifest.cache_clear()
-    try:
-        assert languages.get_parser("go") == (None, "the grammar pack has no grammar named 'go'")
-        languages._failures.clear()  # even with each language's own memory cleared, the LIST of grammars is remembered
-        assert languages.get_parser("go") == (None, "the grammar pack has no grammar named 'go'") and len(reads) == 1
-    finally:
-        languages._manifest.cache_clear()
-    guide = _read("docs", "languages.md")
-    assert "One failed read is remembered for the life of the process" in guide and "has no grammar named" in guide and "restarted" in guide
+    guide = " ".join(_read("docs", "languages.md").split())
+    assert languages.MANIFEST_RETRY_S == 60.0
+    assert "A failed read of the grammar list is asked again after a minute" in guide and "remembered for the life of the process" not in guide
+    assert languages.MANIFEST_UNREADABLE in guide, "the document must quote the reason the code prints"

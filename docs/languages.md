@@ -23,12 +23,16 @@ caches it** (`%LOCALAPPDATA%\tree-sitter-language-pack` on Windows). Things to k
   in its manifest. Treat them like any dependency you install.
 - If a grammar cannot be fetched (offline, blocked network), that one language degrades: its files are counted
   but not parsed, and the graph's notes say why. Nothing else breaks, and the files are retried next time
-  (a new run retries; a process that is already running does not, see the next point).
-- One failed read is remembered for the life of the process. The pack's list of grammars is read once from its
-  remote manifest, and a failed read is kept as an empty list; a grammar that failed to download is kept the same
-  way. In a running `serve` (or any one long command) every grammar that is not built in then says "the grammar
-  pack has no grammar named 'X'" (the real cause was the network, so that reason is untrue) until the process is
-  restarted.
+  (a new run retries, and so does a process that is already running, after a minute: see the next point).
+- A failed read of the grammar list is asked again after a minute. The pack's list of grammars is read from its
+  remote manifest. A good answer is kept for good. A failed read is kept for one minute (`MANIFEST_RETRY_S`), so a
+  computer that is offline does not wait on the network at every call, and then it is asked again, so one network
+  blip does not last until the server is restarted. While the list is unreadable every grammar that is not built
+  in says "the list of grammars could not be read just now (is the network down?); it is tried again in a minute"
+  (the old text said "the grammar pack has no grammar named 'X'", which was untrue: the real cause was the
+  network). A grammar that failed to download is kept the same way, for one minute, and `skillforge languages`
+  says "unavailable (the list of grammars could not be read just now)". "No grammar named 'X'" is said only when
+  the list was read and the name is not in it.
 - `SKILLFORGE_OFFLINE=1` forbids downloads; only grammars already cached are used.
 - `python -m skillforge languages --download` fetches the standard-level grammars up front, so a first run on
   a new machine does not surprise you. `--download-all` fetches all 45.

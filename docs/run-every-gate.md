@@ -17,7 +17,7 @@ C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --live       # the ful
 C:\dev\venvs\aiskills\Scripts\python.exe scripts\gates.py --only web,backend --fail-fast
 ```
 
-A full `--live` run took 47:30 on `fd787fe` (2026-12-22): web type check 0:14, web tests 0:20, backend 12:01, browser 4:55, Linux git 6:13, live tests 23:47.
+A full `--live` run took 47:06 on `542f57f` (2026-12-22): web type check 0:09, web tests 0:25, backend 12:47, browser 5:01, Linux git 5:03, live tests 23:40.
 
 It prints one line when a gate starts and one when it ends (flushed at once, so a Monitor can follow a long run), then one table and one last line. This is a real `--quick` run (from an earlier commit, so its counts are older than today's):
 

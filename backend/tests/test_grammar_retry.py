@@ -22,11 +22,19 @@ class Clock:
         return self.now
 
 
-class Pack:
-    """A stand-in for tree_sitter_language_pack: the first `manifest_failures` reads of the list fail, and the first `grammar_failures` downloads of a grammar."""
+try:  # the real pack's own error: it is an `Error(Exception)`, never an OSError (slice CQ review I4: a stand-in that raised OSError hid that the sentence said "something unexpected happened")
+    from tree_sitter_language_pack import DownloadError as PackError
+except ImportError:  # the pack is not installed: the same shape, an Exception that is not an OSError
+    class PackError(Exception):  # type: ignore[no-redef]
+        pass
 
-    def __init__(self, names=("go", "java"), manifest_failures: int = 0, grammar_failures: int = 0) -> None:
+
+class Pack:
+    """A stand-in for tree_sitter_language_pack: the first `manifest_failures` reads of the list fail, and the first `grammar_failures` downloads of a grammar (with the pack's own error class)."""
+
+    def __init__(self, names=("go", "java"), manifest_failures: int = 0, grammar_failures: int = 0, grammar_error: type[Exception] = PackError) -> None:
         self.names, self.manifest_failures, self.grammar_failures = list(names), manifest_failures, grammar_failures
+        self.grammar_error = grammar_error
         self.manifest_reads = 0
         self.grammar_calls = 0
 
@@ -42,7 +50,7 @@ class Pack:
     def get_parser(self, name):
         self.grammar_calls += 1
         if self.grammar_calls <= self.grammar_failures:
-            raise OSError("the download failed")
+            raise self.grammar_error("the download failed")
         return object()
 
 
@@ -111,3 +119,14 @@ def test_a_language_first_asked_in_the_middle_of_the_minute_is_not_kept_longer_t
     assert languages.get_parser("java") == (None, languages.MANIFEST_UNREADABLE)
     world.clock.now += 31  # 61 s after the first read, 31 s after "java" was asked
     assert languages.get_parser("java")[0] is not None and languages.get_parser("go")[0] is not None and pack.manifest_reads == 2
+
+
+def test_a_failed_download_says_what_to_do_whatever_the_error_class_is(world):
+    """Slice CQ review (I4): the real pack raises its own `Error` classes, which no phrase of `what_failed` knows, so the reason was "something unexpected happened" with no next step."""
+    for error in (PackError, OSError):
+        world.pack(grammar_failures=1, grammar_error=error)
+        languages._failures.clear()
+        parser, why = languages.get_parser("go")
+        assert parser is None and why.startswith("could not get the grammar")
+        assert "check the network" in why and "tried again in a minute" in why and "unexpected" not in why
+        languages._parsers.clear()

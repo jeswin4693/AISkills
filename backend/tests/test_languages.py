@@ -218,3 +218,22 @@ def test_offline_mode_refuses_downloads(monkeypatch):
     languages._failures.pop("zig", None)
     assert parser is None and "offline mode" in why
     assert languages.grammar_status("zig") == "unavailable offline"
+
+
+def test_the_note_names_the_reason_the_files_were_given_not_one_asked_for_again_a_moment_later(repo, monkeypatch):
+    """Slice CQ review (I1): a failed grammar is asked again after a minute, so the note must not ask a second time. The stand-in fails on the first call (the parse) and works on the second (what the note used to ask)."""
+    root = repo({"A.java": "class A {}\n", "m.py": "def a():\n    pass\n"})
+    real = languages.get_parser
+    asked: list[str] = []
+
+    def once_then_fine(name):
+        if name != "java":
+            return real(name)
+        asked.append(name)
+        return (None, "no network") if len(asked) == 1 else (object(), None)
+
+    monkeypatch.setattr(languages, "get_parser", once_then_fine)
+    g = build_graph(root, use_cache=False, with_history=False)
+    notes = [n for n in g.notes if "counted but not parsed" in n]
+    assert notes == ["1 java file(s) were counted but not parsed: no network."]
+    assert not any("None" in n for n in g.notes)

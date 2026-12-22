@@ -142,14 +142,15 @@ def build_graph(
         graph.commits, graph.churn, graph.co_change, history_notes = history.collect_with_notes(root, set(records))
 
     unparsed: dict[str, int] = {}
+    why_unparsed: dict[str, str] = {}  # the reason each file was GIVEN: a failed grammar is asked again after a minute, so asking now could answer something else
     for rec in records.values():
         if _grammar_missing(rec):
             unparsed[rec.lang] = unparsed.get(rec.lang, 0) + 1
+            why_unparsed.setdefault(rec.lang, (rec.error or "").partition(": ")[2])
     broken = sorted(p for p, r in records.items() if r.error and not _grammar_missing(r))
     graph.notes.append(f"{parsed} files parsed, {reused} reused from the cache.")
     for lang, count in sorted(unparsed.items()):
-        _, why = languages.get_parser(lang)
-        graph.notes.append(f"{count} {lang} file(s) were counted but not parsed: {why}.")
+        graph.notes.append(f"{count} {lang} file(s) were counted but not parsed: {why_unparsed[lang]}.")
     if broken:
         graph.notes.append(f"{len(broken)} file(s) had parse problems (partial or no symbols): {', '.join(broken[:5])}")
     if unusable:

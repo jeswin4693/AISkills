@@ -20,6 +20,7 @@ not run by the code that builds a suite. It is a check, so it is passed only if 
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -33,6 +34,8 @@ from typing import Any
 from ..hookcatalog.catalogue import HOOKS_FILE, SCRIPTS, HookEntry, accepts, get_entry, hook_group, script_bytes, script_hash
 from ..results import FAILED, PASSED, CheckResult
 from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 ENTRY = get_entry("enforce-task-files")  # the guard
 RECORDER = get_entry("record-approval")
@@ -176,6 +179,7 @@ def prove(files: Mapping[str, bytes], name: str, phases: Sequence[Mapping[str, A
     try:
         return _run_guard(guard, _recorder() if recorder_on else None, policy_bytes, expected, name, phases)
     except OSError as exc:  # no usable temporary folder, a full disk: the check did not run, and a check that did not run is not passed
+        log.warning("the guard's proof could not be run (%s)", type(exc).__name__)
         return _fail(f"the check could not be run here ({exc.strerror or what_failed(exc)}), so the guard was not verified and the suite with the hook is not handed over")
 
 

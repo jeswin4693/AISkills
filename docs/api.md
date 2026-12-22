@@ -227,8 +227,9 @@ except through the sandbox.
 ## What an error says
 
 A failed job's `error` and an error answer are words a person can act on. An unexpected failure says what kind of thing failed, in plain words (for example "Unexpected error: the computer could not finish a
-read or a write. The server's log has the details."): never a Python class name, a path, or a provider's own text. The class name and the traceback are in the server's log (`skillforge/plain.py`;
-a guard test fails on any message that builds a class name from an exception).
+read or a write. The server's log has the details."): never a Python class name, a path, or a provider's own text. For a failure of the server's own work (a file it reads or writes, the network, a model call) the class name and the
+traceback are in the server's log; where the message is about a file of yours that cannot be parsed, it names the file and says what is wrong with it, and nothing more is logged (`skillforge/plain.py`; three guard
+tests fail on a message that builds a class name from an exception, on an "Unexpected error" made of an exception's text, and on a function that shows a plain phrase and neither logs nor is listed with its reason).
 
 ## Limits
 

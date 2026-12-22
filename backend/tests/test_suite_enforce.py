@@ -500,3 +500,18 @@ def test_the_machine_path_check_does_not_read_the_policy_but_does_read_the_hooks
     assert any("machine-specific" in c.name and c.status == FAILED for c in check_suite(edited(suite, "README.md", b"See /home/me/project.\n")))  # the same pattern does read what we generate
     doctored = edited(suite, HOOKS, text(suite, HOOKS).replace("python", "C:\\Python\\python").encode())
     assert any("machine-specific" in c.name and c.status == FAILED for c in check_suite(doctored))
+
+
+def test_a_proof_that_could_not_run_says_so_in_plain_words_and_the_log_keeps_the_type(root, monkeypatch, caplog):
+    """The check could not run (a full disk, no temporary folder): it is FAILED, never passed, and the reason is the system's own short one; the class name is in the log (slice CQ review I3)."""
+    from skillforge.conductor import enforce
+
+    def no_room(*args, **kwargs):
+        raise OSError(28, "No space left on device", "C:/secret/folder")
+
+    monkeypatch.setattr(enforce, "_run_guard", no_room)
+    suite = hooked(plan_for(root, 2))
+    with caplog.at_level("WARNING"):
+        detail = failed_proof(suite)
+    assert "the check could not be run here (No space left on device)" in detail and "secret" not in detail
+    assert "OSError" in caplog.text and "secret" not in caplog.text

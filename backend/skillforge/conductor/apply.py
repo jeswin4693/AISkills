@@ -13,6 +13,7 @@ through a link, and must be exactly as the run read it (a person's own edit sinc
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import stat
 import time
@@ -23,6 +24,8 @@ from typing import Any
 
 from .actions import MAX_PROPOSALS, Proposal, Refused, _digest, _load, check_edit, check_inside
 from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 MAX_FILES = MAX_PROPOSALS  # the most files one apply writes: a backup is then at most about 20 MB
 LIVE = ("applying", "applied", "interrupted", "restore_failed")  # an apply that still holds the way back (at most one per run)
@@ -159,6 +162,7 @@ class _Step(Exception):
 
 
 def _why(exc: OSError) -> str:
+    log.warning("a step of an apply failed (%s)", type(exc).__name__)  # the person reads the system's own short reason; the class is here
     return exc.strerror or what_failed(exc)  # never the path: an OSError's own text can hold one
 
 

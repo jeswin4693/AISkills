@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
-from ..plain import what_failed
 
 log = logging.getLogger(__name__)
 
@@ -98,6 +97,7 @@ def _pack() -> Any | None:
 
 MANIFEST_RETRY_S = 60.0  # a failed read of the pack's list of grammars, or a failed download of one grammar, is asked again after this long; a good answer is kept for good
 MANIFEST_UNREADABLE = "the list of grammars could not be read just now (is the network down?); it is tried again in a minute"
+DOWNLOAD_FAILED = "could not get the grammar (it is downloaded the first time it is used, and that did not work: check the network; it is tried again in a minute)"
 _clock: Callable[[], float] = time.monotonic  # a test replaces it
 _manifest_read: tuple[frozenset[str], float] | None = None  # (the names, when they were asked): an empty set is a failed read
 
@@ -154,7 +154,8 @@ def get_parser(name: str) -> tuple[Any | None, str | None]:
                 parser = pack.get_parser(name)  # downloads the grammar on first use, then caches it
             except Exception as exc:  # noqa: BLE001
                 log.warning("the grammar %s could not be fetched (%s): %s", name, type(exc).__name__, str(exc)[:200])
-                reason = f"could not get the grammar ({what_failed(exc)})"
+                # the pack raises its own `Error` classes (a DownloadError is no OSError), which no plain phrase knows: say the one thing a person can do. The class name is in the log line above.
+                reason = DOWNLOAD_FAILED
     if parser is None:
         _failures[name] = (reason or "unknown problem", _clock())
         return None, _failures[name][0]

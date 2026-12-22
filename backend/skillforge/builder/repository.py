@@ -7,6 +7,7 @@ are shown its name only, and a build keeps the path only to record evidence when
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ from . import github, graphcache
 from .errors import BadRequest, BuilderError
 from ..plain import what_failed
 
+log = logging.getLogger(__name__)
+
 EVIDENCE_KINDS = ("skill", "agent")  # text about code: an MCP server or a plugin makes no claims about a repository
 MAX_NODE_TEXT = 400
 BACKSLASH = chr(92)  # written this way so no tool can change it
@@ -27,6 +30,7 @@ BACKSLASH = chr(92)  # written this way so no tool can change it
 
 def read_failure(exc: Exception) -> str:
     """Why a folder could not be read, in words that never repeat a path (an OSError's own text does)."""
+    log.warning("a repository could not be read (%s)", type(exc).__name__)  # the class is not on the screen any more: it is here
     why = getattr(exc, "strerror", None) if isinstance(exc, OSError) else None
     return f"The repository could not be read ({what_failed(exc)}{': ' + why if why else ''})."
 

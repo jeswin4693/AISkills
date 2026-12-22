@@ -4,6 +4,7 @@ replaced in one step, so a failed write leaves the old file whole (a half-writte
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 import tempfile
@@ -15,6 +16,8 @@ from dotenv.main import DotEnv
 
 from .rules import SettingsError
 from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 NOTE = "# Added by the SkillForge Settings page"
@@ -96,6 +99,7 @@ def write_env_file(path: Path, changes: Mapping[str, str | None], *, fold: bool 
     try:
         raw = path.read_bytes() if path.exists() else b""
     except OSError as exc:
+        log.warning("the .env file could not be read (%s)", type(exc).__name__)  # never its path or a value
         raise SettingsError([{"name": "", "message": f"Could not read the .env file ({what_failed(exc)})."}]) from exc
     try:
         text = raw.decode("utf-8-sig")
@@ -125,6 +129,7 @@ def write_env_file(path: Path, changes: Mapping[str, str | None], *, fold: bool 
                     raise
                 time.sleep(RETRY_DELAY)
     except OSError as exc:
+        log.warning("the .env file could not be written (%s)", type(exc).__name__)
         raise SettingsError([{"name": "", "message": f"Could not write the .env file ({what_failed(exc)}). Is it read-only, or open in another program?"}]) from exc
     finally:
         if tmp:

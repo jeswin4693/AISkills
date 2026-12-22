@@ -580,3 +580,22 @@ def test_suite_md_quotes_the_sentence_the_plan_says_for_a_file_no_run_can_be_all
     assert named_files.MAX_SHOWN == 5 and "more than five: five names and `and N more`" in suite_md
     assert f"first {named_files.MAX_LOOKED_AT} different file-like names" in suite_md, "docs/suite.md does not state how many names are looked at"
     assert "**the allowed list is a safety list and was not widened**" in suite_md
+
+
+def test_the_docs_say_that_a_request_in_the_middle_of_its_work_holds_the_server_on_ctrl_c_and_the_code_sets_no_graceful_timeout():
+    """Slice CQ review (I2): Ctrl+C asks every JOB to stop, but a request (making a Task Plan calls the model inside it) is not a job: uvicorn waits for it, a second Ctrl+C does not cut it short,
+    and `timeout_graceful_shutdown` only turns the wait into an error while the process still waits (all measured on a stand-in server with a 40-second request). The docs must not say "in seconds" without this,
+    and the sentence "no setting is used" must stay true of `serve`."""
+    stop = (ROOT / "docs" / "stop-a-job.md").read_text(encoding="utf-8")
+    assert "A request that is in the middle of its work holds the server, and a second Ctrl+C does not cut it short" in stop and "`timeout_graceful_shutdown`" in stop
+    for name in ("README.md", "docs/roadmap.md"):
+        assert "in the middle of a model call" in (ROOT / name).read_text(encoding="utf-8"), f"{name} says Ctrl+C stops serve in seconds without saying a request in a model call holds it"
+    assert "timeout_graceful_shutdown" not in (ROOT / "backend" / "skillforge" / "cli.py").read_text(encoding="utf-8")
+
+
+def test_the_docs_say_where_the_class_name_of_a_failure_is_and_that_a_file_that_cannot_be_parsed_is_named_instead():
+    """Slice CQ review (I3): "the class name and the traceback are in the server's log" was untrue for about a dozen sites; the guard in test_plain_failures.py now keeps the code true,
+    and the documents say it in the same words: the log holds it for a failure of the server's own work, and a file of the person's that cannot be parsed is named in the message."""
+    for name in ("README.md", "docs/api.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert "a failure of the server's own work" in text and "a file of yours that cannot be parsed" in text, name

@@ -357,11 +357,12 @@ def test_installing_survives_a_rename_that_is_refused_once(lib, skill, tmp_path,
     assert (r.path / "SKILL.md").exists() and [p.name for p in (tmp_path / "skills").iterdir()] == [NAME]
 
 
-def test_a_damaged_manifest_is_reported_not_ignored(lib, skill):
+def test_a_damaged_manifest_is_reported_not_ignored_and_the_log_keeps_the_type(lib, skill, caplog):
     import_skill(skill, lib)
     (lib.root / NAME / "v1" / "manifest.json").write_text("{broken", encoding="utf-8")
-    with pytest.raises(LibraryError, match="damaged"):
+    with caplog.at_level("WARNING"), pytest.raises(LibraryError, match="damaged"):
         lib.versions(NAME)
+    assert "JSONDecodeError" in caplog.text  # the class name left the message (slice CQ) and is here
 
 
 # ---- install -----------------------------------------------------------------------------------------

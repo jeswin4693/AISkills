@@ -2,8 +2,9 @@
 
 A message such as `Unexpected error (OSError)` tells a person nothing they can act on, and the class name is the program's word, not theirs. `what_failed(exc)` gives a short phrase for the
 KIND of thing that failed. It never holds the class name, a path, or the exception's own text (which can hold a path, a key or a provider's words), so it is safe to show. The details stay
-where they belong, in the server's log: a site that shows the phrase also logs the exception (`log.exception(...)`, or `log.warning("...(%s)", type(exc).__name__)`), and a guard test
-(`tests/test_plain_failures.py`) fails on any message in the package that builds a class name from an exception again.
+where they belong, in the server's log: a site that shows the phrase for a failure of the server's own work also logs the exception (`log.exception(...)`, or `log.warning("...(%s)", type(exc).__name__)`).
+Where the message is about a file of the person's that cannot be parsed, it names the file and says what is wrong with it and nothing is logged; each such function is listed, with its reason, in
+`NO_LOG_ALLOWED`. Guard tests (`tests/test_plain_failures.py`) fail on any message in the package that builds a class name from an exception, and on a function that shows a phrase and does neither.
 """
 
 from __future__ import annotations

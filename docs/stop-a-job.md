@@ -123,6 +123,12 @@ with the normal shutdown lines in the log and no Traceback. After a restart the 
 
 ## Limits, plainly
 
+- **A request that is in the middle of its work holds the server, and a second Ctrl+C does not cut it short.** Ctrl+C asks every *job* to stop (builds, suggestion runs, scans, checks of a run); a *request*
+  is not a job. Making a Task Plan, for example, calls the model inside the request, and the server waits for the request before it shuts down. A model call ends within its time limit (90 seconds by default; a plan makes one or two calls,
+  and a failed call is tried again). Measured on a small stand-in server run the way `serve` runs uvicorn, with one request that works for 40 seconds and a real Ctrl+C one and a half seconds into it: the process ended
+  **38.7 seconds** later and the request was answered; a second Ctrl+C 3 seconds after the first changed nothing (38.7 seconds again); and uvicorn's `timeout_graceful_shutdown` (3 seconds) cut the request with an
+  error and a Traceback in the log, but the process still waited 38.6 seconds, because the thread that runs the request cannot be stopped. So `serve` sets no such timeout. If you cannot wait, close the window or
+  end the process: only that request is lost, and the next start repairs a job row as above.
 - **A program that starts `serve` with Ctrl+C switched off makes Ctrl+C do nothing.** Windows lets a program start a child with "ignore Ctrl+C" on, and the child keeps it; Python cannot see this (its signal handler still
   looks normal), and the server's log shows no shutdown line. A person's own terminal does not do this; some launchers, scheduled tasks and tool runners do. Then close the window or end the process: the next start repairs the rows as above.
 - **Not instant.** A model request that is already sent cannot be taken back: it finishes, its answer is thrown away, and only then does the job end. A stop can take as long as one model call, and the worker

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .actions import MAX_PROPOSALS, Proposal, Refused, _digest, _load, check_edit, check_inside
+from ..plain import what_failed
 
 MAX_FILES = MAX_PROPOSALS  # the most files one apply writes: a backup is then at most about 20 MB
 LIVE = ("applying", "applied", "interrupted", "restore_failed")  # an apply that still holds the way back (at most one per run)
@@ -158,7 +159,7 @@ class _Step(Exception):
 
 
 def _why(exc: OSError) -> str:
-    return exc.strerror or type(exc).__name__  # never the path: an OSError's own text can hold one
+    return exc.strerror or what_failed(exc)  # never the path: an OSError's own text can hold one
 
 
 def _target(root: Path, rel: str) -> Path:

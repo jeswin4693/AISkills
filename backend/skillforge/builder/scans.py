@@ -34,6 +34,7 @@ from .evals import can_try_again
 from .job_stops import STOPPED_SCAN, JobStops, look
 from .jobs import JobRunner
 from .limits import PersonSpace
+from ..plain import unexpected_error
 
 RUN_CAP = 3  # a task is run at most this many times (the command line allows 5: a stored result holds every transcript)
 SCENARIO_CAP = 6  # tasks at most (the command line allows 8)
@@ -310,7 +311,7 @@ class ScanRuns:
             self._finish(rid, "failed", error=str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("scan %s failed", rid)
-            self._finish(rid, "failed", error=f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+            self._finish(rid, "failed", error=f"{unexpected_error(exc)} The server's log has the details.")
         finally:
             if stop is not None:
                 self.stops.end(rid, stop)

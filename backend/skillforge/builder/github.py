@@ -35,6 +35,7 @@ from ..graph.languages import language_of_path
 from ..graph.store import data_dir
 from ..guide.docs import is_doc_path, sort_key
 from .errors import BadRequest, UpstreamError
+from ..plain import what_failed
 
 log = logging.getLogger(__name__)
 
@@ -207,7 +208,8 @@ def download(url: str, *, opener=None, clock=time.monotonic) -> bytes:
     except UpstreamError:
         raise
     except (urllib.error.URLError, OSError) as exc:  # a timeout, a refused connection, a certificate that does not match
-        raise UpstreamError(f"Could not reach GitHub ({type(exc).__name__}).") from None
+        log.warning("GitHub could not be reached (%s)", type(exc).__name__)
+        raise UpstreamError(f"Could not reach GitHub ({what_failed(exc)}).") from None
     chunks: list[bytes] = []
     total = 0
     try:
@@ -230,7 +232,8 @@ def download(url: str, *, opener=None, clock=time.monotonic) -> bytes:
                     raise BadRequest(_too_large())
                 chunks.append(chunk)
     except OSError as exc:
-        raise UpstreamError(f"Could not reach GitHub ({type(exc).__name__}).") from None
+        log.warning("GitHub could not be reached (%s)", type(exc).__name__)
+        raise UpstreamError(f"Could not reach GitHub ({what_failed(exc)}).") from None
     data = b"".join(chunks)
     if not data.startswith(b"PK\x03\x04"):
         raise BadRequest("GitHub did not send a zip file.")
@@ -640,9 +643,9 @@ def open_snapshot(
                 _move_into_place(partial, final)
         except OSError as exc:  # a disk that cannot hold it (a path too long, no room): said without the path the system's own text repeats
             shutil.rmtree(partial, ignore_errors=True)
-            log.warning("a downloaded repository could not be stored: %s", exc)
+            log.warning("a downloaded repository could not be stored (%s): %s", type(exc).__name__, exc)
             raise BadRequest(
-                f"The downloaded copy could not be stored on this computer ({type(exc).__name__}). Check the free space and the data folder."
+                f"The downloaded copy could not be stored on this computer ({what_failed(exc)}). Check the free space and the data folder."
             ) from None
         except BaseException:
             shutil.rmtree(partial, ignore_errors=True)

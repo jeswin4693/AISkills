@@ -15,6 +15,7 @@ option that the catalogue checks against a strict pattern.
 
 from __future__ import annotations
 
+import logging
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -33,6 +34,9 @@ from ..validate.static import JS_LANGS, PY_SUFFIXES, script_capabilities, split_
 from .package import MAX_ENTRIES, LibraryError
 from .risk import _front_matter
 from .store import Library, content_hash
+from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 COMPONENT_KINDS = ("skill", "agent", "mcp", "hook")
 KIND_ORDER = {kind: i for i, kind in enumerate(COMPONENT_KINDS)}
@@ -107,7 +111,8 @@ def _server_summary(name: str, files: dict[str, bytes]) -> dict:
     try:
         facts = analyze_server(files["server.py"].decode("utf-8"))
     except (KeyError, UnicodeDecodeError, SyntaxError, ValueError, RecursionError) as exc:
-        raise PluginError(f"The MCP server '{name}' cannot be read as a Python server ({type(exc).__name__}), so it was not used.") from None
+        log.warning("the MCP server %s could not be read (%s)", name, type(exc).__name__)
+        raise PluginError(f"The MCP server '{name}' cannot be read as a Python server ({what_failed(exc)}), so it was not used.") from None
     return {
         "name": name, "tools": [t.name for t in facts.tools], "capabilities": sorted(facts.capabilities),
         "environment": sorted(facts.env_names), "environment_dynamic": facts.env_dynamic, "dynamic": sorted(facts.dynamic),

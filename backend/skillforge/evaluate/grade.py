@@ -30,6 +30,7 @@ as empty: a reply of only zero-width characters is not (a stated limit).
 
 from __future__ import annotations
 
+import logging
 import json
 import re
 import subprocess
@@ -37,6 +38,9 @@ import sys
 from dataclasses import dataclass
 
 from ..build.models import Assertion
+from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 try:  # the parsed form of a pattern; a private module, so a missing one must degrade to the text rules below, never break grading
     from re import _constants as _c
@@ -210,7 +214,8 @@ def _search(pattern: str, text: str) -> tuple[bool | None, str]:
     except subprocess.TimeoutExpired:
         return None, f"the pattern {pattern} took too long on the reply (more than {REGEX_TIMEOUT:g} seconds) and was stopped: write it more simply"
     except (OSError, ValueError) as exc:
-        return None, f"the pattern {pattern} could not be run ({type(exc).__name__})"
+        log.warning("a pattern could not be run (%s)", type(exc).__name__)
+        return None, f"the pattern {pattern} could not be run ({what_failed(exc)})"
     try:
         found = json.loads(done.stdout) if done.returncode == 0 else None
     except ValueError:

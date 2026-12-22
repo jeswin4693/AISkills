@@ -220,6 +220,12 @@ Also: the server binds to `127.0.0.1` only; an upload is read into memory under 
 size and again while streaming) and never unpacked to disk; no endpoint returns an API key; nothing runs a script
 except through the sandbox.
 
+## What an error says
+
+A failed job's `error` and an error answer are words a person can act on. An unexpected failure says what kind of thing failed, in plain words (for example "Unexpected error: the computer could not finish a
+read or a write. The server's log has the details."): never a Python class name, a path, or a provider's own text. The class name and the traceback are in the server's log (`skillforge/plain.py`;
+a guard test fails on any message that builds a class name from an exception).
+
 ## Limits
 
 - **No sign-in.** Anyone who can already run programs on this machine can call the API. It is a personal tool, not a

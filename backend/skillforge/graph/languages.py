@@ -14,6 +14,7 @@ grammars already cached are then used.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections.abc import Callable
@@ -21,6 +22,9 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import Any
+from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 FULL_LANGS = ("python", "typescript", "tsx", "javascript")
 BUILT_IN = {"typescript", "tsx", "javascript"}  # grammars shipped as ordinary Python packages
@@ -149,7 +153,8 @@ def get_parser(name: str) -> tuple[Any | None, str | None]:
             try:
                 parser = pack.get_parser(name)  # downloads the grammar on first use, then caches it
             except Exception as exc:  # noqa: BLE001
-                reason = f"could not get the grammar ({type(exc).__name__}: {str(exc)[:80]})"
+                log.warning("the grammar %s could not be fetched (%s): %s", name, type(exc).__name__, str(exc)[:200])
+                reason = f"could not get the grammar ({what_failed(exc)})"
     if parser is None:
         _failures[name] = (reason or "unknown problem", _clock())
         return None, _failures[name][0]

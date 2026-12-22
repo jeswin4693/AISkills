@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -19,6 +20,9 @@ from ..validate import validate_files
 from .render import MAX_NAME, render_files, render_report, slugify, write_files
 from .requirements import EXTRACT_SYSTEM, Question, check_completeness, extract_spec, keep_verified, label_answer, questions_for, settle_none_answers
 from .scripts import ScriptReport, ScriptRunner, build_scripts, check_scripts, run_script_tests
+from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 
 def sandbox_note(probe: Callable[[], object] | None = None) -> str:
@@ -26,7 +30,8 @@ def sandbox_note(probe: Callable[[], object] | None = None) -> str:
     try:
         s = (probe or probe_sandbox)()
     except Exception as exc:  # noqa: BLE001
-        return f"unknown ({type(exc).__name__})"
+        log.warning("the sandbox probe failed (%s)", type(exc).__name__)
+        return f"unknown ({what_failed(exc)})"
     return f"{'available' if s.available else 'unavailable'}. {s.reason}"
 
 

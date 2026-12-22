@@ -28,6 +28,7 @@ from ..results import CheckResult
 from ..validate.static import MAX_NAME, SLUG, read_dir
 from .package import Conflict, LibraryError, NotFound, replace_dir, write_tree
 from .remove import has_link, is_link, remove_tree
+from ..plain import what_failed
 
 SCHEMA = 1
 MAX_DIFF_LINES = 200
@@ -163,7 +164,7 @@ class Library:
                 data = json.loads((p / "manifest.json").read_text(encoding="utf-8"))
                 v = Version(**data)
             except (OSError, ValueError, TypeError) as exc:
-                raise LibraryError(f"The manifest of {name} {p.name} is damaged ({type(exc).__name__}). Nothing was used.") from exc
+                raise LibraryError(f"The manifest of {name} {p.name} is damaged ({what_failed(exc)}). Nothing was used.") from exc
             if v.schema != SCHEMA or v.version != int(m.group(1)) or v.name != name:
                 raise LibraryError(f"The manifest of {name} {p.name} does not belong there. Nothing was used.")
             found.append(v)

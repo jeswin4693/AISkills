@@ -408,7 +408,7 @@ def test_a_failing_job_is_recorded_not_raised_and_leaves_no_copy(make, root):
     made = lab.checks.start(lab.rid, "none")
     shown = lab.checks.get(lab.rid, made["id"])
     assert shown["status"] == "failed"
-    assert shown["error"] == "Unexpected error (RuntimeError). The server's log has the details."  # the exception's own text could hold a path
+    assert shown["error"] == "Unexpected error. The server's log has the details."  # no class name either: the exception's own text could hold a path
     assert "somebody" not in json.dumps(shown)
     work = lab.checks.work_root
     assert not work.exists() or list(work.iterdir()) == []

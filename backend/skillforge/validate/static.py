@@ -20,6 +20,7 @@ from ..evidence.model import EVIDENCE_FILE, EvidenceError, read_evidence
 from ..graph import languages
 from ..results import FAILED, NOT_RUN, PASSED, WARNING, CheckResult
 from .formats import SKILL_FORMAT_CHECKED_ON, SKILL_FRONT_MATTER_KEYS
+from ..plain import what_failed
 
 MAX_FILE = 1_000_000
 MAX_TOTAL = 5_000_000
@@ -288,7 +289,7 @@ def _check_scripts_parse(files: Mapping[str, bytes]) -> CheckResult:
             try:
                 ast.parse(_text(data), filename=rel)
             except (SyntaxError, ValueError, RecursionError) as exc:
-                failed.append(f"{rel}: {type(exc).__name__}")
+                failed.append(f"{rel}: {what_failed(exc)}")
         else:  # any language with a grammar: Java, Go, Rust, C, C++, C#, Ruby, PHP, Kotlin, Bash, ...
             lang = languages.language_of_path(rel)
             clean = languages.parses_cleanly(data, lang) if lang else None

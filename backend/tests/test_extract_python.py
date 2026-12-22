@@ -97,4 +97,4 @@ def test_values_used_but_not_called_are_references():
 def test_syntax_error_is_reported_not_raised():
     syms, imports, refs, err = run("def broken(:\n")
     assert syms == {} and imports == [] and refs == []
-    assert err and "SyntaxError" in err
+    assert err and err.startswith("the code could not be parsed") and "SyntaxError" not in err

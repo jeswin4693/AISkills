@@ -349,7 +349,7 @@ def bad_python(call: Call) -> InstallRun:
         ("no_folder", lambda c: finished(), None, "did not finish"),
         ("not_writable", lambda c: finished(code=1, stderr="mkdir: cannot create directory '/out/site': Permission denied\n"), None, "Permission denied"),
         ("disk_full", lambda c: (_ for _ in ()).throw(OSError(28, "No space left on device")), None, "disk"),
-        ("surprise", lambda c: (_ for _ in ()).throw(RuntimeError("bug")), None, "Unexpected error (RuntimeError)"),
+        ("surprise", lambda c: (_ for _ in ()).throw(RuntimeError("bug")), None, "Unexpected error. The server's log has the details."),  # not the class name: that is in the log
     ],
 )
 def test_every_problem_is_could_not_run_and_leaves_nothing(tmp_path: Path, name: str, respond, project: str | None, says: str):

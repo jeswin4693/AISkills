@@ -31,6 +31,7 @@ from .check_parse import clean_output
 from .deps import DepsRefused, NodeDeps, PythonDeps, read_node, read_python
 from .install_cache import ENTRY_MAX_BYTES, ENTRY_MAX_FILES, Entry, InstallCache, InstallFailed, cache_key, measure
 from .workspaces import Placed
+from ..plain import unexpected_error
 
 if TYPE_CHECKING:
     from .checks import CheckRunner
@@ -229,7 +230,7 @@ class PackageInstaller:
             return _could_not_run(f"The packages could not be saved on this computer's disk; it may be full or not writable{number}.", info)
         except Exception as exc:  # noqa: BLE001 - a bug here must not end the whole check: it is "could not run", recorded without its text and logged
             log.exception("installing packages failed unexpectedly")
-            return _could_not_run(f"Unexpected error ({type(exc).__name__}). The server's log has the details.", info)
+            return _could_not_run(f"{unexpected_error(exc)} The server's log has the details.", info)
         mount = Mount(entry.path / spec.folder, spec.target)
         return InstallResult(PASSED, self._said(deps, entry, info["from_cache"]), (mount,), dict(spec.test_env), info, self._placed(deps, entry))
 

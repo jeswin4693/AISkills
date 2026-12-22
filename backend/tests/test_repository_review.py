@@ -226,7 +226,7 @@ def test_a_value_error_in_the_model_step_is_not_called_a_repository_problem(make
     monkeypatch.setattr("skillforge.builder.suggestions.run_suggest", odd)
     env = make([])
     run = env.client.get("/api/suggestions/" + post(env, "/api/suggestions", path=str(root)).json()["id"]).json()
-    assert run["status"] == "failed" and "Unexpected error (ValueError)" in run["error"] and "repository" not in run["error"].lower() and run["retryable"] is False
+    assert run["status"] == "failed" and "Unexpected error: the data is not in the expected form." in run["error"] and "ValueError" not in run["error"] and "repository" not in run["error"].lower() and run["retryable"] is False
 
 
 def test_a_database_from_before_the_seed_upgrades_and_old_sessions_have_none(tmp_path):

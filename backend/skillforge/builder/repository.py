@@ -18,6 +18,7 @@ from ..graph.architecture import architecture
 from ..graph.build import build_graph
 from . import github, graphcache
 from .errors import BadRequest, BuilderError
+from ..plain import what_failed
 
 EVIDENCE_KINDS = ("skill", "agent")  # text about code: an MCP server or a plugin makes no claims about a repository
 MAX_NODE_TEXT = 400
@@ -27,7 +28,7 @@ BACKSLASH = chr(92)  # written this way so no tool can change it
 def read_failure(exc: Exception) -> str:
     """Why a folder could not be read, in words that never repeat a path (an OSError's own text does)."""
     why = getattr(exc, "strerror", None) if isinstance(exc, OSError) else None
-    return f"The repository could not be read ({type(exc).__name__}{': ' + why if why else ''})."
+    return f"The repository could not be read ({what_failed(exc)}{': ' + why if why else ''})."
 
 
 @dataclass(frozen=True)

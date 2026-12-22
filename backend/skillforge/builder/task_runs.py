@@ -47,6 +47,7 @@ from .jobs import JobRunner
 from .loop_checker import CONFIRM_OUTPUT, SENDS_OUTPUT, make_checker, plan_view, read_plan
 from .plan_sessions import PlanSessions
 from .repository import display_name, resolve_repo, source_of
+from ..plain import unexpected_error
 
 MIN_MODEL_CAP = 10_000  # the fewest model tokens a run may be given
 MAX_MODEL_CAP = 2_000_000
@@ -467,7 +468,7 @@ class TaskRuns:
             self._fail(rid, str(exc), retryable=True)
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("task run %s failed", rid)
-            self._fail(rid, f"Unexpected error ({type(exc).__name__}). The server's log has the details.", retryable=False)
+            self._fail(rid, f"{unexpected_error(exc)} The server's log has the details.", retryable=False)
 
     def drop_runs_of(self, user: str) -> int:
         """Delete every run of a person (erasing them)."""

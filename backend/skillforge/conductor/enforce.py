@@ -32,6 +32,7 @@ from typing import Any
 
 from ..hookcatalog.catalogue import HOOKS_FILE, SCRIPTS, HookEntry, accepts, get_entry, hook_group, script_bytes, script_hash
 from ..results import FAILED, PASSED, CheckResult
+from ..plain import what_failed
 
 ENTRY = get_entry("enforce-task-files")  # the guard
 RECORDER = get_entry("record-approval")
@@ -175,7 +176,7 @@ def prove(files: Mapping[str, bytes], name: str, phases: Sequence[Mapping[str, A
     try:
         return _run_guard(guard, _recorder() if recorder_on else None, policy_bytes, expected, name, phases)
     except OSError as exc:  # no usable temporary folder, a full disk: the check did not run, and a check that did not run is not passed
-        return _fail(f"the check could not be run here ({exc.strerror or type(exc).__name__}), so the guard was not verified and the suite with the hook is not handed over")
+        return _fail(f"the check could not be run here ({exc.strerror or what_failed(exc)}), so the guard was not verified and the suite with the hook is not handed over")
 
 
 def _script_problem(entry: HookEntry, data: bytes) -> str:

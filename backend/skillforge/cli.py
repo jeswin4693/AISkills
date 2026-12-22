@@ -36,6 +36,7 @@ from .suggest.pipeline import SuggestReport
 from .suggest.pipeline import suggest as run_suggest
 from .validate import validate_skill_dir
 from .validate.static import read_dir
+from .plain import what_failed
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -830,7 +831,7 @@ def _check_port_free(host: str, port: int) -> None:
                 f"Port {port} on {host} is already in use. If it is another SkillForge server, close that one (two servers must not use one data folder). "
                 "If it is another program, pick another port with --port."
             ) from exc
-        reason = re.sub(r" \(while attempting to bind on address .*\)$", "", exc.strerror or "") or type(exc).__name__  # Python adds the address to the text: the sentence has it already
+        reason = re.sub(r" \(while attempting to bind on address .*\)$", "", exc.strerror or "") or what_failed(exc)  # Python adds the address to the text: the sentence has it already
         raise ValueError(
             f"Port {port} on {host} cannot be opened ({reason}). Another program may be using it, or the system may keep that port for itself: choose another port with --port."
         ) from exc

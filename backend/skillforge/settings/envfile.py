@@ -14,6 +14,7 @@ from pathlib import Path
 from dotenv.main import DotEnv
 
 from .rules import SettingsError
+from ..plain import what_failed
 
 ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 NOTE = "# Added by the SkillForge Settings page"
@@ -95,7 +96,7 @@ def write_env_file(path: Path, changes: Mapping[str, str | None], *, fold: bool 
     try:
         raw = path.read_bytes() if path.exists() else b""
     except OSError as exc:
-        raise SettingsError([{"name": "", "message": f"Could not read the .env file ({type(exc).__name__})."}]) from exc
+        raise SettingsError([{"name": "", "message": f"Could not read the .env file ({what_failed(exc)})."}]) from exc
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -124,7 +125,7 @@ def write_env_file(path: Path, changes: Mapping[str, str | None], *, fold: bool 
                     raise
                 time.sleep(RETRY_DELAY)
     except OSError as exc:
-        raise SettingsError([{"name": "", "message": f"Could not write the .env file ({type(exc).__name__}). Is it read-only, or open in another program?"}]) from exc
+        raise SettingsError([{"name": "", "message": f"Could not write the .env file ({what_failed(exc)}). Is it read-only, or open in another program?"}]) from exc
     finally:
         if tmp:
             try:

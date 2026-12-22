@@ -25,6 +25,7 @@ from ..providers import LLMProvider, ProviderError
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
 from .limits import PersonSpace
+from ..plain import unexpected_error
 
 RUN_CAP = 5  # a case is repeated at most this many times
 MESSAGE_CAP = 2000  # characters of a test message kept in a view
@@ -271,4 +272,4 @@ class EvalRuns:
             self._finish(rid, "failed", error=str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("test run %s failed", rid)
-            self._finish(rid, "failed", error=f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+            self._finish(rid, "failed", error=f"{unexpected_error(exc)} The server's log has the details.")

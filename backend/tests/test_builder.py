@@ -282,7 +282,7 @@ def test_a_surprise_is_recorded_for_the_person_and_logged_not_lost(make, caplog)
     env = make([round_two(), RuntimeError("boom")])
     sid = finished(env)
     s = env.get(sid)
-    assert s["status"] == "failed" and "Unexpected error (RuntimeError): boom" in s["error"] and s["retryable"] is False
+    assert s["status"] == "failed" and "Unexpected error: boom" in s["error"] and "RuntimeError" not in s["error"] and s["retryable"] is False
     assert any("builder job" in r.message for r in caplog.records)
 
 

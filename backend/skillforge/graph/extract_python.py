@@ -6,6 +6,7 @@ import ast
 import hashlib
 
 from .model import CallSite, ImportRef, Symbol
+from ..plain import what_failed
 
 
 def _dotted(node: ast.AST) -> str | None:
@@ -117,7 +118,7 @@ def extract(path: str, source: str) -> tuple[list[Symbol], list[ImportRef], list
     try:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
-        return [], [], [], f"{type(exc).__name__}: {exc}"
+        return [], [], [], f"{what_failed(exc)}: {exc}"
 
     symbols: list[Symbol] = []
     all_refs: set[str] = set()

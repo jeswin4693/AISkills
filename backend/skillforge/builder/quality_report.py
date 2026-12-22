@@ -9,6 +9,7 @@ It never says a skill is safe or good: it lists what ran, what it found, and wha
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping, Sequence
 
@@ -23,6 +24,9 @@ from ..evidence import EvidenceError, read_evidence
 from ..library import Library, LibraryError, Version, compare_with_risk
 from ..results import FAILED, NOT_RUN, PASSED, WARNING, CheckResult
 from ..validate.static import validate_files
+from ..plain import what_failed
+
+log = logging.getLogger(__name__)
 
 MAX_SUGGESTIONS = 12
 MAX_RISK_ITEMS = 8
@@ -90,7 +94,7 @@ def definition_of(files: Mapping[str, bytes]) -> tuple[SkillDefinition | None, s
     try:
         return SkillDefinition.model_validate_json(files[DEFINITION_FILE].decode("utf-8")), ""
     except (UnicodeDecodeError, ValueError) as exc:
-        return None, f"{DEFINITION_FILE} cannot be read as a skill definition ({type(exc).__name__}), so these checks cannot run"
+        return None, f"{DEFINITION_FILE} cannot be read as a skill definition ({what_failed(exc)}), so these checks cannot run"
 
 
 def spec_of(files: Mapping[str, bytes]) -> tuple[RequirementSpec | None, str]:
@@ -99,7 +103,7 @@ def spec_of(files: Mapping[str, bytes]) -> tuple[RequirementSpec | None, str]:
     try:
         return RequirementSpec.model_validate_json(files[SPEC_FILE].decode("utf-8")), ""
     except (UnicodeDecodeError, ValueError) as exc:
-        return None, f"{SPEC_FILE} cannot be read as a requirement ({type(exc).__name__})"
+        return None, f"{SPEC_FILE} cannot be read as a requirement ({what_failed(exc)})"
 
 
 def _text_files(files: Mapping[str, bytes]) -> dict[str, str]:
@@ -113,7 +117,8 @@ def _run_now(name: str, run) -> list[dict]:
     try:
         return [_row(c, None, "run_now") for c in run()]
     except Exception as exc:  # noqa: BLE001 - said in the row, not hidden
-        return [_not_run_row(name, f"the checks could not run on this skill ({type(exc).__name__})")]
+        log.exception("the %s checks could not run", name)
+        return [_not_run_row(name, f"the checks could not run on this skill ({what_failed(exc)})")]
 
 
 def design_rows(sdm: SkillDefinition | None, why: str) -> list[dict]:

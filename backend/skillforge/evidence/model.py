@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from ..plain import what_failed
 
 EVIDENCE_FILE = "evidence.json"
 VERSION = 1
@@ -168,7 +169,7 @@ def read_evidence(files: Mapping[str, bytes]) -> Evidence | None:
     except RecursionError as exc:
         raise EvidenceError(f"{EVIDENCE_FILE} is nested too deeply to read") from exc
     except (UnicodeDecodeError, ValueError) as exc:
-        raise EvidenceError(f"{EVIDENCE_FILE} is not valid JSON ({type(exc).__name__})") from exc
+        raise EvidenceError(f"{EVIDENCE_FILE} is not valid JSON ({what_failed(exc)})") from exc
     if not isinstance(doc, dict):
         raise EvidenceError(f"{EVIDENCE_FILE} must be one JSON object")
     try:

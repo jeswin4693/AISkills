@@ -16,6 +16,7 @@ from tree_sitter import Node
 
 from . import languages
 from .model import CallSite, ImportRef, Symbol
+from ..plain import what_failed
 
 COMMENTS = {"comment", "line_comment", "block_comment", "doc_comment", "documentation_comment"}
 IDENT_TYPES = {
@@ -499,7 +500,7 @@ def extract(path: str, source: bytes, lang: str) -> tuple[list[Symbol], list[Imp
     try:
         root = parser.parse(source).root_node
     except Exception as exc:  # noqa: BLE001
-        return [], [], [], f"{type(exc).__name__}: {exc}"
+        return [], [], [], f"{what_failed(exc)}: {exc}"
     spec = SPECS.get(lang)
     if spec is None:
         symbols = _basic(path, root)

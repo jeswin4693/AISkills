@@ -26,6 +26,7 @@ from .job_stops import STOPPED_RUN, JobStops, look
 from .jobs import JobRunner
 from .errors import BuilderError, UpstreamError
 from .repository import clean_focus, display_name, read_failure, resolve_repo, source_of
+from ..plain import unexpected_error
 
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
 _START = threading.Lock()  # one check-then-add at a time: two clicks cannot both start a run for the same folder
@@ -180,7 +181,7 @@ class SuggestRuns:
             self._finish(rid, "failed", error=str(exc), retryable=True)
         except Exception as exc:  # noqa: BLE001 - recorded for the person (without text that could hold a path), and logged for whoever runs the server
             log.exception("suggestion run %s failed", rid)
-            self._finish(rid, "failed", error=f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+            self._finish(rid, "failed", error=f"{unexpected_error(exc)} The server's log has the details.")
         finally:
             if stop is not None:
                 self.stops.end(rid, stop)

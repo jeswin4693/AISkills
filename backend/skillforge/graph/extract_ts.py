@@ -11,6 +11,7 @@ import tree_sitter_typescript as _ts
 from tree_sitter import Language, Node, Parser
 
 from .model import CallSite, ImportRef, Symbol
+from ..plain import what_failed
 
 _PARSERS: dict[str, Parser] = {}
 
@@ -123,7 +124,7 @@ def extract(path: str, source: bytes, lang: str) -> tuple[list[Symbol], list[Imp
     try:
         tree = _parser(lang).parse(source)
     except Exception as exc:  # noqa: BLE001 - a parser failure must not stop the whole scan
-        return [], [], [], f"{type(exc).__name__}: {exc}"
+        return [], [], [], f"{what_failed(exc)}: {exc}"
     root = tree.root_node
 
     symbols: list[Symbol] = []

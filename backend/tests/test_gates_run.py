@@ -127,16 +127,19 @@ def test_git_state_raises_a_plain_sentence_when_the_folder_is_not_a_repository(t
         run.git_state(tmp_path / "nothing-here")
 
 
-def test_keep_awake_sets_the_two_flags_in_order_and_restores_them_even_after_an_error():
+def test_keep_awake_asks_for_the_system_and_the_display_and_restores_it_even_after_an_error():
+    """The display flag is what keeps a Modern Standby computer awake: with only "system required" it went to sleep once the screen turned off, and two live runs on 2026-12-22 were cut that way
+    (the System log has the entering and exiting events, ids 506 and 507)."""
+    assert (run.ES_CONTINUOUS, run.ES_SYSTEM_REQUIRED, run.ES_DISPLAY_REQUIRED) == (0x80000000, 0x00000001, 0x00000002)
     calls = []
     with run.keep_awake(windows=True, setter=calls.append):
-        assert calls == [0x80000001]
-    assert calls == [0x80000001, 0x80000000]
+        assert calls == [0x80000003]
+    assert calls == [0x80000003, 0x80000000]
     calls.clear()
     with pytest.raises(ZeroDivisionError):
         with run.keep_awake(windows=True, setter=calls.append):
             raise ZeroDivisionError
-    assert calls == [0x80000001, 0x80000000]
+    assert calls == [0x80000003, 0x80000000]
 
 
 def test_keep_awake_does_nothing_off_windows():

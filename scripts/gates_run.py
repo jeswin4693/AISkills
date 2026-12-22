@@ -18,6 +18,7 @@ from pathlib import Path
 
 ES_CONTINUOUS = 0x80000000
 ES_SYSTEM_REQUIRED = 0x00000001
+ES_DISPLAY_REQUIRED = 0x00000002  # a Modern Standby computer sleeps when the screen turns off even if a program asked for the system alone
 GIT_SECONDS = 60
 REAP_SECONDS = 10
 
@@ -105,14 +106,14 @@ def _windows_execution_state(flags: int) -> None:
 
 @contextlib.contextmanager
 def keep_awake(*, windows: bool | None = None, setter: Callable[[int], None] | None = None):
-    """While the block runs, ask Windows not to go to sleep (a long run was once cut by Modern Standby: 3 minutes took 32). Nothing permanent is changed: the request ends with this thread
-    and is also taken back at the end. `windows` and `setter` exist so a test can run it anywhere."""
+    """While the block runs, ask Windows not to go to sleep and to keep the screen on (a long run was once cut by Modern Standby: 3 minutes took 32; asking for the system alone was not enough, two live
+    runs on 2026-12-22 were cut once the screen had turned off). Nothing permanent is changed: the request ends with this thread and is also taken back at the end. `windows` and `setter` exist so a test can run it anywhere."""
     on_windows = sys.platform == "win32" if windows is None else windows
     if not on_windows:
         yield
         return
     set_state = setter or _windows_execution_state
-    set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+    set_state(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
     try:
         yield
     finally:

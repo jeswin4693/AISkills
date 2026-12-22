@@ -13,6 +13,7 @@ import grammarkit
 
 core = gateskit.load("gates_core")
 skips = gateskit.load("gates_skips")
+run = gateskit.load("gates_run")
 
 DOC = (Path(__file__).resolve().parents[2] / "docs" / "run-every-gate.md").read_text(encoding="utf-8")
 TEXT = " ".join(DOC.split())  # the document with every line break and run of spaces made one space: a sentence broken over two lines is still found
@@ -110,3 +111,12 @@ def test_the_readme_says_how_many_skip_reasons_the_table_shows_and_where_all_of_
     assert core.MAX_SKIP_NOTES_SHOWN == 3
     assert "shows every skip reason" not in readme
     assert "shows the three most common skip reasons under each gate, `summary.json` has all of them" in readme
+
+
+def test_the_doc_says_the_screen_stays_on_because_asking_for_the_system_alone_does_not_stop_modern_standby():
+    flags = []
+    with run.keep_awake(windows=True, setter=flags.append):
+        pass
+    assert flags[0] & run.ES_DISPLAY_REQUIRED, "the code must ask for the display too"
+    assert "the screen stays on" in TEXT and "Modern Standby" in TEXT
+    assert "Asking for the system alone is not enough" in TEXT, "the doc must say why the display is asked for"

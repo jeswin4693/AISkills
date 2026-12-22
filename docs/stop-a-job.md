@@ -105,6 +105,18 @@ the approval records (148 for a 20-file plan and the same for a 300-file plan; t
 **The independent review** (a fresh reader on the most capable model) found one Important defect, fixed in the same slice: a Stop pressed just as the job finished could overwrite the finished result (see "How it
 works"). Three Minor findings are listed under the limits below.
 
+## When the server is stopped (slice CQ)
+
+Ctrl+C on `serve` used to seem to do nothing while a build was in a model call. The job pool's threads were ordinary threads, Python waits for those before it lets a process end, and a model call can
+take minutes. Now (`Builder.close`, called when the server shuts down):
+
+1. **Every working job is asked to stop**, with the same flags as the Stop button (`JobStops.request_all` for builds, suggestion runs and scans; `CheckStops.request_all` for checks of a run).
+2. **The server waits up to 5 seconds** (`grace_s`) for the jobs to end. A job that looks at its flag ends at its next step or model call; a model call that is already sent finishes first, so a job in the
+   middle of a slow one usually does not end in that time. Jobs that had not started (both workers busy) are dropped, and nothing new is started once the stop began.
+3. **If every worker ended, the database is closed. If not, the database is left open**: a job that is still in a model call would write its result to a closed database. The log says so.
+4. **The process ends anyway.** The pool's threads are daemon threads (they do not hold the process), so what was still working is dropped with the process; the next start marks every row that was still
+   working as failed (`recover_interrupted`), and Try again is offered.
+
 ## Limits, plainly
 
 - **Not instant.** A model request that is already sent cannot be taken back: it finishes, its answer is thrown away, and only then does the job end. A stop can take as long as one model call, and the worker

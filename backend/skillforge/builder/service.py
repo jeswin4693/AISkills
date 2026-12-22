@@ -57,6 +57,7 @@ from .task_commits import TaskCommits, UnsavedEndings
 from .task_runs import TaskRuns
 from .suggestions import SuggestRuns
 from .usage import usage_summary
+from ..plain import what_failed
 
 MAX_ROUNDS = 3
 MAX_EVENTS = 50
@@ -223,9 +224,15 @@ class Builder:
         """Testing Lab runs: a skill's test cases asked of a model in the background, sharing this builder's database, job runner, model and each person's library."""
         return EvalRuns(self.db, self.runner, self.access.provider_for, self.library, self._library, self.space)
 
-    def close(self) -> None:
-        self.runner.shutdown()
-        self.db.close()
+    def close(self, grace_s: float = 5.0) -> None:
+        """The server is stopping (Ctrl+C). Ask every working job to stop (slice CK's flags), wait up to `grace_s` seconds for the jobs to end, and close the database only when they have: a job that is
+        still in a model call would write to a closed database. One that does not end is dropped with the process (its threads are daemons); the next start marks its row failed (`recover_interrupted`)."""
+        self.stops.request_all()
+        self.check_stops.request_all()
+        if self.runner.shutdown(wait_s=grace_s):
+            self.db.close()
+        else:
+            log.warning("a background job was still working %s seconds after it was asked to stop; the database is left open for it and the next start marks it failed", grace_s)
 
     # ---- reading ---------------------------------------------------------------------------------
 
@@ -519,7 +526,7 @@ class Builder:
             self._fail(sid, job_id, str(exc), False)
         except Exception as exc:  # noqa: BLE001 - recorded for the person, and logged for whoever runs the server
             log.exception("builder job %s failed", job_id)
-            self._fail(sid, job_id, f"Unexpected error ({type(exc).__name__}): {str(exc)[:300]}", False)
+            self._fail(sid, job_id, f"Unexpected error: {str(exc)[:300]}", False)
         finally:
             if stop is not None:
                 self.stops.end(sid, stop)
@@ -569,7 +576,7 @@ class Builder:
                 record_evidence(seed, out_root / outcome.summary["folder"], outcome.summary, outcome.notes)
             except Exception as exc:  # noqa: BLE001 - the thing is built and checked; evidence is an addition, so whatever goes wrong with it is a note
                 log.exception("recording evidence for session %s failed", sid)
-                outcome.notes.append(f"Evidence was not recorded: unexpected error ({type(exc).__name__}). The {kind_key} itself is built.")
+                outcome.notes.append(f"Evidence was not recorded: {what_failed(exc)}. The {kind_key} itself is built.")
         with self.db.session() as s:
             row = self._row(s, sid, None)
             row.result, row.model_calls, row.notes = outcome.summary, outcome.model_calls, outcome.notes

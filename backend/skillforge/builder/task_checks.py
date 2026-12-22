@@ -39,6 +39,7 @@ from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
 from .jobs import JobRunner
 from .repository import display_name, resolve_repo, source_of
 from .task_runs import CLAIM, TaskRuns, _stamp
+from ..plain import unexpected_error
 
 CHECK_LIST_MAX = 10  # checks one list shows (a run is checked a few times, not hundreds)
 _ID = re.compile(r"^[0-9a-f]{32}\Z")
@@ -87,6 +88,14 @@ class CheckStops:
             return False
         found.set()
         return True
+
+    def request_all(self) -> int:
+        """Set the signal of EVERY check that is working (the server is being stopped). How many were set."""
+        with self._lock:
+            found = list(self._events.values())
+        for event in found:
+            event.set()
+        return len(found)
 
     def drop(self, cid: str) -> None:
         with self._lock:
@@ -331,7 +340,7 @@ class TaskChecks:
             self._fail(cid, str(exc))
         except Exception as exc:  # noqa: BLE001 - recorded without its text (it could hold a path), and logged for whoever runs the server
             log.exception("task check %s failed", cid)
-            self._fail(cid, f"Unexpected error ({type(exc).__name__}). The server's log has the details.")
+            self._fail(cid, f"{unexpected_error(exc)} The server's log has the details.")
         finally:
             self.stops.drop(cid)
 

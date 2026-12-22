@@ -42,6 +42,14 @@ class JobStops:
         found.set()
         return True
 
+    def request_all(self) -> int:
+        """Set the signal of EVERY job that is working (the server is being stopped). How many were set. A job that looks at its signal ends at its next step boundary or model call."""
+        with self._lock:
+            found = list(self._events.values())
+        for event in found:
+            event.set()
+        return len(found)
+
     def asked(self, key: str) -> bool:
         """True when the job working under `key` has been asked to stop and has not ended yet."""
         with self._lock:

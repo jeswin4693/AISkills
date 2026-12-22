@@ -96,6 +96,8 @@ def test_the_settings_page_prints_the_note_models_test_prints_and_the_two_docs_s
 def test_the_two_docs_say_where_the_providers_own_words_went():
     assert "never the provider's own words" in SETTINGS and "never shown" in ENGINE and "is not logged" in ENGINE
     assert "ai-engine.md" in SETTINGS  # docs/settings.md points at the section that has the sentences
+    assert "`models --test` prints it on your own terminal" in ENGINE and "keys removed" in ENGINE and "300 characters" in ENGINE
+    assert "dropped for the owner too" not in ENGINE
 
 
 def test_the_doc_says_the_hint_names_the_setting_of_the_backup_that_failed():

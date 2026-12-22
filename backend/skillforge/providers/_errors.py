@@ -16,6 +16,21 @@ def short(text: object, limit: int = MAX_DETAIL) -> str:
     return " ".join(str(text).split())[:limit]
 
 
+def provider_reason(error: BaseException, limit: int = 300) -> str:
+    """The provider's OWN words behind a `ProviderError`, or "" when there are none. For the owner's terminal only (`models --test`): nothing stores, logs or sends it to a web page.
+
+    The adapters raise the error inside an `except` block, so the vendor's exception is `__cause__` or `__context__`; its `message` is what the provider wrote. The text is made safe to
+    print: one line, control characters (an ANSI escape could move a terminal's cursor) removed, at most `limit` characters. Keys are NOT removed here; the caller does that, and only
+    then cuts (a cut first could split a key in half)."""
+    behind = error.__cause__ or error.__context__
+    if behind is None:
+        return ""
+    said = getattr(behind, "message", None)
+    text = said if isinstance(said, str) and said.strip() else str(behind)
+    printable = "".join(ch for ch in text if ch.isprintable() or ch.isspace())
+    return " ".join(printable.split())[:limit]
+
+
 def plain_sentence(kind: str, *, name: str = "", model: str = "", key_env: str = "", status: int | None = None, wait_s: float | None = None) -> str:
     """The ONE sentence a person is shown for a failure of this kind: what happened, whether waiting helps, what to do. Written here, by us.
 

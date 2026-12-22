@@ -489,3 +489,124 @@ def test_a_person_with_their_own_model_is_sent_to_settings_and_never_to_an_env_s
         service(main, reword=_for_a_person).generate(Task.DESIGN, Answer, "q")
     text = str(info.value)
     assert "Check the model name under Settings, My model." in text and "LLM_FALLBACKS" not in text and "LLM_MODEL" not in text
+
+
+# ---- f) the provider's own reason: for the owner's terminal only (slice CP close-out, task 5) -----------------------------------------------------
+
+def one_model(provider) -> AIService:
+    return AIService(ProfileSet(Profile("default", provider, CallOptions())))
+
+
+def a_400_that_quotes_the_key(key: str) -> OpenAICompatibleProvider:
+    body = {"error": {"message": f"{RAW}; your key {key} is not allowed", "type": "x", "code": None}}
+    client = openai.OpenAI(api_key=key, base_url="https://example.test/v1", max_retries=0,
+                           http_client=httpx2.Client(transport=httpx2.MockTransport(lambda request: httpx2.Response(400, json=body))))
+    return OpenAICompatibleProvider(name="groq", model="m", api_key=key, key_env="MY_KEY", client=client)
+
+
+def test_the_default_check_never_carries_the_providers_words_and_the_owner_check_does():
+    from skillforge.ai.doctor import check_models
+
+    service_ = one_model(openai_fails(400))
+    plain = check_models(service_)
+    assert "provider_reason" not in plain[0] and not any(piece in json.dumps(plain) for piece in RAW_PIECES)
+    owner = check_models(service_, owner_terminal=True)
+    assert "org-7f3a9c" in owner[0]["provider_reason"] and "private-detail" in owner[0]["provider_reason"]
+    assert owner[0]["detail"] == plain[0]["detail"] and owner[0]["kind"] == "bad_request"  # the plain sentence is the same in both
+
+
+@pytest.mark.parametrize("make", [openai_fails, anthropic_fails])
+@pytest.mark.parametrize("status", [400, 401, 429, 500])
+def test_the_reason_is_read_from_the_error_chain_of_each_adapter(make, status):
+    from skillforge.providers._errors import provider_reason
+
+    error = raised(make(status))
+    assert "org-7f3a9c" in provider_reason(error)
+    assert "org-7f3a9c" not in str(error)  # and still not in what a person is told
+
+
+def test_the_owner_check_removes_the_key_from_the_reason_and_cuts_it_at_300_characters():
+    from skillforge.ai.doctor import check_models
+
+    key = "zz91827364flatkey"
+    row = check_models(one_model(a_400_that_quotes_the_key(key)), owner_terminal=True)[0]
+    assert key not in json.dumps(row) and "[redacted]" in row["provider_reason"] and "org-7f3a9c" in row["provider_reason"]
+    long_body = {"error": {"message": "x" * 2000, "type": "x", "code": None}}
+    client = openai.OpenAI(api_key="k", base_url="https://example.test/v1", max_retries=0,
+                           http_client=httpx2.Client(transport=httpx2.MockTransport(lambda request: httpx2.Response(400, json=long_body))))
+    long_row = check_models(one_model(OpenAICompatibleProvider(name="groq", model="m", api_key="k", key_env="MY_KEY", client=client)), owner_terminal=True)[0]
+    assert len(long_row["provider_reason"]) == 300
+
+
+def test_a_reason_has_no_control_character_in_it():
+    from skillforge.providers._errors import provider_reason
+
+    try:
+        try:
+            raise ValueError("red \x1b[31malert\x1b[0m\x07 and\nnew line")
+        except ValueError:
+            raise ProviderError("plain sentence", kind="other")
+    except ProviderError as error:
+        reason = provider_reason(error)
+    assert reason == "red [31malert[0m and new line"
+
+
+def test_a_reason_is_empty_when_no_provider_error_is_behind_it():
+    from skillforge.ai.doctor import check_models
+    from skillforge.providers._errors import provider_reason
+
+    assert provider_reason(ProviderError("a sentence of ours")) == ""
+    row = check_models(one_model(Fake([boom("overloaded")], "groq", "g1")), owner_terminal=True)[0]
+    assert row["ok"] is False and row["provider_reason"] == ""
+
+
+def test_models_test_prints_the_providers_reason_on_the_owners_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "provider_from_env", lambda: one_model(openai_fails(400)))
+    code, out, _ = run_cli(capsys, "models", "--test")
+    assert code == 1 and "FAILED" in out and "the provider said:" in out and "org-7f3a9c" in out
+    code, out, _ = run_cli(capsys, "models", "--test", "--json")
+    assert code == 1 and "org-7f3a9c" in json.loads(out)["checks"][0]["provider_reason"]
+
+
+def test_only_the_command_line_asks_for_the_providers_reason():
+    import ast
+    from pathlib import Path
+
+    package = Path(cli.__file__).resolve().parent
+    users = set()
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):  # real calls, not a word in a docstring
+            if isinstance(node, ast.Call) and any(k.arg == "owner_terminal" and not (isinstance(k.value, ast.Constant) and k.value.value is False) for k in node.keywords):
+                users.add(path.relative_to(package).as_posix())
+    assert sorted(users) == ["cli.py"], f"these files ask check_models for the provider's own words: {sorted(users)}"
+
+
+def test_a_key_that_sits_across_the_300_character_cut_is_removed_before_the_cut_and_not_halved_by_it():
+    from skillforge.ai.doctor import check_models
+    from skillforge.providers._errors import provider_reason
+
+    key = "zz91827364flatkey"
+
+    def provider_saying(message: str) -> OpenAICompatibleProvider:
+        body = {"error": {"message": message, "type": "x", "code": None}}
+        client = openai.OpenAI(api_key=key, base_url="https://example.test/v1", max_retries=0,
+                               http_client=httpx2.Client(transport=httpx2.MockTransport(lambda request: httpx2.Response(400, json=body))))
+        return OpenAICompatibleProvider(name="groq", model="m", api_key=key, key_env="MY_KEY", client=client)
+
+    # The SDK puts its own words ("Error code: 400 - {...") in front of the provider's, so measure where the message starts, then put the key so that it begins at
+    # character 290 of what is printed and ends past the cut at 300.
+    start = provider_reason(raised(provider_saying("MARK")), limit=1000).index("MARK")
+    saying = "x" * (289 - start) + " " + key + " tail"
+    assert provider_reason(raised(provider_saying(saying)), limit=1000).index(key) == 290
+    row = check_models(one_model(provider_saying(saying)), owner_terminal=True)[0]
+    assert "zz9" not in row["provider_reason"] and "flatk" not in row["provider_reason"] and len(row["provider_reason"]) <= 300
+    assert "[redacted]"[:5] in row["provider_reason"]  # the mark itself starts before the cut, so the key really was there
+
+
+def test_a_reason_is_read_from_an_explicit_cause_too():
+    from skillforge.providers._errors import provider_reason
+
+    try:
+        raise ProviderError("plain sentence", kind="other") from ValueError("the cause said this")
+    except ProviderError as error:
+        assert provider_reason(error) == "the cause said this"

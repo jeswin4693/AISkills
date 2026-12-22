@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel, Field
 
 from ..providers.base import CallOptions, Generation, LLMProvider, ProviderError
+from ..providers._errors import provider_reason
 from ..providers.factory import key_variables
 from .redact import redact
 from .service import AIService
@@ -67,9 +68,15 @@ def describe(provider: LLMProvider, env: Mapping[str, str]) -> dict:
     }
 
 
-def check_models(provider: LLMProvider) -> list[dict]:
+REASON_LIMIT = 300  # the most of the provider's own words `models --test` prints
+
+
+def check_models(provider: LLMProvider, *, owner_terminal: bool = False) -> list[dict]:
     """One tiny structured call to each distinct model, with what it was used for, how long it took and what it cost. A model
-    that fails is reported with its error kind: this never raises."""
+    that fails is reported with its error kind: this never raises.
+
+    `owner_terminal=True` is for `skillforge models --test` run by the owner on their own computer: a failed row then also carries `provider_reason`, the provider's own words
+    (keys removed, at most `REASON_LIMIT` characters), so the owner can see WHY. Every other caller (the web routes) leaves it off, and a row then has no such key at all."""
     service = _service(provider)
     profiles = service.profiles
     secrets = profiles.secrets()
@@ -107,6 +114,9 @@ def check_models(provider: LLMProvider) -> list[dict]:
             rows.append({**row, "ok": True, "kind": "", "detail": "", "latency_ms": round((time.monotonic() - started) * 1000),
                          "input_tokens": generation.usage.input_tokens, "output_tokens": generation.usage.output_tokens})
         except ProviderError as exc:
-            rows.append({**row, "ok": False, "kind": exc.kind, "detail": redact(service.reword(str(exc)) if service.reword else str(exc), secrets)[:300],
-                         "latency_ms": round((time.monotonic() - started) * 1000), "input_tokens": None, "output_tokens": None})
+            failed = {**row, "ok": False, "kind": exc.kind, "detail": redact(service.reword(str(exc)) if service.reword else str(exc), secrets)[:300],
+                      "latency_ms": round((time.monotonic() - started) * 1000), "input_tokens": None, "output_tokens": None}
+            if owner_terminal:  # keys out first, then the cut: a cut first could split a key in half
+                failed["provider_reason"] = redact(provider_reason(exc, limit=10 * REASON_LIMIT), secrets)[:REASON_LIMIT]
+            rows.append(failed)
     return rows

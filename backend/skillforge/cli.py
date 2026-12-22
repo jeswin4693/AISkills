@@ -910,6 +910,8 @@ def _render_models(info: dict, checks: list[dict] | None) -> str:
                 lines.append(f"  OK      {who}  ({', '.join(c['roles'])})  {c['latency_ms'] / 1000:.1f} s, {tokens}")
             else:
                 lines.append(f"  FAILED  {who}  ({', '.join(c['roles'])})  {c['kind']}: {c['detail']}")
+                if c.get("provider_reason"):
+                    lines.append(f"    the provider said: {c['provider_reason']}")
     return "\n".join(lines)
 
 
@@ -917,7 +919,7 @@ def _run_models(args: argparse.Namespace) -> int:
     load_dotenv(REPO_ROOT / ".env")  # real environment variables win over the file
     service = provider_from_env()
     info = describe(service, os.environ)
-    checks = check_models(service) if args.test else None
+    checks = check_models(service, owner_terminal=True) if args.test else None  # the owner's own terminal: the provider's reason is printed
     print(json.dumps({**info, "checks": checks}, indent=2) if args.json else _render_models(info, checks))
     return 0 if checks is None or all(c["ok"] for c in checks) else 1
 

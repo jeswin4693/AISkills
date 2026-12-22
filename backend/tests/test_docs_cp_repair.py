@@ -136,16 +136,13 @@ def _bold_names(text: str) -> list[str]:
     return [m.strip() for m in re.findall(r"\*\*([^*\n]+?)\*\*", outside_code)]
 
 
-_NOT_YET = pytest.mark.xfail(strict=True, reason="slice CP-3 ran out of time: the two guides still use bold for emphasis (not only for text on the screen). Rewrite them, then delete this marker (strict: it fails the day the guides are right)")
-
-
-@pytest.mark.parametrize("doc", [pytest.param("ui.md", marks=_NOT_YET), pytest.param("try-it-yourself.md", marks=_NOT_YET)])
+@pytest.mark.parametrize("doc", ["ui.md", "try-it-yourself.md"])
 def test_every_name_in_bold_in_the_page_guides_is_text_a_page_really_shows(doc):
     """In these two guides bold means "this is on the screen" (a button, a tab, a heading, a field, a page of the menu); emphasis is written some other way. The text is looked up in
     `frontend/src`, ending dots and ellipses left off the document's side (a page may write a longer line that begins with it)."""
     words = _frontend_words()
     names = _bold_names(_read("docs", doc))
-    assert len(names) >= (60 if doc == "ui.md" else 25), f"docs/{doc} names fewer pages and buttons than it should: the guard is reading too little"
+    assert len(names) >= (60 if doc == "ui.md" else 20), f"docs/{doc} names fewer pages and buttons than it should: the guard is reading too little"
     missing = sorted({n for n in names if n.rstrip("\u2026. ") not in words})
     assert not missing, f"docs/{doc} puts these names in bold but no page's code holds them: {missing}"
 
@@ -372,3 +369,12 @@ def test_the_developer_guide_is_linked_from_the_readme_and_keeps_to_its_size():
     for anchor in ("conductor/gitrun.py", "graph/gitenv.py", "evaluate/grade.py", "skillforge.sandbox", "isolate_git", "MockProvider", "ModelAccess.provider_for", "service_from_env"):
         assert anchor in claude, f"CLAUDE.md no longer holds {anchor}: the guide's rule that names it is out of date"
         assert anchor in rules or anchor.split(".")[-1] in rules, f"the guide's rules do not name {anchor}"
+
+
+def test_the_roadmap_points_at_a_section_that_exists_and_not_at_a_column_or_the_end_of_a_row():
+    """Three sentences once said "see the next column" and "see the end of this row", which a reader cannot follow in a table row of 1,800 characters."""
+    text = _read("docs", "roadmap.md")
+    assert "next column" not in text and "end of this row" not in text
+    assert "\n## D2. Product: the status, slice by slice\n" in text and "\n**Slice CJ (" in text
+    assert text.count('details in the section "D2. Product: the status, slice by slice" below') == 1
+    assert text.count("(see the paragraph of slice CJ in this section)") == 1

@@ -262,3 +262,17 @@ def test_a_repository_whose_settings_git_cannot_read_is_unreadable(tmp_path, mon
     with (tmp_path / "r" / ".git" / "config").open("a", encoding="utf-8") as handle:
         handle.write("[core\n")  # a broken section line
     assert filter_state(tmp_path / "r") == UNREADABLE
+
+
+def test_every_place_that_says_which_git_the_lazy_fetch_switch_needs_says_2_45():
+    """`GIT_NO_LAZY_FETCH` came with git 2.45; the tested git is 2.47.3 and nothing here claims 2.44 works. The code comment, the guide and the roadmap say the same number."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    places = {"backend/skillforge/graph/gitenv.py": 1, "docs/guarded-git-reads.md": 2, "docs/roadmap.md": 1}
+    for name, times in places.items():
+        text = (root / name).read_text(encoding="utf-8")
+        assert "2.44" not in text, f"{name} still says git 2.44"
+        said = re.findall(r"(?:older than|needs) 2\.45\b", text)
+        assert len(said) == times, f"{name} should say 2.45 {times} time(s) for the lazy-fetch switch, says it {len(said)}"

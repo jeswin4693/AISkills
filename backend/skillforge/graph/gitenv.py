@@ -99,7 +99,7 @@ def guarded_env(root: Path | str) -> dict[str, str]:
     """The environment of `git_env` (the ceiling inside the data folder) without the variables that aim git at another repository or cut its history (`AIMING_VARIABLES`: a `GIT_DIR` the server inherited must not
     turn a read of one folder into an answer about another), and `GIT_OPTIONAL_LOCKS=0`: git does not refresh the index, so a read never writes into the person's `.git` (and the
     `post-index-change` hook, which that write fires, never has a reason to run). `GIT_NO_LAZY_FETCH=1`: a repository that names a "promisor" remote (a partial clone) cannot make `git log` fetch a
-    missing object from it, which would start that remote's program (its `uploadpack`, or the `core.sshCommand` of an ssh address; git older than 2.44 ignores it). Both reach git's child
+    missing object from it, which would start that remote's program (its `uploadpack`, or the `core.sshCommand` of an ssh address; git older than 2.45 ignores it). Both reach git's child
     processes too. This process's own environment is not changed."""
     env = git_env(root)
     env = dict(os.environ) if env is None else env

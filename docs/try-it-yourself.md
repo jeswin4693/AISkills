@@ -1,13 +1,13 @@
 # Try every feature yourself
 
 A hands-on guide for a person, not a test plan for code. Each step says what to do and what you should see.
-**What was actually run (2026-11-20):** every command in Part 1 (except the full test suites) and the five sample zips, against a
-throwaway library; the outputs quoted are the real ones. **Not run:** Part 2 was written from the page code and was not clicked
+What was actually run (2026-11-20): every command in Part 1 (except the full test suites) and the five sample zips, against a
+throwaway library; the outputs quoted are the real ones. Not run: Part 2 was written from the page code and was not clicked
 through in a browser for this guide (the Plugins page has never been clicked through; the earlier browser suite covered import,
 refusal, compare and install of skills), and Part 3 needs a model key. If a screen differs from what is written, that is a finding:
 tell me what you saw.
 
-**Practice mode (do this first).** Everything the app keeps, the skill, agent and plugin libraries, the builder history and the graph
+Practice mode (do this first). Everything the app keeps, the skill, agent and plugin libraries, the builder history and the graph
 cache, lives in one data folder. Point it at a practice folder and your real library is never touched.
 
 ```powershell
@@ -108,7 +108,7 @@ cd backend; & C:\dev\venvs\aiskills\Scripts\python.exe -m skillforge serve     #
 # terminal 2
 cd frontend; npm run dev                                                       # http://127.0.0.1:3000
 ```
-**Sanity check:** open http://127.0.0.1:3000/library. It must be empty. If you see your real skills you are looking at the normal
+Sanity check: open http://127.0.0.1:3000/library. It must be empty. If you see your real skills you are looking at the normal
 app: stop everything and start again with the practice setting.
 
 The pages in the left-hand menu: Dashboard, Builder, Repository, Task Plan, Library (a tab for each kind: skills, agents, plugins and MCP servers), Testing Lab, Behaviour Scan, Quality Report, Plugins and Settings (the Repository, Task Plan, Testing Lab, Behaviour Scan and Quality Report pages are described in [ui.md](ui.md), not walked through here).
@@ -129,10 +129,10 @@ The pages in the left-hand menu: Dashboard, Builder, Repository, Task Plan, Libr
 ### C. Compose a plugin (no model)
 Scenario: "Bundle my word counter and my reviewer into one thing I can share."
 1. **Plugins** page. Name it `my-helpers`, give a one-line purpose, tick `try-skill` and `try-agent`, press **Preview the plugin**.
-2. You should see the files that would be written, **what it can do on your machine** (the WebFetch/WebSearch badges come from the
+2. You should see the files that would be written, what it can do on your machine (the WebFetch/WebSearch badges come from the
    skill's latest version, v2), and the checks.
 3. Press **Keep this plugin**. It is stored as plugin version 0.1.0; open it from the link in the confirmation box.
-4. Press Preview and Keep again without changing anything: **Unchanged: identical to the version you kept**, no new version.
+4. Press Preview and Keep again without changing anything: Unchanged: identical to the version you kept, no new version.
    Change only the purpose, keep again: the plugin version becomes 0.1.1.
 5. Type `claude-helpers` as the name: a hint says the name is reserved by Claude Code, and Preview stays disabled.
 6. Library, **Plugins** tab: export it as a zip, or install it into a folder, for example `C:\dev\skillforge-try\installed-plugins`.
@@ -160,7 +160,7 @@ This app does not make MCP servers, but it reads one before you add it to Claude
    if __name__ == "__main__":
        mcp.run()
    ```
-2. Library, **MCP servers** tab, import the `.zip`. Every check passes and it is kept as **v1**. Nothing was run: the checks only read the file.
+2. Library, **MCP servers** tab, import the `.zip`. Every check passes and it is kept as v1. Nothing was run: the checks only read the file.
 3. Make a copy of the zip's folder, add `import subprocess` and a `subprocess.run(["ls"])` line inside `shout`, zip it and import it. It is **refused**: it starts programs.
 4. Open the kept server in the Library, use **Install** into a folder, and read the risk diff after importing a changed version (a new network use or a new tool is called out).
 
@@ -171,13 +171,13 @@ Each of these is a few model calls. Set up a model on the Settings page first, t
 
 | What | How | You should see |
 |---|---|---|
-| **Skill builder, web** | Builder, pick **Skill**: "A skill that counts TODO and FIXME comments in a folder." | Questions only for what is missing; a requirement list where each line sits beside your own words; a build; checks, token cost estimate and test cases; save to the library. |
-| **MCP server, imported** | Library, **MCP servers** tab, import a `.zip` holding a `server.py` somebody else wrote (section D). | The checks that read its code (nothing is run): a server that starts programs, builds code from text or has a key written in it is **refused**; one that reaches the network or writes files is kept with a warning. The Builder has no "MCP server" choice: this app does not make servers (slice AY). |
-| **Agent builder, web** | Builder, pick **Agent**: "Review a pull request diff for hard-coded passwords and report the file and line. Never change files." | An `AGENT.md` with `tools: Read, Grep, Glob` only, and "Use proactively when the request involves ..." in the description. Then ask for "also run the project's tests": `Bash` should appear and be flagged for you to read. |
-| **Skill builder, terminal** | `& $py -m skillforge build "A skill that counts TODO and FIXME comments in a folder."` | The same conversation in the terminal, a folder and a report at the end. |
-| **Does the skill help?** | `& $py -m skillforge build "..." --eval`, or `& $py -m skillforge eval <the folder it printed>` | Test replies graded by code with and without the skill: helped, adds nothing, or worse. Text-only skills only. |
-| **Suggest with AI** | `& $py -m skillforge suggest ..` | Refactor, test and risk findings and skill ideas, each citing real graph nodes. |
-| **Full task plan** | `& $py -m skillforge plan "..." --repo ..` (no `--no-ai`) | What your request contains (with your quotes), what it does not say, the size, and which functions to read. |
+| Skill builder, web | Builder, pick **Skill**: "A skill that counts TODO and FIXME comments in a folder." | Questions only for what is missing; a requirement list where each line sits beside your own words; a build; checks, token cost estimate and test cases; save to the library. |
+| MCP server, imported | Library, **MCP servers** tab, import a `.zip` holding a `server.py` somebody else wrote (section D). | The checks that read its code (nothing is run): a server that starts programs, builds code from text or has a key written in it is **refused**; one that reaches the network or writes files is kept with a warning. The Builder has no "MCP server" choice: this app does not make servers (slice AY). |
+| Agent builder, web | Builder, pick **Agent**: "Review a pull request diff for hard-coded passwords and report the file and line. Never change files." | An `AGENT.md` with `tools: Read, Grep, Glob` only, and "Use proactively when the request involves ..." in the description. Then ask for "also run the project's tests": `Bash` should appear and be flagged for you to read. |
+| Skill builder, terminal | `& $py -m skillforge build "A skill that counts TODO and FIXME comments in a folder."` | The same conversation in the terminal, a folder and a report at the end. |
+| Does the skill help? | `& $py -m skillforge build "..." --eval`, or `& $py -m skillforge eval <the folder it printed>` | Test replies graded by code with and without the skill: helped, adds nothing, or worse. Text-only skills only. |
+| Suggest with AI | `& $py -m skillforge suggest ..` | Refactor, test and risk findings and skill ideas, each citing real graph nodes. |
+| Full task plan | `& $py -m skillforge plan "..." --repo ..` (no `--no-ai`) | What your request contains (with your quotes), what it does not say, the size, and which functions to read. |
 
 The web **Builder** history keeps past builds with a kind badge. A built skill or agent saved to the library is in your practice
 library, so you can send it through Part 2 as well.

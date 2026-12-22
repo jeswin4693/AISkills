@@ -81,3 +81,18 @@ def test_the_doc_names_the_one_scoped_exception_and_the_code_has_exactly_it():
     scoped = [entry for entry in skips.KNOWN_SKIPS if entry.gates]
     assert sorted(entry.sample for entry in scoped) == sorted(["node is not installed here", "git-lfs is not installed on this machine, so there is no trusted LFS filter to test"])
     assert all(entry.gates == ("linux",) for entry in scoped), "a new scoped entry is a new exception: say it in docs/run-every-gate.md and here"
+
+
+def test_the_suite_carries_no_xfail_marker_and_the_doc_says_why():
+    """A strict `xfail` shows in the JUnit report as a skip whose reason is the marker's own sentence: the backend gate then says `unclear`. Real calls only, read with `ast`."""
+    import ast
+    from pathlib import Path
+
+    found = []
+    for path in sorted(Path(__file__).resolve().parent.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr == "xfail":
+                found.append(f"{path.name}:{node.lineno}")
+    assert not found, f"these tests use xfail, which makes the backend gate unclear: {found}"
+    doc = (Path(__file__).resolve().parents[2] / "docs" / "run-every-gate.md").read_text(encoding="utf-8")
+    assert "the suite carries no `xfail` marker at all" in doc and "so the backend gate would be unclear" in doc

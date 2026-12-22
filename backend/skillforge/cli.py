@@ -837,13 +837,14 @@ def _check_port_free(host: str, port: int) -> None:
 
 
 def _start_container_sweep() -> None:
-    """Look for sandbox containers a stopped server left running and kill the old ones (slice CP, docs/sandbox-wsl.md). In a daemon thread, so it never holds up the start (the look at
-    Docker can take seconds) and never keeps the process alive. It never raises, and with no Linux container engine it runs nothing."""
+    """Look for sandbox containers a stopped server left running and kill the old ones (slice CP, docs/sandbox-wsl.md), at start and once more a little over ten minutes later (a container
+    that was still too young at the start). In a daemon thread, so it never holds up the start (the look at Docker can take seconds) and never keeps the process alive. It never raises,
+    and with no Linux container engine it runs nothing."""
     import threading
 
     from .sandbox import docker
 
-    threading.Thread(target=docker.sweep_leftover_containers, name="container-sweep", daemon=True).start()  # looked up when started, so a test can put its own in its place
+    threading.Thread(target=docker.sweep_at_start_and_once_more, name="container-sweep", daemon=True).start()  # which calls docker.sweep_leftover_containers by name when it runs, so a test can put its own in its place
 
 
 def _run_serve(args: argparse.Namespace) -> int:

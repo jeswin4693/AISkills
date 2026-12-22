@@ -8,7 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from skillforge.db.database import BACKUPS_KEPT, RESTORE_HEADING
-from skillforge.sandbox.docker import LEFTOVER_AFTER_S, LEFTOVER_NAME, LONGEST_RUN_S
+from skillforge.sandbox.docker import LEFTOVER_AFTER_S, LEFTOVER_NAME, LONGEST_RUN_S, SECOND_SWEEP_AFTER_S
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -50,3 +50,10 @@ def test_the_readme_says_a_second_server_on_the_same_data_folder_is_refused_even
     readme = _text("README.md")
     assert "refused, even on another port" in readme and "SKILLFORGE_DATA_DIR" in readme
     assert "which is why it refuses" not in readme  # the old reason: the busy port was the only thing that stopped a second server
+
+
+def test_the_sandbox_doc_says_when_the_second_look_comes_and_why():
+    text = " ".join(_text("docs/sandbox-wsl.md").split())
+    minutes, seconds = divmod(SECOND_SWEEP_AFTER_S, 60)
+    assert f"It looks a second time {minutes} minutes and {seconds} seconds after the start" in text
+    assert "still younger than the limit when a crashed server was started again" in text

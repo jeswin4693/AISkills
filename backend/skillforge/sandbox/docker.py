@@ -550,6 +550,7 @@ def run_install(
 LONGEST_RUN_S = max(Limits().timeout_s, INSTALL_LIMITS.timeout_s)  # the longest any sandbox run is given: a test guards that no other `Limits(timeout_s=...)` in the code is longer
 LEFTOVER_MARGIN_S = 300  # on top: a slow start of a container, a busy machine
 LEFTOVER_AFTER_S = LONGEST_RUN_S + LEFTOVER_MARGIN_S  # a younger container may belong to a live server of ANOTHER data folder: it is never touched
+SECOND_SWEEP_AFTER_S = LEFTOVER_AFTER_S + 30  # `serve` looks once more this long after it starts (a container that was brand new at the start is old enough by then)
 LEFTOVER_NAME = re.compile(r"^skillforge-(?:install-)?[0-9a-f]{12}\Z")  # exactly the two names made above; a person's own container called `skillforge-something` is not matched
 SWEEP_CALL_TIMEOUT_S = 10  # every docker command the sweep runs
 _DOCKER_TIME = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})\Z")  # RFC 3339, the way Docker writes a time
@@ -614,3 +615,12 @@ def sweep_leftover_containers(*, probe: Callable[[], SandboxStatus] = probe_sand
     except Exception:  # noqa: BLE001 - a clean-up that must never stop a server from starting, whatever the engine or the system does
         pass
     return killed
+
+
+def sweep_at_start_and_once_more(*, wait: Callable[[float], object] = time.sleep, **sweep_options) -> list[str]:
+    """What `serve` runs in its background thread: the sweep at start, then, `SECOND_SWEEP_AFTER_S` seconds later, once more. A crash and a quick restart leave a runaway container that is
+    still younger than `LEFTOVER_AFTER_S` at the restart, so the first look must spare it (it might be a live run of another server); without the second look it would run on until the next
+    restart. By the second look every container older than `LEFTOVER_AFTER_S` is a leftover, whenever it started: a live run is killed by name long before that. Returns every name killed."""
+    killed = sweep_leftover_containers(**sweep_options)
+    wait(SECOND_SWEEP_AFTER_S)
+    return [*killed, *sweep_leftover_containers(**sweep_options)]

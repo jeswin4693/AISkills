@@ -375,3 +375,48 @@ def test_no_sweep_when_the_start_fails_before_listening(monkeypatch, started):
 def test_the_conftest_keeps_every_other_test_away_from_a_real_docker():
     assert cli._start_container_sweep is not REAL_START  # the autouse fixture in tests/conftest.py replaced it for this very test
     assert callable(REAL_START)
+
+
+# ---- a second look (slice CP close-out, review finding A1) ----------------------------------------------------------------------------------------------
+# A crash and a quick restart: at the restart the runaway container is still younger than LEFTOVER_AFTER_S, so the first look leaves it alone; without a second look it runs on until the next restart.
+
+
+def test_a_container_that_was_too_young_at_start_is_killed_by_the_second_look():
+    docker = FakeDocker({f"skillforge-{OLD}": ago(UNDER)})  # started just under the limit before the server did
+    waited: list[float] = []
+
+    def wait(seconds: float) -> None:
+        waited.append(seconds)
+        docker.now = stamp(NOW + timedelta(seconds=seconds))  # the engine's own clock moves on while the server waits
+
+    sandbox.sweep_at_start_and_once_more(probe=lambda: AVAILABLE, runner=docker, wait=wait)
+    assert waited == [sandbox.SECOND_SWEEP_AFTER_S]
+    assert docker.killed == [f"skillforge-{OLD}"]  # not at the start (too young), killed by the second look
+    assert docker.subcommands().count("kill") == 1 and docker.subcommands().count("ps") == 2
+
+
+def test_the_second_look_still_spares_a_container_that_is_young_when_it_looks():
+    docker = FakeDocker({f"skillforge-{OLD}": ago(10)})  # a live run of another server's, started 10 s ago
+
+    def wait(seconds: float) -> None:
+        docker.now = stamp(NOW + timedelta(seconds=100))  # only 100 s pass: it is 110 s old at the second look
+
+    sandbox.sweep_at_start_and_once_more(probe=lambda: AVAILABLE, runner=docker, wait=wait)
+    assert docker.killed == []
+
+
+def test_the_second_look_comes_after_the_age_a_leftover_has_and_the_starter_runs_both(monkeypatch):
+    assert sandbox.SECOND_SWEEP_AFTER_S > sandbox.LEFTOVER_AFTER_S  # a container that was brand new at the start is old enough by then
+    calls: list[str] = []
+    done = threading.Event()
+
+    def counted():
+        calls.append("look")
+        if len(calls) == 2:
+            done.set()
+        return []
+
+    monkeypatch.setattr(sandbox, "sweep_leftover_containers", counted)
+    monkeypatch.setattr(sandbox, "SECOND_SWEEP_AFTER_S", 0.05)  # the starter's wait reads this when it waits
+    REAL_START()
+    assert done.wait(10), f"the starter's thread looked {len(calls)} time(s), not twice"

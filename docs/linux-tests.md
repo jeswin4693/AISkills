@@ -13,7 +13,7 @@ powershell -File scripts\linux-tests.ps1 -PytestArgs "-n 6 -m real_git"    # onl
 powershell -File scripts\linux-tests.ps1 -PytestArgs "tests/test_commit_make.py -k trailing"
 ```
 
-- The first run builds an image (about a minute, it downloads Python packages); later runs reuse it. The image's tag is made from `backend/requirements*.txt`, so a change to them builds a new one.
+- The first run builds an image (about a minute, it downloads Python packages); later runs reuse it. The image installs the packages held to the versions in `backend/constraints.txt` (the set the Windows gates run on), and its tag is made from `backend/requirements*.txt` and `backend/constraints.txt`, so a change to any of them builds a new one.
 - A value with a space needs single quotes inside the double quotes: `-PytestArgs "-n 6 -m 'not real_git'"`.
 - The exit code is pytest's, so a script can use it. Another distribution: `-Distro NAME` or the setting `SKILLFORGE_WSL_DISTRO`.
 

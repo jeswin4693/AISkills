@@ -90,6 +90,8 @@ speaks the common OpenAI style of API. The Settings page learns the new key from
 A company with its own style needs a small adapter class next to the others in `providers/`, wired in `build_provider`
 (look at the Anthropic one). Never hard-code a model name: test a model with a real call (`python -m skillforge models --test`).
 
+**A Python package.** Put it in `backend/requirements.txt` with an exact version (`name==version`), install it with the README's command (it ends with `-c backend\constraints.txt`), run the gates, then make `backend/constraints.txt` again with `uv pip freeze` (its header says how): a test fails when the file and the installed packages differ.
+
 **A language for the graph.** Add its file endings to `EXTENSIONS` in `graph/languages.py` (the grammar must exist in `tree-sitter-language-pack`). That alone gives the honest level `basic`:
 definitions and duplicate detection. To read it at `standard`, add a spec to `SPECS` in `graph/extract_generic.py` and tests in `tests/test_languages.py`, and only then its name to `STANDARD_LANGS`
 (a name there without a spec claims more than the code gives; a test keeps the two lists the same). Say the honest level in [languages.md](languages.md).

@@ -41,12 +41,12 @@ if ($LASTEXITCODE -ne 0) { throw "could not unpack the export" }
 
 # 2. The image, built once per set of requirements.
 $backend = Join-Path $work "src\backend"
-$tag = ((Get-FileHash -Algorithm SHA256 (Join-Path $backend "requirements.txt")).Hash.Substring(0, 8) + (Get-FileHash -Algorithm SHA256 (Join-Path $backend "requirements-dev.txt")).Hash.Substring(0, 8)).ToLower()
+$tag = ((Get-FileHash -Algorithm SHA256 (Join-Path $backend "requirements.txt")).Hash.Substring(0, 8) + (Get-FileHash -Algorithm SHA256 (Join-Path $backend "requirements-dev.txt")).Hash.Substring(0, 8) + (Get-FileHash -Algorithm SHA256 (Join-Path $backend "constraints.txt")).Hash.Substring(0, 8)).ToLower()
 $image = "aiskills-linux-tests:$tag"
 if (-not (wsl.exe -d $Distro --exec docker images -q $image)) {
     Write-Host "Building the image $image (once; it downloads Python packages)..."
     Copy-Item (Join-Path $PSScriptRoot "linux-tests\Dockerfile") (Join-Path $work "image")
-    Copy-Item (Join-Path $backend "requirements.txt"), (Join-Path $backend "requirements-dev.txt") (Join-Path $work "image")
+    Copy-Item (Join-Path $backend "requirements.txt"), (Join-Path $backend "requirements-dev.txt"), (Join-Path $backend "constraints.txt") (Join-Path $work "image")
     $imageDir = (wsl.exe -d $Distro --exec wslpath -a (Join-Path $work "image")).Trim()
     wsl.exe -d $Distro --exec docker build -t $image $imageDir
     if ($LASTEXITCODE -ne 0) { throw "the image could not be built" }

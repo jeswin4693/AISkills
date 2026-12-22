@@ -11,7 +11,7 @@ Checked 2026-11-17 on the dev machine (Windows 11 Enterprise, PowerShell).
 
 - venv lives **outside OneDrive**: `C:\dev\venvs\aiskills` (Python 3.13.15, created with `uv`).
 - The Python packages the code uses directly are listed in `backend/requirements.txt` (the program) and `backend/requirements-dev.txt` (the tests), each with an exact version (`name==version`).
-  The packages those packages need in turn are **not** locked (there is no lock file for Python), so a fresh install may pull newer ones than the machine this was tested on. The web side is different: `frontend/package-lock.json` locks it.
+  The packages those packages need in turn are locked too, in `backend/constraints.txt` (every package of the tested environment, made with `uv pip freeze`; slice CQ): the install commands in the README use it with `-c`, so a fresh install gets the versions the tests ran on. To refresh it, install the newer packages, run `python scripts\gates.py --live` until every gate passes, then freeze again (the header of the file says how). The web side: `frontend/package-lock.json` locks it.
 - Python 3.14 is the machine default but was not used, because some packages lack 3.14 builds.
 
 ## Line endings (found by the third walk, 2026-12-17)

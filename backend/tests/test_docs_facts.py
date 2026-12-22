@@ -438,11 +438,10 @@ def test_the_roadmaps_closing_statement_is_true_of_the_code_for_its_four_measure
     # 2. citing and refreshing are command line only: the API has no route for them, the command has both
     app, cli = _read("backend", "skillforge", "api", "app.py"), _read("backend", "skillforge", "cli.py")
     assert '"/library/{name}/cite"' not in app and '"/library/{name}/refresh"' not in app and '"cite"' in cli and '"refresh"' in cli and "command line only" in closing
-    # 3. the direct packages are pinned exactly, and no lock file holds the rest
+    # 3. built in slice CQ: the direct packages are pinned exactly AND backend/constraints.txt pins the rest (its content is pinned in test_constraints.py)
     pins = [line for line in _read("backend", "requirements.txt").splitlines() if line.strip() and not line.startswith(("#", "-"))]
     assert pins and all("==" in line for line in pins), "a direct package of backend/requirements.txt is not pinned exactly"
-    assert not any((ROOT / "backend" / name).exists() for name in ("uv.lock", "requirements.lock", "poetry.lock", "Pipfile.lock", "constraints.txt")), "a lock file exists: the closing statement says the packages are only half locked"
-    assert "only half locked" in closing
+    assert (ROOT / "backend" / "constraints.txt").is_file() and "3. **Built in slice CQ: the Python packages are fully locked.**" in closing
     # 4. built in slice CQ: GET /api/sandbox still runs the probe, and local use now refuses a request that a browser marks cross-site (the behaviour is pinned in test_security_cross_site.py)
     security = _read("backend", "skillforge", "api", "security.py")
     assert 'not self.hosted and self._from_another_site(headers)' in security and '"sec-fetch-site"' in security

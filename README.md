@@ -45,7 +45,7 @@ The one fix, for this single run and with no change to your settings: put `-Exec
 git clone https://github.com/jeswin4693/AISkills
 cd AISkills
 uv venv C:\dev\venvs\aiskills --python 3.13
-uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt
+uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt -c backend\constraints.txt
 
 # 2. Try it with no key: read any folder into a graph, and get ideas from its facts only
 cd backend
@@ -85,7 +85,7 @@ When the repository has new commits, update like this. Your `.env` (your keys) i
 1. **Stop** the two programs: Ctrl+C in the `serve` window (it says "Ctrl+C stops it") and in the `npm run dev` window.
 2. **Back up the data folder first** (`%LOCALAPPDATA%\skillforge`, or the folder `SKILLFORGE_DATA_DIR` names): [Back up, restore, move](docs/database.md#back-up-restore-move).
 3. `git pull`
-4. Install the packages again; this only changes what the new commits changed: `uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt`
+4. Install the packages again (the constraints file keeps every package, also the ones underneath, at the tested version); this only changes what the new commits changed: `uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt -c backend\constraints.txt`
 5. In `frontend/`: `npm install`, then `powershell -File ..\scripts\frontend-node-modules.ps1` (npm puts `node_modules` back as a real folder; the script moves it out of OneDrive again). If you run the production build (`npm run build`, then `npm start`), build again.
 6. Start `serve` and `npm run dev` as in step 4 above. **The database upgrades itself when `serve` starts** (the new tables and columns are added in place, forward only: the upgrade itself cannot be undone, so the server first saves a copy of the database next to it, `skillforge.db.before-<old version>-<time>.bak`, and keeps the newest 3; [Restore a copy made before an upgrade](docs/database.md#restore-a-copy-made-before-an-upgrade) says how to go back, and step 2 is still your own full copy). If the data folder was written by a newer version than your code, `serve` refuses to start and says so, and your data is not changed.
 
@@ -179,7 +179,8 @@ AISkills/
 │   ├── tests/                # offline tests, no key or network needed
 │   ├── scripts/              # Step 0 smoke test for the LLM provider
 │   ├── requirements.txt      # the packages the program uses, each pinned to an exact version
-│   └── requirements-dev.txt  # the same, plus the test tools
+│   ├── requirements-dev.txt  # the same, plus the test tools
+│   └── constraints.txt       # every package of the tested environment, exact (used with -c)
 ├── frontend/                 # web UI: Next.js + React + TypeScript + Tailwind (talks to the API)
 │   ├── src/app/              # one folder for each page; the folder's name is the page's address
 │   ├── src/components/       # the parts the pages are made of
@@ -932,7 +933,7 @@ The venv lives outside OneDrive so thousands of files do not sync.
 ```powershell
 # 1. Python environment (Python 3.13)
 uv venv C:\dev\venvs\aiskills --python 3.13
-uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt
+uv pip install --python C:\dev\venvs\aiskills\Scripts\python.exe -r backend\requirements-dev.txt -c backend\constraints.txt
 
 # 2. Run the tests (offline)
 cd backend

@@ -278,12 +278,17 @@ def test_a_model_that_fails_while_writing_the_skill_can_be_retried_without_askin
     assert len(env.mock.calls) == 3  # the requirement was not extracted again
 
 
-def test_a_surprise_is_recorded_for_the_person_and_logged_not_lost(make, caplog):
-    env = make([round_two(), RuntimeError("boom")])
+@pytest.mark.parametrize("surprise", [
+    RuntimeError("boom at C:\\Users\\someone\\secret.txt"),  # the exception's own text can hold a path ...
+    AttributeError("'NoneType' object has no attribute 'get'"),  # ... or a Python type name
+])
+def test_a_surprise_is_recorded_for_the_person_in_plain_words_and_logged_not_lost(make, caplog, surprise):
+    env = make([round_two(), surprise])
     sid = finished(env)
     s = env.get(sid)
-    assert s["status"] == "failed" and "Unexpected error: boom" in s["error"] and "RuntimeError" not in s["error"] and s["retryable"] is False
+    assert s["status"] == "failed" and s["error"] == "Unexpected error. The server's log has the details." and s["retryable"] is False
     assert any("builder job" in r.message for r in caplog.records)
+    assert type(surprise).__name__ in caplog.text  # the class name moved from the screen to the log
 
 
 def test_which_model_is_set_up_is_shown_but_never_the_key(tmp_path, monkeypatch):

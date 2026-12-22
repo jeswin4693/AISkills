@@ -107,3 +107,38 @@ def test_no_message_in_the_package_names_a_python_exception_class():
         for line in class_names_built_from_an_exception(ast.parse(path.read_text(encoding="utf-8"))):
             where.append(f"{relative}:{line}")
     assert where == [], f"these messages build a Python class name from an exception (use skillforge.plain.what_failed, and keep the type in a log call): {where}"
+
+
+# ---- the guard: an "Unexpected error" never carries the exception's own text -------------------------------------------------------------------------
+
+def unexpected_errors_built_from_an_exceptions_text(tree: ast.AST) -> list[int]:
+    """The line of every f-string that starts with "Unexpected error" and puts an exception (or its text) into it. The exception's own words can hold a path or a class name:
+    `skillforge.plain.unexpected_error(exc)` says what KIND of thing failed instead."""
+    found: list[int] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.JoinedStr) and node.values and isinstance(node.values[0], ast.Constant) and str(node.values[0].value).startswith("Unexpected error")):
+            continue
+        for part in node.values:
+            if isinstance(part, ast.FormattedValue) and any(isinstance(inner, ast.Name) and inner.id in EXCEPTION_NAMES for inner in ast.walk(part.value)):
+                found.append(node.lineno)
+    return found
+
+
+def test_the_second_guard_finds_an_unexpected_error_made_of_the_exceptions_text_and_lets_the_plain_one_pass():
+    raw = 'def f(exc):\n    return f"Unexpected error: {str(exc)[:300]}"\n'
+    plain = 'def f(exc):\n    return f"{unexpected_error(exc)} The server\'s log has the details."\n'
+    other = 'def f(count):\n    return f"Unexpected error: {count} files"\n'  # not an exception
+    assert unexpected_errors_built_from_an_exceptions_text(ast.parse(raw)) == [2]
+    assert unexpected_errors_built_from_an_exceptions_text(ast.parse(plain)) == []
+    assert unexpected_errors_built_from_an_exceptions_text(ast.parse(other)) == []
+
+
+def test_no_unexpected_error_in_the_package_carries_the_exceptions_own_text():
+    where = []
+    for path in sorted(PACKAGE.rglob("*.py")):
+        relative = path.relative_to(PACKAGE).as_posix()
+        if relative.startswith(STANDALONE):
+            continue
+        for line in unexpected_errors_built_from_an_exceptions_text(ast.parse(path.read_text(encoding="utf-8"))):
+            where.append(f"{relative}:{line}")
+    assert where == [], f"these messages put an exception's own text after 'Unexpected error' (use skillforge.plain.unexpected_error(exc)): {where}"

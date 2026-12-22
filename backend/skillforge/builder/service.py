@@ -38,6 +38,7 @@ from ..db import LOCAL_USER_ID, BuildSession, Database, EvalRun, Job, ModelCall,
 from ..graph.store import data_dir
 from ..kinds import UnknownKind, get_kind
 from ..library import ImportReport, Library, LibraryError, import_skill
+from ..plain import unexpected_error
 from ..providers import LLMProvider, ProviderError
 from ..validate.static import read_dir
 from .errors import BadRequest, BuilderError, SessionNotFound, WrongState
@@ -526,7 +527,7 @@ class Builder:
             self._fail(sid, job_id, str(exc), False)
         except Exception as exc:  # noqa: BLE001 - recorded for the person, and logged for whoever runs the server
             log.exception("builder job %s failed", job_id)
-            self._fail(sid, job_id, f"Unexpected error: {str(exc)[:300]}", False)
+            self._fail(sid, job_id, f"{unexpected_error(exc)} The server's log has the details.", False)  # not the exception's own text: it can hold a path or a class name
         finally:
             if stop is not None:
                 self.stops.end(sid, stop)

@@ -64,10 +64,11 @@ Owner's (said or approved): scope is A to D plus two small E items; order is rev
 
 Mine, with what each costs if wrong:
 
-- **The git version is 2.45 everywhere.** The tests (`needs_lazy_fetch_switch`, 2.45) and `commit.py` already say 2.45; only
-  `graph/gitenv.py` and `docs/guarded-git-reads.md` say 2.44 for the *same* guarantee. I cannot run an older git here (this
-  machine has 2.53, the Linux run 2.47.3), so I do not claim 2.44 works. Cost if wrong: a doc says "needs 2.45" when 2.44 would
-  do; the safe side. (The other 2.44 sentence, about `uploadpack`, is a different switch and stays unless the code says otherwise.)
+- **The git version for `GIT_NO_LAZY_FETCH` is 2.45 everywhere.** The tests (`needs_lazy_fetch_switch`, 2.45), `commit.py`,
+  the README and `docs/linux-tests.md` already say 2.45; three places say 2.44 for the *same* switch (`graph/gitenv.py` line
+  102, `docs/guarded-git-reads.md` lines 45 and 72). I cannot run an older git here (this machine has 2.53, the Linux run
+  2.47.3), so I do not claim 2.44 works. Cost if wrong: a doc says "needs 2.45" when 2.44 would do; that is the safe side.
+  The other versions in those sentences (`safe.bareRepository` 2.38, the filter question 2.28) are different switches and stay.
 - **The provider's own reason goes to the owner only**, redacted and cut short, in the place errors are already recorded, never
   in text a person sees. If no such place exists without a new log file, the smallest honest answer is to show it in
   `models --test` (the owner's CLI) and say so. Cost if wrong: a reason is missing from one place; no key, id or link can leak.

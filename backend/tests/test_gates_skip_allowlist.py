@@ -52,7 +52,7 @@ def test_every_entry_has_a_pattern_that_works_a_sample_it_matches_and_a_short_wh
     assert len(set(patterns)) == len(patterns), "the same pattern is listed twice"
     for entry in skips.KNOWN_SKIPS:
         assert entry.why.strip() and entry.why.endswith(".") and len(entry.why) <= 200, entry.pattern
-        assert skips.is_known(entry.sample), (entry.pattern, entry.sample)  # every entry carries one real sentence it must match: a pattern that matches nothing is caught
+        assert skips.is_known(entry.sample, entry.gates[0] if entry.gates else ""), (entry.pattern, entry.sample)  # every entry carries one real sentence it must match: a pattern that matches nothing is caught
 
 
 def test_an_entry_must_match_the_whole_reason():
@@ -164,3 +164,45 @@ def test_the_real_run_of_2026_12_21_passes_through_the_gate(tmp_path):
     results, _, _ = cli.run_all(tmp_path, cli.FakeRunner(backend__tests_log=cli.with_report("--junitxml=", report)))
     backend = next(r for r in results if r.id == "backend")
     assert backend.state == core.PASSED and len(backend.skip_notes) == 16
+
+
+# ---- the Linux gate: a gate whose machine is built without a program on purpose (slice CP close-out, task 2) ---------------------------------------------------
+
+LINUX_ONLY = ("node is not installed here", "git-lfs is not installed on this machine, so there is no trusted LFS filter to test")
+
+
+def test_every_skip_reason_of_the_real_linux_run_is_known_to_the_linux_gate():
+    assert len(gateskit.REAL_LINUX_SKIP_REASONS) == 15 and sum(number for _, number in gateskit.REAL_LINUX_SKIP_REASONS) == 130
+    assert skips.unknown(gateskit.REAL_LINUX_SKIP_REASONS, "linux") == []
+
+
+def test_the_two_programs_the_linux_image_leaves_out_are_unknown_to_every_other_gate():
+    for gate in ("", "backend", "live", "web", "browser", "typecheck"):
+        assert [reason for reason, _ in skips.unknown([(r, 1) for r in LINUX_ONLY], gate)] == sorted(LINUX_ONLY), gate
+    assert skips.unknown([(r, 1) for r in LINUX_ONLY], "linux") == []
+
+
+def test_the_real_linux_reasons_pass_the_linux_gate_and_the_same_node_skip_is_unclear_in_the_backend_gate():
+    lines = [f"SKIPPED [{number}] tests/x.py:1: {reason}" for reason, number in gateskit.REAL_LINUX_SKIP_REASONS]
+    log = "Linux tests of commit 65a9a39 on image : pytest -n 6\n=== short test summary info ===\n" + "\n".join(lines) + "\n130 skipped, 10631 passed in 288.75s (0:04:48)\n"
+    counts = core.read_linux_counts(log)
+    assert core.UNLISTED_SKIPS not in dict(counts.skip_reasons)
+    assert core.judge(0, counts, gate="linux").state == core.PASSED
+    assert core.judge(0, counts).state == core.UNCLEAR  # no gate named: the strict list
+    backend = core.judge(0, counts_of([("node is not installed here", 2)]), gate="backend")
+    assert backend.state == core.UNCLEAR and "node is not installed here" in backend.detail
+
+
+def test_the_gate_names_itself_when_it_judges(tmp_path):
+    import test_gates_cli as cli
+
+    log = "Linux tests of commit 65a9a39 on image : pytest -n 6\n=== short test summary info ===\nSKIPPED [2] tests/a.py:3: node is not installed here\n2 skipped, 23 passed in 2.08s\n"
+    linux = next(r for r in cli.run_all(tmp_path, cli.FakeRunner(linux__tests_log=cli.plain(text=log)))[0] if r.id == "linux")
+    assert linux.state == core.PASSED
+    report = gateskit.junit_with_skips([("node is not installed here", 2)], passed=10)
+    backend = next(r for r in cli.run_all(tmp_path / "b", cli.FakeRunner(backend__tests_log=cli.with_report("--junitxml=", report)))[0] if r.id == "backend")
+    assert backend.state == core.UNCLEAR
+
+
+def test_the_real_call_that_exists_on_windows_only_is_a_fact_about_the_operating_system():
+    assert skips.is_known("the real call exists on Windows only") and skips.is_known("the real call exists on Windows only", "backend")

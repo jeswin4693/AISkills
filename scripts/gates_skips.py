@@ -6,6 +6,9 @@ the reasons the project has looked at and accepted, each with a short why, and `
 To accept a new reason: add one line below (`exact(...)` for a sentence that never changes, `KnownSkip(...)` with a regular expression for a family of wordings) and say WHY it is fine. A reason is
 matched as a whole (`re.fullmatch`), so a reworded or longer sentence is a new reason until it is added. Only a fact about the machine, the operating system or an opt-in switch belongs here:
 a missing program (git, node), a missing package or an image that was not pulled does NOT, because then the tests that matter did not run.
+
+One exception, and it is scoped: a gate whose machine is BUILT without a program on purpose may accept that program's reason for itself only (`gates=("linux",)`). The Linux test image has no Node and no
+git-lfs (it is there for git on Linux); the tests that need them run in the backend gate, where the same reason is still "unclear". A scoped entry is never known to another gate.
 """
 
 from __future__ import annotations
@@ -20,10 +23,11 @@ class KnownSkip:
     pattern: str  # a regular expression that must match the WHOLE reason
     why: str  # one short sentence: why this skip is fine
     sample: str  # one real reason it matches (a test checks every entry, so a pattern that matches nothing is caught)
+    gates: tuple[str, ...] = ()  # the gates (ids of scripts/gates.py) that accept it; empty: every gate
 
 
-def exact(sentence: str, why: str) -> KnownSkip:
-    return KnownSkip(re.escape(sentence), why, sentence)
+def exact(sentence: str, why: str, gates: tuple[str, ...] = ()) -> KnownSkip:
+    return KnownSkip(re.escape(sentence), why, sentence, gates)
 
 
 KNOWN_SKIPS: tuple[KnownSkip, ...] = (
@@ -53,15 +57,20 @@ KNOWN_SKIPS: tuple[KnownSkip, ...] = (
     exact("the 259-character limit is Windows's", "A test of the Windows path limit."),
     exact("letter case and slash direction are only not a difference on Windows", "A test of a Windows file name rule."),
     exact("a backslash separates folders only on Windows; on Linux it is one odd folder name", "A test of the Windows folder separator."),
+    exact("the real call exists on Windows only", "A test of a call that only Windows has."),
+    # ---- a gate whose machine is built without a program on purpose: known to that gate only ----
+    exact("node is not installed here", "The Linux test image has no Node on purpose; the same tests run in the backend gate, where this reason is still unclear.", gates=("linux",)),
+    exact("git-lfs is not installed on this machine, so there is no trusted LFS filter to test", "The Linux test image has no git-lfs on purpose; the test runs in the backend gate, where this reason is still unclear.", gates=("linux",)),
 )
 
-_COMPILED = tuple(re.compile(entry.pattern) for entry in KNOWN_SKIPS)
+_COMPILED = tuple((re.compile(entry.pattern), entry.gates) for entry in KNOWN_SKIPS)
 
 
-def is_known(reason: str) -> bool:
-    return any(pattern.fullmatch(reason) for pattern in _COMPILED)
+def is_known(reason: str, gate: str = "") -> bool:
+    """Whether `gate` (an id of scripts/gates.py; "" for none) accepts this reason: an entry with no `gates` is for every gate, a scoped entry only for the gates it names."""
+    return any(pattern.fullmatch(reason) for pattern, gates in _COMPILED if not gates or gate in gates)
 
 
-def unknown(reasons: Iterable[tuple[str, int]]) -> list[tuple[str, int]]:
-    """The (reason, how many tests) pairs whose reason is not on the list, the most common first and alphabetical among equals."""
-    return sorted(((reason, number) for reason, number in reasons if not is_known(reason)), key=lambda item: (-item[1], item[0]))
+def unknown(reasons: Iterable[tuple[str, int]], gate: str = "") -> list[tuple[str, int]]:
+    """The (reason, how many tests) pairs whose reason is not on the list for `gate`, the most common first and alphabetical among equals."""
+    return sorted(((reason, number) for reason, number in reasons if not is_known(reason, gate)), key=lambda item: (-item[1], item[0]))

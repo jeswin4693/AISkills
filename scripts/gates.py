@@ -186,7 +186,7 @@ def _run_plan(gate_id: str, plan: Plan, *, commit: str, run_dir: Path, environ: 
                 break
             continue
         counts = plan.read() if plan.expects_counts else None
-        verdict = core.judge(outcome.exit_code, counts, timed_out=outcome.timed_out, expects_counts=plan.expects_counts, live=plan.live)
+        verdict = core.judge(outcome.exit_code, counts, timed_out=outcome.timed_out, expects_counts=plan.expects_counts, live=plan.live, gate=gate_id)
         if verdict.state == core.PASSED and plan.check:
             reason = plan.check(commit)
             if reason:

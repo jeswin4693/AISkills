@@ -229,9 +229,9 @@ def _unknown_skips_sentence(strangers: list[tuple[str, int]]) -> str:
     return f'{total:,} skipped test(s) give {len(strangers):,} reasons this project does not know; the most common is "{reason}" ({number:,}), and {len(strangers) - 1:,} other(s). {hint}'
 
 
-def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = False, expects_counts: bool = True, live: bool = False) -> Verdict:
+def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = False, expects_counts: bool = True, live: bool = False, gate: str = "") -> Verdict:
     """The state of one gate from how its tool ended (`exit_code`, None after a timeout) and what its report said. The first rule that fits wins, in this order, and only the last gives `passed`.
-    `expects_counts=False` is for a tool that reports nothing but its exit code (the type check); `live=True` makes a skip that names the live switch or the sandbox a reason to doubt the run.
+    `expects_counts=False` is for a tool that reports nothing but its exit code (the type check); `live=True` makes a skip that names the live switch or the sandbox a reason to doubt the run. `gate` is the id of the gate being judged: a reason that only that gate accepts (a scoped entry of gates_skips.py) is known to it and to no other.
     A skip whose reason is not on the project's list (gates_skips.py) is "unclear" in every gate whose report gives reasons (the pytest ones): a new unexplained skip must not hide in a pass."""
     if timed_out:
         return Verdict(FAILED, "timed out")
@@ -257,7 +257,7 @@ def judge(exit_code: int | None, counts: Counts | None, *, timed_out: bool = Fal
         for reason, number in counts.skip_reasons:
             if _LIVE_SKIP.search(reason):
                 return Verdict(UNCLEAR, f"{number:,} live test(s) skipped, so they did not run live: {reason}")
-    strangers = gates_skips.unknown(counts.skip_reasons)
+    strangers = gates_skips.unknown(counts.skip_reasons, gate)
     if strangers:
         return Verdict(UNCLEAR, _unknown_skips_sentence(strangers))
     return Verdict(PASSED, _numbers(counts))

@@ -74,3 +74,10 @@ def test_the_doc_puts_the_new_rule_in_the_order_of_the_judge_and_in_the_states_t
     both = core.Counts(total=10, failed=0, skipped=2, skip_reasons=((switch, 1), ("node is not installed here", 1)))
     assert "did not run live" in core.judge(0, both, live=True).detail
     assert "does not know" in core.judge(0, both).detail
+
+
+def test_the_doc_names_the_one_scoped_exception_and_the_code_has_exactly_it():
+    assert '`gates=("linux",)`' in TEXT and "no Node and no git-lfs on purpose" in TEXT
+    scoped = [entry for entry in skips.KNOWN_SKIPS if entry.gates]
+    assert sorted(entry.sample for entry in scoped) == sorted(["node is not installed here", "git-lfs is not installed on this machine, so there is no trusted LFS filter to test"])
+    assert all(entry.gates == ("linux",) for entry in scoped), "a new scoped entry is a new exception: say it in docs/run-every-gate.md and here"

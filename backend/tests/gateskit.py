@@ -110,3 +110,24 @@ LINUX_LOG_OK = (
     "git version 2.47.3\nbringing up nodes...\nbringing up nodes...\n\n.........................                                                [100%]\n25 passed in 2.08s\n"
 )
 LINUX_LOG_AFTER_A_BUILD = "Building the image aiskills-linux-tests:abc (once; it downloads Python packages)...\n" + LINUX_LOG_OK
+
+
+# Every skip reason of the Linux run of 2026-12-22 (commit 9d17681: 10,631 passed, 130 skipped, 2 xfailed, git 2.47.3), read from the `SKIPPED` lines of its log. 53 + 1 of the 130 skip because the Linux image
+# has no Node and no git-lfs ON PURPOSE (the same tests run in the backend gate); the other 76 are facts about the operating system or an opt-in switch.
+REAL_LINUX_SKIP_REASONS = (
+    ("node is not installed here", 53),
+    ("no Linux sandbox on this machine: Docker is not installed or not on PATH. WSL: WSL is not available on this machine (wsl.exe not found).", 42),
+    ("needs the internet: set SKILLFORGE_LIVE_NETWORK=1 to run it", 21),
+    ("the 259-character limit is Windows's", 3),
+    ("this machine lists no excluded port that refuses a bind (not Windows, no netsh, or an empty list)", 1),
+    ("the real call exists on Windows only", 1),
+    ("short names are a Windows thing", 1),
+    ("no junction on this system", 1),
+    ("needs a Windows drive path", 1),
+    ("maps a Windows drive path", 1),
+    ("letter case and slash direction are only not a difference on Windows", 1),
+    ("git-lfs is not installed on this machine, so there is no trusted LFS filter to test", 1),
+    ("a junction is a Windows folder link", 1),
+    ("a backslash separates folders only on Windows; on Linux it is one odd folder name", 1),
+    ("Windows file names ignore case and have streams", 1),
+)

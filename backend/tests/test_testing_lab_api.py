@@ -268,14 +268,14 @@ def test_no_model_set_up_is_a_failed_run_that_can_be_retried_never_a_crash(make)
     assert run["status"] == "failed" and run["retryable"] is True and "No model is set up." in run["error"]
 
 
-def test_an_unexpected_error_is_named_by_type_only_and_never_repeats_its_text(make):
+def test_an_unexpected_error_never_names_a_class_or_repeats_its_text(make):
     def respond(schema, prompt, system):
         raise RuntimeError("secret text from C:\\Users\\someone\\file")
 
     env = make(respond)
     put_skill(env)
     run = start(env).json()
-    assert run["status"] == "failed" and "RuntimeError" in run["error"] and "secret" not in run["error"] and "Users" not in run["error"]
+    assert run["status"] == "failed" and run["error"].startswith("Unexpected error.") and "RuntimeError" not in run["error"] and "secret" not in run["error"] and "Users" not in run["error"]
     assert run["retryable"] is False
 
 

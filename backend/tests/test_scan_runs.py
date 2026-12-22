@@ -158,7 +158,7 @@ def test_a_refusal_cannot_be_retried_and_an_unexpected_error_hides_its_text(worl
 
     w2, _ = owner_world(world, explodes)
     broken = w2.builder.scans.start(NAME, draft=False)
-    assert broken["status"] == "failed" and "RuntimeError" in broken["error"] and "secret" not in broken["error"] and broken["retryable"] is False
+    assert broken["status"] == "failed" and broken["error"].startswith("Unexpected error.") and "RuntimeError" not in broken["error"] and "secret" not in broken["error"] and broken["retryable"] is False
 
 
 def test_only_a_failed_run_can_be_retried(world):

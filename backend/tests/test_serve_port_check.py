@@ -208,11 +208,12 @@ def test_python_adds_the_address_to_the_reason_and_it_is_not_said_twice(monkeypa
     assert str(caught.value) == cannot_be_opened_sentence(8005, LOCAL, "An attempt was made to access a socket in a way forbidden by its access permissions")
 
 
-def test_an_error_with_no_text_is_named_by_its_type(monkeypatch, started):
+def test_an_error_with_no_text_is_named_by_its_kind_in_plain_words_not_by_its_class(monkeypatch, started):
     refuse_every_bind(monkeypatch, OSError())
     with pytest.raises(ValueError) as caught:
         cli._check_port_free(LOCAL, 8000)
-    assert str(caught.value) == cannot_be_opened_sentence(8000, LOCAL, "OSError")
+    assert str(caught.value) == cannot_be_opened_sentence(8000, LOCAL, "the computer could not finish a read or a write")
+    assert "OSError" not in str(caught.value)
 
 
 def test_the_command_prints_the_other_sentence_as_one_clean_line_too(monkeypatch, started, capsys):

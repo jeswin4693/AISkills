@@ -267,4 +267,4 @@ def test_an_unexpected_failure_while_recording_evidence_never_fails_the_build(ma
     env = make([round_two(), draft()])
     session = env.get(seeded(env, root))
     assert session["status"] == "done" and session["result"]["status"] == "ok" and EVIDENCE_FILE not in session["result"]["files"]
-    assert any("evidence was not recorded" in n.lower() and "RuntimeError" in n for n in session["notes"])
+    assert any("evidence was not recorded: something unexpected happened" in n.lower() and "RuntimeError" not in n for n in session["notes"])

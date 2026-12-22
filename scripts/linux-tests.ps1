@@ -7,6 +7,8 @@
 # checkout holds), builds a small image once (Python + git + a non-root user + the dev requirements; the tag is made from the
 # requirements, so a change to them builds a new image), and runs pytest in a container that has no secret and no access to the repository
 # folder (the export is mounted read-only and copied inside). Nothing in the repository is changed. UNCOMMITTED changes are NOT tested.
+# Before pytest the container fetches every grammar the graph can use (up to 3 tries): the grammar pack downloads each one the first time a test needs it, and a network that fails
+# at that moment (6 workers at once) skipped those tests with an unknown reason, so the gate said "unclear" (2 of 3 runs on 2026-12-22).
 #
 # Needs Docker inside WSL (docs/sandbox-wsl.md). The distribution is skillforge-ubuntu, or SKILLFORGE_WSL_DISTRO.
 #
@@ -53,5 +55,5 @@ if (-not (wsl.exe -d $Distro --exec docker images -q $image)) {
 # 3. The tests: the export is mounted read-only and copied inside the container, so even a test that writes next to the code writes in a copy.
 $srcDir = (wsl.exe -d $Distro --exec wslpath -a (Join-Path $work "src")).Trim()
 Write-Host "Linux tests of commit $commit on $image : pytest $PytestArgs"
-wsl.exe -d $Distro --exec docker run --rm -v "${srcDir}:/src:ro" $image sh -c "cp -r /src /tmp/work && cd /tmp/work/backend && git --version && python -m pytest $PytestArgs -rfEs"
+wsl.exe -d $Distro --exec docker run --rm -v "${srcDir}:/src:ro" $image sh -c "cp -r /src /tmp/work && cd /tmp/work/backend && git --version && { for i in 1 2 3; do python -m skillforge languages --download-all > /tmp/grammars.log 2>&1; grep -q '^FAIL' /tmp/grammars.log || break; done; echo grammars fetched:; grep -c '^ok' /tmp/grammars.log; echo grammars not fetched:; grep -c '^FAIL' /tmp/grammars.log; } ; python -m pytest $PytestArgs -rfEs"
 exit $LASTEXITCODE

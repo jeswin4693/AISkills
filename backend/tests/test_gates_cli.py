@@ -430,3 +430,15 @@ def test_the_run_folder_is_new_every_run(tmp_path):
     second = gates.make_run_dir(tmp_path, COMMIT)
     assert first != second and first.is_dir() and second.is_dir() and first.parent == second.parent == tmp_path / "skillforge-gates"
     assert COMMIT in first.name
+
+
+def test_the_linux_script_fetches_every_grammar_before_pytest_and_tries_again_when_one_failed():
+    """The grammar pack downloads a grammar the first time a test needs it; a network that failed at that moment skipped tests with a reason nobody listed. `languages --download-all`
+    exits 0 even when a grammar failed (it prints a FAIL line), so the retry reads the FAIL lines, not the exit code."""
+    script = (gateskit.SCRIPTS / "linux-tests.ps1").read_text(encoding="utf-8")
+    assert "for i in 1 2 3; do python -m skillforge languages --download-all" in script
+    assert "grep -q '^FAIL'" in script and "|| break" in script
+    assert script.index("languages --download-all") < script.index("python -m pytest $PytestArgs")
+    assert not re.search(r"\$i\b", script.split("docker run")[1]), "PowerShell would fill in $i before the shell sees it"
+    doc = (gateskit.SCRIPTS.parent / "docs" / "linux-tests.md").read_text(encoding="utf-8")
+    assert "languages --download-all" in doc and "up to three tries" in doc

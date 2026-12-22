@@ -26,10 +26,12 @@ powershell -File scripts\linux-tests.ps1 -PytestArgs "tests/test_commit_make.py 
 
 Nothing in your repository is changed. The export stays in `%TEMP%\skillforge-linux-tests` (so a failure can be looked at) and is replaced by the next run.
 
-## What the numbers mean (commit `78827c8`, 2026-12-08)
+## What the numbers mean (commit `300ec39`, 2026-12-22)
 
-`6,136 passed, 49 skipped, 0 failed` in 3 min 16 s. The skips are expected on Linux: 35 tests need the Docker sandbox (the container has none; they run on Windows through WSL), 7 are Windows-only, 3 need `node`, 3 need the
-internet (`SKILLFORGE_LIVE_NETWORK=1`), and 1 is the backslash form of a test that only means something on Windows. A **failure** on Linux that passes on Windows is a real difference: look at the test first (a Windows-shaped test
+`10,665 passed, 130 skipped, 0 failed` in 4 min 37 s of pytest (5 min 58 s for the whole gate, which first fetches 45 grammars), on git 2.47.3. The skips are expected on Linux: 53 tests need `node` (the image has none on purpose;
+the same tests run in the backend gate), 42 need the Docker sandbox (the container has none; they run on Windows through WSL), 21 need the internet (`SKILLFORGE_LIVE_NETWORK=1`), 1 needs `git-lfs` (the image has none on purpose),
+and 13 are facts about Windows (the 259-character limit, junctions, drive paths, short names, file names that ignore case, a port range that refuses a bind, a backslash that is only a letter on Linux, and one real call that exists on Windows only).
+A **failure** on Linux that passes on Windows is a real difference: look at the test first (a Windows-shaped test
 is the usual cause), then at the product.
 
 ## Clean up
